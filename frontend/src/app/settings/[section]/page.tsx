@@ -21,6 +21,7 @@ import {
   GitCredential,
   NotificationChannel,
   RegistryConfig,
+  RegistryTagInfo,
   TestResult,
 } from "@/lib/types";
 
@@ -42,6 +43,13 @@ export default function SettingsSectionPage() {
 
   const [testBanner, setTestBanner] = useState<TestResult | null>(null);
   const [showForm, setShowForm] = useState(false);
+
+  // Real OCI V2 Tag Browser state
+  const [browseRegId, setBrowseRegId] = useState<number | null>(null);
+  const [browseRepo, setBrowseRepo] = useState<string>("library/nginx");
+  const [browseTags, setBrowseTags] = useState<RegistryTagInfo[]>([]);
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseError, setBrowseError] = useState("");
 
   // Add Cluster Form
   const [cName, setCName] = useState("k8s-staging-cluster");
@@ -97,6 +105,25 @@ export default function SettingsSectionPage() {
     const res = await fetch(url, { method: "POST" });
     if (res.ok) {
       setTestBanner(await res.json());
+    }
+  };
+
+  const handleBrowseTags = async (regId: number, repoName: string) => {
+    setBrowseLoading(true);
+    setBrowseError("");
+    setBrowseTags([]);
+    try {
+      const res = await fetch(
+        `${API_BASE}/registries/${regId}/tags?repo=${encodeURIComponent(repoName)}&limit=10`
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBrowseError(data.error || "查询镜像 Tag 失败");
+      } else {
+        setBrowseTags(data.tags || []);
+      }
+    } finally {
+      setBrowseLoading(false);
     }
   };
 
@@ -470,14 +497,34 @@ export default function SettingsSectionPage() {
                 <div className="mt-3 font-mono text-xs text-slate-400">
                   账号：{r.username} · 密钥：{r.password_mask}
                 </div>
-                <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
-                  <button
-                    onClick={() => handleTest(`${API_BASE}/registries/${r.id}/test`)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
-                  >
-                    <Wifi className="h-3.5 w-3.5" />
-                    测试 /v2/ 认证连通
-                  </button>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => handleTest(`${API_BASE}/registries/${r.id}/test`)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
+                    >
+                      <Wifi className="h-3.5 w-3.5" />
+                      真实 /v2/ 连通测试
+                    </button>
+                    <button
+                      onClick={() => {
+                        setBrowseRegId(browseRegId === r.id ? null : r.id);
+                        setBrowseRepo(
+                          r.vendor === "dockerhub"
+                            ? "library/nginx"
+                            : r.namespace
+                            ? `${r.namespace}/order-api`
+                            : "demo-app"
+                        );
+                        setBrowseTags([]);
+                        setBrowseError("");
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300 hover:bg-emerald-500/20"
+                    >
+                      <Package className="h-3.5 w-3.5" />
+                      浏览镜像 Tag
+                    </button>
+                  </div>
                   <button
                     onClick={() => handleDelete(`${API_BASE}/registries/${r.id}`)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
@@ -485,6 +532,50 @@ export default function SettingsSectionPage() {
                     <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
+
+                {browseRegId === r.id && (
+                  <div className="mt-3 space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 text-xs">
+                    <div className="flex gap-2">
+                      <input
+                        value={browseRepo}
+                        onChange={(e) => setBrowseRepo(e.target.value)}
+                        placeholder="输入镜像名，如 demo-app 或 library/nginx"
+                        className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+                      />
+                      <button
+                        onClick={() => handleBrowseTags(r.id, browseRepo)}
+                        disabled={browseLoading}
+                        className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                      >
+                        {browseLoading ? "查询中..." : "拉取真实 Tag"}
+                      </button>
+                    </div>
+                    {browseError && (
+                      <div className="text-[11px] text-rose-300">{browseError}</div>
+                    )}
+                    {browseTags.length > 0 && (
+                      <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                        {browseTags.map((t) => (
+                          <div
+                            key={t.tag}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 font-mono text-[11px]"
+                          >
+                            <span className="font-semibold text-emerald-300">{t.tag}</span>
+                            <span className="truncate text-slate-400">
+                              {t.digest ? t.digest.slice(0, 19) : "-"} ·{" "}
+                              {t.size_bytes > 0
+                                ? `${(t.size_bytes / 1024 / 1024).toFixed(1)} MB`
+                                : "-"}
+                            </span>
+                            {t.platforms?.length > 0 && (
+                              <span className="text-sky-300">{t.platforms.join(", ")}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>

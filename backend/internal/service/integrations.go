@@ -1,0 +1,627 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/kubedock/kubedock/internal/db"
+	"github.com/kubedock/kubedock/internal/engine/cd"
+	"github.com/kubedock/kubedock/internal/provider/registry"
+)
+
+const controlPlaneStateKey = "control-plane-v1"
+
+// RuntimeStatus reports which real infrastructure engines are connected on the backend.
+type RuntimeStatus struct {
+	Mode              string `json:"mode"` // "live" or "local-mock"
+	PostgresConnected bool   `json:"postgres_connected"`
+	PostgresDSNMasked string `json:"postgres_dsn_masked,omitempty"`
+	K8sConnected      bool   `json:"k8s_connected"`
+	K8sVersion        string `json:"k8s_version,omitempty"`
+	K8sNodeCount      int    `json:"k8s_node_count"`
+	OCIRegistryReady  bool   `json:"oci_registry_ready"`
+}
+
+// LiveDeployResult captures the outcome and streaming logs of a live K8s deployment.
+type LiveDeployResult struct {
+	Release  ReleaseRecord `json:"release"`
+	Logs     []cd.LogEntry `json:"logs"`
+	LiveMode bool          `json:"live_mode"`
+}
+
+type persistedSnapshot struct {
+	Apps           map[string]*AppSummary `json:"apps"`
+	Artifacts      []Artifact             `json:"artifacts"`
+	Releases       []ReleaseRecord        `json:"releases"`
+	Clusters       []ClusterConfig        `json:"clusters"`
+	Registries     []RegistryConfig       `json:"registries"`
+	GitCreds       []GitCredential        `json:"git_creds"`
+	Notifications  []NotificationChannel  `json:"notifications"`
+	Projects       []Project              `json:"projects"`
+	Members        []TeamMember           `json:"members"`
+	Freeze         FreezeWindowState      `json:"freeze"`
+	DemoApprovals  []ApprovalItem         `json:"demo_approvals"`
+	AuditLogs      []AuditLog             `json:"audit_logs"`
+	NextAppID      int64                  `json:"next_app_id"`
+	NextRunID      int64                  `json:"next_run_id"`
+	NextArtID      int64                  `json:"next_art_id"`
+	NextRelID      int64                  `json:"next_rel_id"`
+	NextClusterID  int64                  `json:"next_cluster_id"`
+	NextRegistryID int64                  `json:"next_registry_id"`
+	NextGitID      int64                  `json:"next_git_id"`
+	NextNotifyID   int64                  `json:"next_notify_id"`
+	NextProjectID  int64                  `json:"next_project_id"`
+	NextMemberID   int64                  `json:"next_member_id"`
+	NextAuditID    int64                  `json:"next_audit_id"`
+}
+
+// AttachStore connects a real PostgreSQL store, runs migrations, and loads existing state (or persists initial seed).
+func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maskedDSN string) error {
+	if store == nil {
+		return nil
+	}
+	if err := store.Migrate(ctx); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	s.store = store
+	s.postgresDSNMasked = maskedDSN
+	raw, found, err := store.LoadState(ctx, controlPlaneStateKey)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if found && len(raw) > 0 {
+		var snap persistedSnapshot
+		if uErr := json.Unmarshal(raw, &snap); uErr == nil && len(snap.Apps) > 0 {
+			s.apps = snap.Apps
+			s.artifacts = snap.Artifacts
+			s.releases = snap.Releases
+			s.clusters = snap.Clusters
+			s.registries = snap.Registries
+			s.gitCreds = snap.GitCreds
+			s.notifications = snap.Notifications
+			s.projects = snap.Projects
+			s.members = snap.Members
+			s.freeze = snap.Freeze
+			s.demoApprovals = snap.DemoApprovals
+			s.auditLogs = snap.AuditLogs
+			if snap.NextAppID > 0 {
+				s.nextAppID = snap.NextAppID
+			}
+			if snap.NextRunID > 0 {
+				s.nextRunID = snap.NextRunID
+			}
+			if snap.NextArtID > 0 {
+				s.nextArtID = snap.NextArtID
+			}
+			if snap.NextRelID > 0 {
+				s.nextRelID = snap.NextRelID
+			}
+			if snap.NextClusterID > 0 {
+				s.nextClusterID = snap.NextClusterID
+			}
+			if snap.NextRegistryID > 0 {
+				s.nextRegistryID = snap.NextRegistryID
+			}
+			if snap.NextGitID > 0 {
+				s.nextGitID = snap.NextGitID
+			}
+			if snap.NextNotifyID > 0 {
+				s.nextNotifyID = snap.NextNotifyID
+			}
+			if snap.NextProjectID > 0 {
+				s.nextProjectID = snap.NextProjectID
+			}
+			if snap.NextMemberID > 0 {
+				s.nextMemberID = snap.NextMemberID
+			}
+			if snap.NextAuditID > 0 {
+				s.nextAuditID = snap.NextAuditID
+			}
+			s.mu.Unlock()
+			return nil
+		}
+	}
+
+	// Fresh DB: persist seeded initial state + release snapshots + audit logs
+	data, err := s.marshalStateLocked()
+	releasesCopy := append([]ReleaseRecord(nil), s.releases...)
+	auditsCopy := append([]AuditLog(nil), s.auditLogs...)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := store.SaveState(ctx, controlPlaneStateKey, data); err != nil {
+		return err
+	}
+	for _, rel := range releasesCopy {
+		_ = store.UpsertReleaseSnapshot(ctx, toReleaseRow(rel))
+	}
+	for i := len(auditsCopy) - 1; i >= 0; i-- {
+		_ = store.AppendAuditLog(ctx, toAuditRow(auditsCopy[i]))
+	}
+	return nil
+}
+
+// AttachK8sDeployer wires a real Kubernetes client-go deployer into the service.
+func (s *KubeDockService) AttachK8sDeployer(deployer *cd.K8sDeployer, version string, nodeCount int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.k8sDeployer = deployer
+	s.k8sVersion = version
+	s.k8sNodeCount = nodeCount
+	for i := range s.clusters {
+		if s.clusters[i].Environment == "dev" {
+			s.clusters[i].K8sVersion = version
+			s.clusters[i].NodeCount = nodeCount
+			s.clusters[i].Status = "connected"
+			s.clusters[i].LastCheckedAt = time.Now()
+		}
+	}
+}
+
+func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pgOK := s.store != nil
+	k8sOK := s.k8sDeployer != nil
+	mode := "local-mock"
+	if pgOK || k8sOK {
+		mode = "live"
+	}
+	return RuntimeStatus{
+		Mode:              mode,
+		PostgresConnected: pgOK,
+		PostgresDSNMasked: s.postgresDSNMasked,
+		K8sConnected:      k8sOK,
+		K8sVersion:        s.k8sVersion,
+		K8sNodeCount:      s.k8sNodeCount,
+		OCIRegistryReady:  s.regProvider != nil,
+	}
+}
+
+func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
+	snap := persistedSnapshot{
+		Apps:           s.apps,
+		Artifacts:      s.artifacts,
+		Releases:       s.releases,
+		Clusters:       s.clusters,
+		Registries:     s.registries,
+		GitCreds:       s.gitCreds,
+		Notifications:  s.notifications,
+		Projects:       s.projects,
+		Members:        s.members,
+		Freeze:         s.freeze,
+		DemoApprovals:  s.demoApprovals,
+		AuditLogs:      s.auditLogs,
+		NextAppID:      s.nextAppID,
+		NextRunID:      s.nextRunID,
+		NextArtID:      s.nextArtID,
+		NextRelID:      s.nextRelID,
+		NextClusterID:  s.nextClusterID,
+		NextRegistryID: s.nextRegistryID,
+		NextGitID:      s.nextGitID,
+		NextNotifyID:   s.nextNotifyID,
+		NextProjectID:  s.nextProjectID,
+		NextMemberID:   s.nextMemberID,
+		NextAuditID:    s.nextAuditID,
+	}
+	return json.Marshal(snap)
+}
+
+func (s *KubeDockService) persistAsyncLocked() {
+	if s.store == nil {
+		return
+	}
+	store := s.store
+	data, err := s.marshalStateLocked()
+	if err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.SaveState(ctx, controlPlaneStateKey, data); err != nil {
+			log.Printf("[postgres] save state warning: %v", err)
+		}
+	}()
+}
+
+func (s *KubeDockService) persistAuditAsyncLocked(rec AuditLog) {
+	if s.store == nil {
+		return
+	}
+	store := s.store
+	row := toAuditRow(rec)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.AppendAuditLog(ctx, row); err != nil {
+			log.Printf("[postgres] append audit warning: %v", err)
+		}
+	}()
+}
+
+func (s *KubeDockService) persistReleaseAsyncLocked(rec ReleaseRecord) {
+	if s.store == nil {
+		return
+	}
+	store := s.store
+	row := toReleaseRow(rec)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.UpsertReleaseSnapshot(ctx, row); err != nil {
+			log.Printf("[postgres] upsert release warning: %v", err)
+		}
+	}()
+}
+
+func toAuditRow(a AuditLog) db.AuditLogRow {
+	return db.AuditLogRow{
+		ID:        a.ID,
+		Actor:     a.Actor,
+		Role:      string(a.Role),
+		Action:    a.Action,
+		Resource:  a.Resource,
+		Status:    a.Status,
+		Detail:    a.Detail,
+		CreatedAt: a.CreatedAt,
+	}
+}
+
+func toReleaseRow(r ReleaseRecord) db.ReleaseSnapshotRow {
+	return db.ReleaseSnapshotRow{
+		ID:            r.ID,
+		AppCode:       r.AppCode,
+		Environment:   r.Environment,
+		Strategy:      string(r.Strategy),
+		Action:        r.Action,
+		Image:         r.Image,
+		PreviousImage: r.PreviousImage,
+		ActiveColor:   r.ActiveColor,
+		Status:        r.Status,
+		RenderedYAML:  r.RenderedYAML,
+		CreatedAt:     r.CreatedAt,
+	}
+}
+
+// --- Real OCI V2 Registry Operations ---
+
+func (s *KubeDockService) buildRegistryProviderConfigLocked(id int64) (registry.Config, *RegistryConfig, error) {
+	for i := range s.registries {
+		if s.registries[i].ID == id {
+			r := &s.registries[i]
+			pw := s.registrySecrets[id]
+			insecure := strings.HasPrefix(r.Endpoint, "http://") || strings.Contains(r.Endpoint, "localhost") || strings.Contains(r.Endpoint, "127.0.0.1")
+			return registry.Config{
+				Vendor:    r.Vendor,
+				Endpoint:  r.Endpoint,
+				Namespace: r.Namespace,
+				Username:  r.Username,
+				Password:  pw,
+				Insecure:  insecure,
+			}, r, nil
+		}
+	}
+	return registry.Config{}, nil, fmt.Errorf("registry %d not found", id)
+}
+
+func (s *KubeDockService) TestRegistryLive(ctx context.Context, id int64) (*TestResult, error) {
+	s.mu.RLock()
+	cfg, r, err := s.buildRegistryProviderConfigLocked(id)
+	provider := s.regProvider
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return s.TestRegistry(id)
+	}
+
+	res, err := provider.TestConnection(ctx, cfg)
+	if err != nil {
+		return &TestResult{
+			OK:        false,
+			LatencyMS: 0,
+			Message:   fmt.Sprintf("连接镜像仓库 %s 失败：%v", r.Name, err),
+			Details: []string{
+				fmt.Sprintf("Endpoint: %s (vendor=%s)", cfg.Endpoint, cfg.Vendor),
+				"提示：请确认仓库地址可达、端口已启动，或检查认证凭据。",
+			},
+			CheckedAt: time.Now(),
+		}, nil
+	}
+	return &TestResult{
+		OK:        res.OK,
+		LatencyMS: int(res.LatencyMS),
+		Message:   fmt.Sprintf("真实 OCI V2 连通成功：%s (%s)", r.Name, res.APIVersion),
+		Details:   res.Details,
+		CheckedAt: time.Now(),
+	}, nil
+}
+
+func (s *KubeDockService) BrowseRegistryRepositories(ctx context.Context, id int64) ([]registry.RepoItem, error) {
+	s.mu.RLock()
+	cfg, _, err := s.buildRegistryProviderConfigLocked(id)
+	provider := s.regProvider
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, errors.New("registry provider not initialized")
+	}
+	return provider.ListRepositories(ctx, cfg, cfg.Namespace)
+}
+
+func (s *KubeDockService) BrowseRegistryTags(ctx context.Context, id int64, repo string, limit int) ([]registry.TagInfo, error) {
+	s.mu.RLock()
+	cfg, _, err := s.buildRegistryProviderConfigLocked(id)
+	provider := s.regProvider
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, errors.New("registry provider not initialized")
+	}
+	return provider.ListTags(ctx, cfg, repo, limit)
+}
+
+// --- Real Kubernetes client-go Operations ---
+
+func (s *KubeDockService) TestClusterLive(ctx context.Context, id int64) (*TestResult, error) {
+	s.mu.RLock()
+	var target *ClusterConfig
+	for i := range s.clusters {
+		if s.clusters[i].ID == id {
+			cp := s.clusters[i]
+			target = &cp
+			break
+		}
+	}
+	k8sLive := s.k8sDeployer != nil
+	s.mu.RUnlock()
+	if target == nil {
+		return nil, fmt.Errorf("cluster %d not found", id)
+	}
+
+	if k8sLive && (strings.Contains(target.APIServer, "127.0.0.1") || strings.Contains(target.APIServer, "localhost") || target.Environment == "dev") {
+		start := time.Now()
+		ver, nodes, err := cd.TestClusterConnection(ctx, "")
+		latency := int(time.Since(start).Milliseconds())
+		if err != nil {
+			return &TestResult{
+				OK:        false,
+				LatencyMS: latency,
+				Message:   fmt.Sprintf("连接本地 K8s 集群失败：%v", err),
+				Details:   []string{"请确认 OrbStack Kubernetes 已开启并且 ~/.kube/config 可用"},
+				CheckedAt: time.Now(),
+			}, nil
+		}
+		s.mu.Lock()
+		for i := range s.clusters {
+			if s.clusters[i].ID == id {
+				s.clusters[i].K8sVersion = ver
+				s.clusters[i].NodeCount = nodes
+				s.clusters[i].Status = "connected"
+				s.clusters[i].LastCheckedAt = time.Now()
+			}
+		}
+		s.persistAsyncLocked()
+		s.mu.Unlock()
+		return &TestResult{
+			OK:        true,
+			LatencyMS: latency,
+			Message:   fmt.Sprintf("真实 Kubernetes 集群 %s 连通成功（%s，%d Nodes）", target.Name, ver, nodes),
+			Details: []string{
+				fmt.Sprintf("ServerVersion: %s (client-go 实测)", ver),
+				fmt.Sprintf("Ready Nodes: %d", nodes),
+				"支持自动创建 Namespace、Deployment、Service、Ingress 及滚动/蓝绿/金丝雀发布 ✓",
+			},
+			CheckedAt: time.Now(),
+		}, nil
+	}
+	return s.TestCluster(id)
+}
+
+// DeployLiveToK8s executes a direct deployment (or artifact promotion) to an app environment,
+// using real client-go K8sDeployer when connected to a real Kubernetes cluster.
+func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode, image, actor string, strategyOverride cd.Strategy) (*LiveDeployResult, error) {
+	s.mu.Lock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	if actorRole == RoleViewer {
+		s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "只读观察者无权执行发布")
+		s.mu.Unlock()
+		return nil, errors.New("权限不足：只读观察者（Viewer）不能执行环境发布")
+	}
+	if envCode == "prod" {
+		if actorRole == RoleDeveloper {
+			s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/prod", appCode), "blocked", "普通研发无权直接发布生产环境")
+			s.mu.Unlock()
+			return nil, errors.New("权限不足：普通研发（Developer）不能直接发布生产环境，请走审批流程")
+		}
+		if s.freeze.Enabled {
+			s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/prod", appCode), "blocked", "全局生产封网拦截常规生产发布")
+			s.mu.Unlock()
+			return nil, fmt.Errorf("全局生产封网生效中（%s）：禁止常规生产发布", s.freeze.Reason)
+		}
+	}
+
+	app, ok := s.apps[appCode]
+	if !ok {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	env := findEnv(app, envCode)
+	if env == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %q not found", envCode)
+	}
+	lockKey := fmt.Sprintf("%s:%s", app.Code, env.Code)
+	if s.activeEnv[lockKey] {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("环境 %s 当前已有进行中的发布任务，请稍候", env.Code)
+	}
+	s.activeEnv[lockKey] = true
+
+	targetImage := strings.TrimSpace(image)
+	if targetImage == "" {
+		targetImage = env.CurrentImage
+	}
+	strat := strategyOverride
+	if strat == "" {
+		strat = env.Strategy
+	}
+	if !isValidStrategy(strat) {
+		delete(s.activeEnv, lockKey)
+		s.mu.Unlock()
+		return nil, fmt.Errorf("不支持的发布策略: %s", strat)
+	}
+
+	relID := s.nextRelID
+	s.nextRelID++
+	deployer := s.cdDeployer
+	liveMode := false
+	if s.k8sDeployer != nil {
+		deployer = s.k8sDeployer
+		liveMode = true
+	}
+
+	spec := cd.DeploySpec{
+		ReleaseID:     relID,
+		AppCode:       app.Code,
+		Environment:   env.Code,
+		ClusterName:   env.Cluster,
+		Namespace:     env.Namespace,
+		WorkloadName:  app.Code,
+		Image:         targetImage,
+		PreviousImage: env.CurrentImage,
+		Strategy:      strat,
+		ActiveColor:   env.ActiveColor,
+		Replicas:      env.Replicas,
+		Manifest:      env.Manifest,
+	}
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		delete(s.activeEnv, lockKey)
+		s.mu.Unlock()
+	}()
+
+	var logs []cd.LogEntry
+	res, err := deployer.Deploy(ctx, spec, func(entry cd.LogEntry) {
+		logs = append(logs, entry)
+	})
+	if err != nil {
+		s.mu.Lock()
+		s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", app.Code, env.Code), "blocked", fmt.Sprintf("K8s 发布失败：%v", err))
+		s.mu.Unlock()
+		return nil, err
+	}
+
+	s.mu.Lock()
+	env.Strategy = strat
+	env.CurrentImage = targetImage
+	env.ActiveColor = res.NewActiveColor
+	env.LiveYAML = res.RenderedYAML
+	rec := ReleaseRecord{
+		ID:            relID,
+		AppCode:       app.Code,
+		Environment:   env.Code,
+		Strategy:      strat,
+		Action:        "deploy",
+		Image:         targetImage,
+		PreviousImage: spec.PreviousImage,
+		ActiveColor:   res.NewActiveColor,
+		Status:        "succeeded",
+		RenderedYAML:  res.RenderedYAML,
+		CreatedAt:     time.Now(),
+	}
+	s.releases = append(s.releases, rec)
+	modeLabel := "Mock"
+	if liveMode {
+		modeLabel = "真实 K8s client-go"
+	}
+	s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", app.Code, env.Code), "allowed", fmt.Sprintf("[%s] 发布镜像 %s（策略 %s）成功", modeLabel, targetImage, strat))
+	s.persistReleaseAsyncLocked(rec)
+	s.persistAsyncLocked()
+	s.mu.Unlock()
+
+	return &LiveDeployResult{
+		Release:  rec,
+		Logs:     logs,
+		LiveMode: liveMode,
+	}, nil
+}
+
+// GetEnvWorkloadStatus queries real Kubernetes Pods and Deployments for an app environment.
+func (s *KubeDockService) GetEnvWorkloadStatus(ctx context.Context, appCode, envCode string) (*cd.WorkloadStatus, error) {
+	s.mu.RLock()
+	app, ok := s.apps[appCode]
+	if !ok {
+		s.mu.RUnlock()
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	env := findEnv(app, envCode)
+	if env == nil {
+		s.mu.RUnlock()
+		return nil, fmt.Errorf("environment %q not found", envCode)
+	}
+	ns := env.Namespace
+	replicas := env.Replicas
+	img := env.CurrentImage
+	color := env.ActiveColor
+	k8s := s.k8sDeployer
+	s.mu.RUnlock()
+
+	if k8s != nil {
+		return k8s.GetWorkloadStatus(ctx, ns, appCode)
+	}
+
+	// Graceful fallback when running without K8s
+	return &cd.WorkloadStatus{
+		Namespace:         ns,
+		WorkloadName:      appCode,
+		DesiredReplicas:   replicas,
+		ReadyReplicas:     replicas,
+		AvailableReplicas: replicas,
+		CurrentImage:      img,
+		ActiveColor:       color,
+		Healthy:           true,
+		Summary:           "本地模拟状态（未连接真实 K8s 集群）",
+		Pods:              []cd.PodSummary{},
+	}, nil
+}
+
+// GetEnvPodLogs fetches live container logs from a real K8s Pod.
+func (s *KubeDockService) GetEnvPodLogs(ctx context.Context, appCode, envCode, podName string, tailLines int64) (string, error) {
+	s.mu.RLock()
+	app, ok := s.apps[appCode]
+	if !ok {
+		s.mu.RUnlock()
+		return "", fmt.Errorf("app %q not found", appCode)
+	}
+	env := findEnv(app, envCode)
+	if env == nil {
+		s.mu.RUnlock()
+		return "", fmt.Errorf("environment %q not found", envCode)
+	}
+	ns := env.Namespace
+	k8s := s.k8sDeployer
+	s.mu.RUnlock()
+
+	if k8s == nil {
+		return "", errors.New("当前未连接真实 K8s 集群，无法读取实时 Pod 日志")
+	}
+	return k8s.GetPodLogs(ctx, ns, podName, tailLines)
+}

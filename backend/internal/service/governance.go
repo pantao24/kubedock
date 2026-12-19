@@ -282,6 +282,7 @@ func (s *KubeDockService) recordAuditLocked(actor string, role Role, action, res
 	}
 	s.nextAuditID++
 	s.auditLogs = append([]AuditLog{item}, s.auditLogs...)
+	s.persistAuditAsyncLocked(item)
 }
 
 func (s *KubeDockService) ListProjects() []Project {
@@ -336,6 +337,7 @@ func (s *KubeDockService) CreateProject(actor, code, name, desc, lead string, na
 	s.nextProjectID++
 	s.projects = append(s.projects, item)
 	s.recordAuditLocked(actorName, actorRole, "create_project", "project/"+code, "allowed", fmt.Sprintf("新建项目「%s」，负责人：%s", name, item.Lead))
+	s.persistAsyncLocked()
 	return &item, nil
 }
 
@@ -380,6 +382,7 @@ func (s *KubeDockService) AddMember(actor, username, displayName, email string, 
 	s.nextMemberID++
 	s.members = append(s.members, item)
 	s.recordAuditLocked(actorName, actorRole, "add_member", "member/"+item.DisplayName, "allowed", fmt.Sprintf("添加成员「%s」，授予角色 %s（范围：%s）", item.DisplayName, role, scope))
+	s.persistAsyncLocked()
 	return &item, nil
 }
 
@@ -433,6 +436,7 @@ func (s *KubeDockService) SetFreezeWindow(actor string, enabled bool, reason str
 		actionDesc = "开启全局生产封网：" + s.freeze.Reason
 	}
 	s.recordAuditLocked(actorName, actorRole, "toggle_freeze", "platform/prod-freeze", "allowed", actionDesc)
+	s.persistAsyncLocked()
 	cp := s.freeze
 	return &cp, nil
 }
@@ -565,6 +569,7 @@ func (s *KubeDockService) DecideDemoApproval(id, actor string, approved bool, co
 			item.Status = "approved"
 		}
 		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", item.AppCode), "allowed", fmt.Sprintf("生产审批通过（当前状态：%s，备注：%s）", item.Status, comment))
+		s.persistAsyncLocked()
 		cp := *item
 		return &cp, nil
 	}

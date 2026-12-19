@@ -368,5 +368,51 @@ export const ROLE_META: Record<Role, { label: string; color: string; desc: strin
   },
 };
 
+export interface RuntimeStatus {
+  mode: string;
+  postgres_connected: boolean;
+  postgres_dsn_masked?: string;
+  k8s_connected: boolean;
+  k8s_version?: string;
+  k8s_node_count: number;
+  oci_registry_ready: boolean;
+}
+
+export interface RegistryTagInfo {
+  tag: string;
+  full_image: string;
+  digest: string;
+  media_type: string;
+  size_bytes: number;
+  platforms: string[];
+  created_at?: string;
+}
+
+export interface PodSummary {
+  name: string;
+  phase: string;
+  ready: boolean;
+  restarts: number;
+  image: string;
+  node_name: string;
+  reason?: string;
+  diagnosis: string;
+  suggestion: string;
+  created_at?: string;
+}
+
+export interface WorkloadStatus {
+  namespace: string;
+  workload_name: string;
+  desired_replicas: number;
+  ready_replicas: number;
+  available_replicas: number;
+  current_image: string;
+  active_color?: string;
+  pods: PodSummary[];
+  healthy: boolean;
+  summary: string;
+}
+
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8080/api/v1";

@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kubedock/kubedock/internal/db"
 	"github.com/kubedock/kubedock/internal/engine/cd"
 	"github.com/kubedock/kubedock/internal/engine/ci"
 	"github.com/kubedock/kubedock/internal/engine/dag"
+	"github.com/kubedock/kubedock/internal/provider/registry"
 	"github.com/kubedock/kubedock/internal/realtime"
 	"github.com/kubedock/kubedock/internal/template"
 )
@@ -153,51 +155,60 @@ type PipelineRun struct {
 }
 
 type KubeDockService struct {
-	mu             sync.RWMutex
-	ciRunner       ci.StepRunner
-	cdDeployer     cd.Deployer
-	hub            *realtime.Hub
-	apps           map[string]*AppSummary
-	runs           map[int64]*PipelineRun
-	artifacts      []Artifact
-	releases       []ReleaseRecord
-	clusters       []ClusterConfig
-	registries     []RegistryConfig
-	gitCreds       []GitCredential
-	notifications  []NotificationChannel
-	projects       []Project
-	members        []TeamMember
-	freeze         FreezeWindowState
-	demoApprovals  []ApprovalItem
-	runApprovals   map[string][]string // "run:<id>:<stepKey>" -> approvedBy names
-	auditLogs      []AuditLog
-	activeEnv      map[string]bool // app:env lock
-	nextAppID      int64
-	nextRunID      int64
-	nextArtID      int64
-	nextRelID      int64
-	nextClusterID  int64
-	nextRegistryID int64
-	nextGitID      int64
-	nextNotifyID   int64
-	nextProjectID  int64
-	nextMemberID   int64
-	nextAuditID    int64
+	mu                sync.RWMutex
+	ciRunner          ci.StepRunner
+	cdDeployer        cd.Deployer
+	k8sDeployer       *cd.K8sDeployer
+	k8sVersion        string
+	k8sNodeCount      int
+	regProvider       registry.Provider
+	registrySecrets   map[int64]string
+	store             db.Store
+	postgresDSNMasked string
+	hub               *realtime.Hub
+	apps              map[string]*AppSummary
+	runs              map[int64]*PipelineRun
+	artifacts         []Artifact
+	releases          []ReleaseRecord
+	clusters          []ClusterConfig
+	registries        []RegistryConfig
+	gitCreds          []GitCredential
+	notifications     []NotificationChannel
+	projects          []Project
+	members           []TeamMember
+	freeze            FreezeWindowState
+	demoApprovals     []ApprovalItem
+	runApprovals      map[string][]string // "run:<id>:<stepKey>" -> approvedBy names
+	auditLogs         []AuditLog
+	activeEnv         map[string]bool // app:env lock
+	nextAppID         int64
+	nextRunID         int64
+	nextArtID         int64
+	nextRelID         int64
+	nextClusterID     int64
+	nextRegistryID    int64
+	nextGitID         int64
+	nextNotifyID      int64
+	nextProjectID     int64
+	nextMemberID      int64
+	nextAuditID       int64
 }
 
 func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *realtime.Hub) *KubeDockService {
 	svc := &KubeDockService{
-		ciRunner:     ciRunner,
-		cdDeployer:   cdDeployer,
-		hub:          hub,
-		apps:         make(map[string]*AppSummary),
-		runs:         make(map[int64]*PipelineRun),
-		runApprovals: make(map[string][]string),
-		activeEnv:    make(map[string]bool),
-		nextAppID:    1,
-		nextRunID:    1,
-		nextArtID:    1,
-		nextRelID:    1,
+		ciRunner:        ciRunner,
+		cdDeployer:      cdDeployer,
+		regProvider:     registry.NewOCIProvider(),
+		registrySecrets: make(map[int64]string),
+		hub:             hub,
+		apps:            make(map[string]*AppSummary),
+		runs:            make(map[int64]*PipelineRun),
+		runApprovals:    make(map[string][]string),
+		activeEnv:       make(map[string]bool),
+		nextAppID:       1,
+		nextRunID:       1,
+		nextArtID:       1,
+		nextRelID:       1,
 	}
 	svc.seedGovernanceData()
 	svc.seedDemoData()
@@ -819,6 +830,7 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 	}
 	s.apps[code] = app
 	s.recordAuditLocked("张伟", RolePlatformAdmin, "create_app", "app/"+code, "allowed", fmt.Sprintf("在项目「%s」下创建 %s 应用「%s」（负责人：%s）", projectName, tier, name, strings.Join(owners, ", ")))
+	s.persistAsyncLocked()
 	cp := cloneApp(app)
 	return &cp, nil
 }
@@ -839,6 +851,7 @@ func (s *KubeDockService) UpdateAppDockerfile(appCode string, cfg template.Docke
 		return nil, fmt.Errorf("app %q not found", appCode)
 	}
 	app.Dockerfile = cfg
+	s.persistAsyncLocked()
 	cp := cloneApp(app)
 	return &cp, nil
 }
@@ -934,6 +947,7 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 	}
 	req.Manifest.EnvVars = sanitizedEnvs
 	env.Manifest = req.Manifest
+	s.persistAsyncLocked()
 
 	cp := *env
 	cp.Manifest.EnvVars = append([]cd.EnvVarSpec(nil), env.Manifest.EnvVars...)
@@ -980,6 +994,7 @@ func (s *KubeDockService) UpdateAppPipeline(appCode string, steps []dag.StepDef)
 	}
 	app.PipelineSteps = cloneSteps(steps)
 	app.PipelineYAML = template.RenderPipelineYAML(app.Code, steps)
+	s.persistAsyncLocked()
 	cp := cloneApp(app)
 	return &cp, nil
 }
@@ -1229,7 +1244,7 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 			env.ActiveColor = res.NewActiveColor
 			env.LiveYAML = res.RenderedYAML
 			run.RenderedYAML = res.RenderedYAML
-			s.releases = append(s.releases, ReleaseRecord{
+			relRec := ReleaseRecord{
 				ID:            relID,
 				AppCode:       app.Code,
 				Environment:   envCode,
@@ -1241,7 +1256,10 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 				Status:        "succeeded",
 				RenderedYAML:  res.RenderedYAML,
 				CreatedAt:     time.Now(),
-			})
+			}
+			s.releases = append(s.releases, relRec)
+			s.persistReleaseAsyncLocked(relRec)
+			s.persistAsyncLocked()
 			s.mu.Unlock()
 			return nil
 		default:
@@ -1418,6 +1436,8 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 	}
 	s.releases = append(s.releases, rec)
 	s.recordAuditLocked("张伟", RolePlatformAdmin, "rollback_release", fmt.Sprintf("app/%s/%s", app.Code, env.Code), "allowed", fmt.Sprintf("执行一键回滚：%s -> %s（封网期间紧急回滚保持放行）", prevImage, target.Image))
+	s.persistReleaseAsyncLocked(rec)
+	s.persistAsyncLocked()
 	s.mu.Unlock()
 
 	return &rec, nil

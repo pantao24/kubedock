@@ -112,6 +112,30 @@ func (s *KubeDockService) seedPlatformResources() {
 	s.registries = []RegistryConfig{
 		{
 			ID:            1,
+			Name:          "本地 OCI 仓库 (Docker Compose)",
+			Vendor:        "generic",
+			Endpoint:      "http://localhost:5001",
+			Namespace:     "",
+			Username:      "anonymous",
+			PasswordMask:  "(无密码 · 本地开发)",
+			SupportsOCIv2: true,
+			Status:        "connected",
+			CreatedAt:     now.Add(-25 * time.Hour),
+		},
+		{
+			ID:            2,
+			Name:          "Docker Hub 公共仓库",
+			Vendor:        "dockerhub",
+			Endpoint:      "https://registry-1.docker.io",
+			Namespace:     "library",
+			Username:      "anonymous",
+			PasswordMask:  "(公开只读)",
+			SupportsOCIv2: true,
+			Status:        "connected",
+			CreatedAt:     now.Add(-24 * time.Hour),
+		},
+		{
+			ID:            3,
 			Name:          "GitHub GHCR 主仓",
 			Vendor:        "ghcr",
 			Endpoint:      "https://ghcr.io",
@@ -120,22 +144,10 @@ func (s *KubeDockService) seedPlatformResources() {
 			PasswordMask:  "ghp_••••••9f2",
 			SupportsOCIv2: true,
 			Status:        "connected",
-			CreatedAt:     now.Add(-24 * time.Hour),
-		},
-		{
-			ID:            2,
-			Name:          "内网 Harbor 仓库",
-			Vendor:        "harbor",
-			Endpoint:      "https://harbor.internal",
-			Namespace:     "apps",
-			Username:      "robot$kubedock",
-			PasswordMask:  "rob••••••k8s",
-			SupportsOCIv2: true,
-			Status:        "connected",
 			CreatedAt:     now.Add(-18 * time.Hour),
 		},
 	}
-	s.nextRegistryID = 3
+	s.nextRegistryID = 4
 
 	s.gitCreds = []GitCredential{
 		{
@@ -198,6 +210,7 @@ func (s *KubeDockService) AddCluster(name, env, apiServer, kubeconfig string) (*
 	}
 	s.nextClusterID++
 	s.clusters = append(s.clusters, item)
+	s.persistAsyncLocked()
 	return &item, nil
 }
 
@@ -269,6 +282,10 @@ func (s *KubeDockService) AddRegistry(name, vendor, endpoint, namespace, usernam
 	}
 	s.nextRegistryID++
 	s.registries = append(s.registries, item)
+	if strings.TrimSpace(password) != "" {
+		s.registrySecrets[item.ID] = password
+	}
+	s.persistAsyncLocked()
 	return &item, nil
 }
 

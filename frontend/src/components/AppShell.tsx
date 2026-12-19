@@ -54,7 +54,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const { theme, setTheme, toggleTheme } = useTheme();
-  const { members, currentUser, setCurrentUsername, freeze, pendingApprovalCount } =
+  const { members, currentUser, setCurrentUsername, freeze, runtimeStatus, pendingApprovalCount } =
     useGovernance();
 
   const handleCreated = (app: AppSummary) => {
@@ -200,8 +200,25 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </div>
 
-      {/* Bottom Controls: Role Identity Simulator + Theme Switcher */}
+      {/* Bottom Controls: Live Runtime Badges + Role Simulator + Theme Switcher */}
       <div className="space-y-2.5 border-t border-slate-800/80 p-3.5">
+        {runtimeStatus && (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-[10px]">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">PostgreSQL</span>
+              <span className={runtimeStatus.postgres_connected ? "font-semibold text-emerald-400" : "text-slate-500"}>
+                {runtimeStatus.postgres_connected ? "● 已持久化" : "○ 内存模式"}
+              </span>
+            </div>
+            <div className="mt-1 flex items-center justify-between">
+              <span className="text-slate-400">Kubernetes</span>
+              <span className={runtimeStatus.k8s_connected ? "font-semibold text-emerald-400" : "text-slate-500"}>
+                {runtimeStatus.k8s_connected ? `● ${runtimeStatus.k8s_version}` : "○ Mock 模式"}
+              </span>
+            </div>
+          </div>
+        )}
+
         {members.length > 0 && (
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
             <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">

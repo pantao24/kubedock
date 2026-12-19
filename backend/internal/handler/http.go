@@ -38,7 +38,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": "local-mock", "service": "kubedock"})
+		st := s.svc.RuntimeStatus()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":             "ok",
+			"service":            "kubedock",
+			"mode":               st.Mode,
+			"postgres_connected": st.PostgresConnected,
+			"k8s_connected":      st.K8sConnected,
+			"k8s_version":        st.K8sVersion,
+			"k8s_node_count":     st.K8sNodeCount,
+			"oci_registry_ready": st.OCIRegistryReady,
+		})
+	})
+	s.mux.HandleFunc("GET /api/v1/system/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.svc.RuntimeStatus())
 	})
 
 	// Templates & Validation
@@ -55,6 +68,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/pipeline", s.handleUpdateAppPipeline)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/environments/{envCode}/config", s.handleUpdateEnvConfig)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/preview-yaml", s.handlePreviewEnvYAML)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/deploy-live", s.handleDeployLive)
+	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/status", s.handleEnvWorkloadStatus)
+	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/pods/{podName}/logs", s.handleEnvPodLogs)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/artifacts", s.handleListArtifacts)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/releases", s.handleListReleases)
 
@@ -72,6 +88,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/registries", s.handleAddRegistry)
 	s.mux.HandleFunc("DELETE /api/v1/registries/{id}", s.handleDeleteRegistry)
 	s.mux.HandleFunc("POST /api/v1/registries/{id}/test", s.handleTestRegistry)
+	s.mux.HandleFunc("GET /api/v1/registries/{id}/repositories", s.handleBrowseRegistryRepos)
+	s.mux.HandleFunc("GET /api/v1/registries/{id}/tags", s.handleBrowseRegistryTags)
 
 	s.mux.HandleFunc("GET /api/v1/git-credentials", s.handleListGitCreds)
 	s.mux.HandleFunc("POST /api/v1/git-credentials", s.handleAddGitCred)
@@ -212,7 +230,7 @@ func (s *Server) handleTestCluster(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid cluster id")
 		return
 	}
-	res, err := s.svc.TestCluster(id)
+	res, err := s.svc.TestClusterLive(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -264,12 +282,96 @@ func (s *Server) handleTestRegistry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid registry id")
 		return
 	}
-	res, err := s.svc.TestRegistry(id)
+	res, err := s.svc.TestRegistryLive(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleBrowseRegistryRepos(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid registry id")
+		return
+	}
+	repos, err := s.svc.BrowseRegistryRepositories(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repositories": repos})
+}
+
+func (s *Server) handleBrowseRegistryTags(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid registry id")
+		return
+	}
+	repo := r.URL.Query().Get("repo")
+	if repo == "" {
+		writeError(w, http.StatusBadRequest, "repo query param is required")
+		return
+	}
+	limit := 15
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	tags, err := s.svc.BrowseRegistryTags(r.Context(), id, repo, limit)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
+}
+
+func (s *Server) handleDeployLive(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	envCode := r.PathValue("envCode")
+	var req struct {
+		Image    string      `json:"image"`
+		Strategy cd.Strategy `json:"strategy"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	res, err := s.svc.DeployLiveToK8s(r.Context(), code, envCode, req.Image, r.Header.Get("X-KubeDock-User"), req.Strategy)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleEnvWorkloadStatus(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	envCode := r.PathValue("envCode")
+	st, err := s.svc.GetEnvWorkloadStatus(r.Context(), code, envCode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleEnvPodLogs(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	envCode := r.PathValue("envCode")
+	podName := r.PathValue("podName")
+	var tail int64 = 100
+	if v := r.URL.Query().Get("tail"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			tail = n
+		}
+	}
+	logs, err := s.svc.GetEnvPodLogs(r.Context(), code, envCode, podName, tail)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pod": podName, "logs": logs})
 }
 
 func (s *Server) handleListGitCreds(w http.ResponseWriter, r *http.Request) {

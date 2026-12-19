@@ -29,6 +29,7 @@ import {
 import DockerfileStudio from "@/components/DockerfileStudio";
 import K8sConfigEditor from "@/components/K8sConfigEditor";
 import PipelineEditor from "@/components/PipelineEditor";
+import LiveK8sPanel from "@/components/LiveK8sPanel";
 import { useGovernance } from "@/components/UserContext";
 
 type WorkbenchTab = "overview" | "artifacts" | "dockerfile" | "k8s" | "pipeline";
@@ -293,6 +294,9 @@ export default function AppWorkbenchPage() {
               </div>
             ))}
           </div>
+
+          {/* Real Kubernetes client-go Live Deploy & Pods */}
+          <LiveK8sPanel app={app} onDeployed={loadApp} />
 
           {/* Runs & Releases Split */}
           <div className="grid gap-5 lg:grid-cols-2">
