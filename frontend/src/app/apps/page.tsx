@@ -6,17 +6,11 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowRight,
-  FolderKanban,
-  GitBranch,
-  Layers,
-  Package,
+  LayoutGrid,
+  List,
   Play,
   Plus,
-  Rocket,
   Search,
-  Server,
-  ShieldCheck,
-  User,
 } from "lucide-react";
 import {
   API_BASE,
@@ -27,20 +21,32 @@ import {
   STRATEGY_META,
 } from "@/lib/types";
 import CreateAppModal from "@/components/CreateAppModal";
+import TriggerRunModal from "@/components/TriggerRunModal";
 import { useGovernance } from "@/components/UserContext";
+
+function shortImageTag(fullImage: string): string {
+  if (!fullImage) return "-";
+  const idx = fullImage.lastIndexOf(":");
+  if (idx > 0) return fullImage.slice(idx + 1);
+  return fullImage;
+}
 
 export default function AppsOverviewPage() {
   const router = useRouter();
-  const { currentUser, actorHeaders, pendingApprovalCount, refreshGovernance } = useGovernance();
+  const { currentUser, pendingApprovalCount } = useGovernance();
+
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [releases, setReleases] = useState<ReleaseRecord[]>([]);
+
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [onlyMine, setOnlyMine] = useState<boolean>(false);
   const [search, setSearch] = useState("");
-  const [triggering, setTriggering] = useState<string>("");
+  const [viewMode, setViewMode] = useState<"table" | "cards">("table");
+
   const [showCreate, setShowCreate] = useState(false);
+  const [triggerApp, setTriggerApp] = useState<AppSummary | null>(null);
   const [error, setError] = useState("");
 
   const loadData = async () => {
@@ -65,39 +71,10 @@ export default function AppsOverviewPage() {
     loadData();
   }, []);
 
-  const handleQuickRun = async (app: AppSummary) => {
-    setTriggering(app.code);
-    setError("");
-    try {
-      const prod = app.environments.find((e) => e.code === "prod");
-      const res = await fetch(`${API_BASE}/apps/${app.code}/runs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...actorHeaders() },
-        body: JSON.stringify({
-          branch: app.default_branch || "main",
-          strategy: prod?.strategy || "blue_green",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "触发流水线失败");
-        await refreshGovernance();
-        return;
-      }
-      if (data.id) {
-        await refreshGovernance();
-        router.push(`/runs/${data.id}`);
-      }
-    } finally {
-      setTriggering("");
-    }
-  };
-
   const filteredApps = apps.filter((a) => {
     if (projectFilter !== "all" && a.project_code !== projectFilter) return false;
     if (onlyMine && currentUser) {
-      const isOwner = (a.owners || []).includes(currentUser.display_name);
-      if (!isOwner) return false;
+      if (!(a.owners || []).includes(currentUser.display_name)) return false;
     }
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -111,24 +88,22 @@ export default function AppsOverviewPage() {
     return true;
   });
 
-  const totalEnvs = apps.reduce((sum, a) => sum + (a.environments?.length || 0), 0);
-
   return (
-    <div className="space-y-6">
-      {/* Page Header */}
+    <div className="space-y-5">
+      {/* Minimal Clean Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-white">应用总览</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">应用管理</h1>
           <p className="mt-1 text-xs text-slate-400">
-            按「业务线项目 → 服务等级与负责人 → 环境」分层治理，支持 500+ 微服务快速筛选与受控发布。
+            按业务线项目集中管理全部微服务，点击任意应用进入独立工作台。
           </p>
         </div>
         <button
           onClick={() => setShowCreate(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-sky-500/15 transition hover:bg-sky-400"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-sky-400"
         >
           <Plus className="h-4 w-4" />
-          新建 K8s 应用
+          新建应用
         </button>
       </div>
 
@@ -139,97 +114,54 @@ export default function AppsOverviewPage() {
         </div>
       )}
 
-      {/* Top KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>业务线项目 / 应用</span>
-            <Layers className="h-4 w-4 text-sky-400" />
-          </div>
-          <div className="mt-2 text-2xl font-bold text-white">
-            {projects.length} <span className="text-sm font-normal text-slate-400">项目 ·</span>{" "}
-            {apps.length} <span className="text-sm font-normal text-slate-400">应用</span>
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            <Link href="/governance/projects" className="text-sky-400 hover:underline">
-              管理项目空间与负责人 →
-            </Link>
+      {/* Compact Metrics Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3">
+          <div className="text-[11px] text-slate-400">纳管应用 / 项目</div>
+          <div className="mt-1 text-lg font-semibold text-white">
+            {apps.length} <span className="text-xs font-normal text-slate-500">/ {projects.length} 项目</span>
           </div>
         </div>
-        <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>待处理生产审批</span>
-            <ShieldCheck className="h-4 w-4 text-amber-400" />
-          </div>
-          <div className="mt-2 text-2xl font-bold text-white">{pendingApprovalCount}</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            <Link href="/approvals" className="text-amber-300 hover:underline">
-              前往审批中心处理 →
-            </Link>
-          </div>
-        </div>
-        <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>在线 K8s 环境</span>
-            <Server className="h-4 w-4 text-emerald-400" />
-          </div>
-          <div className="mt-2 text-2xl font-bold text-white">{totalEnvs}</div>
-          <div className="mt-1 text-[11px] text-emerald-400">全部环境受 RBAC 与并发锁保护</div>
-        </div>
-        <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>历史发布快照</span>
-            <Rocket className="h-4 w-4 text-indigo-400" />
-          </div>
-          <div className="mt-2 text-2xl font-bold text-white">{releases.length}</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            <Link href="/releases" className="text-sky-400 hover:underline">
-              查看发布单与一键回滚 →
-            </Link>
-          </div>
-        </div>
+        <Link
+          href="/approvals"
+          className="rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3 transition hover:border-amber-500/40"
+        >
+          <div className="text-[11px] text-slate-400">待审批发布单</div>
+          <div className="mt-1 text-lg font-semibold text-amber-300">{pendingApprovalCount}</div>
+        </Link>
+        <Link
+          href="/runs"
+          className="rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3 transition hover:border-sky-500/40"
+        >
+          <div className="text-[11px] text-slate-400">CI/CD 运行记录</div>
+          <div className="mt-1 text-lg font-semibold text-white">{runs.length}</div>
+        </Link>
+        <Link
+          href="/releases"
+          className="rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3 transition hover:border-emerald-500/40"
+        >
+          <div className="text-[11px] text-slate-400">历史发布快照</div>
+          <div className="mt-1 text-lg font-semibold text-white">{releases.length}</div>
+        </Link>
       </div>
 
-      {/* Project Pills + Search + Only Mine */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#0f1629] p-3.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            onClick={() => setProjectFilter("all")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              projectFilter === "all"
-                ? "bg-sky-500 text-slate-950"
-                : "bg-slate-900 text-slate-300 hover:text-white"
-            }`}
-          >
-            <FolderKanban className="h-3.5 w-3.5" />
-            全部项目 ({apps.length})
-          </button>
-          {projects.map((p) => (
-            <button
-              key={p.code}
-              onClick={() => setProjectFilter(p.code)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                projectFilter === p.code
-                  ? "bg-sky-500 text-slate-950"
-                  : "bg-slate-900 text-slate-300 hover:text-white"
-              }`}
-            >
-              {p.name} ({p.app_count})
-            </button>
-          ))}
-        </div>
-
+      {/* Single-Row Unified Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={onlyMine}
-              onChange={(e) => setOnlyMine(e.target.checked)}
-              className="h-3.5 w-3.5 accent-sky-500"
-            />
-            只看我负责的（{currentUser?.display_name || "张伟"}）
-          </label>
-          <div className="relative w-56">
+          <select
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+          >
+            <option value="all">全部项目（{apps.length}）</option>
+            {projects.map((p) => (
+              <option key={p.code} value={p.code}>
+                {p.name}（{p.app_count}）
+              </option>
+            ))}
+          </select>
+
+          <div className="relative w-60">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
               value={search}
@@ -238,124 +170,246 @@ export default function AppsOverviewPage() {
               className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
             />
           </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={onlyMine}
+              onChange={(e) => setOnlyMine(e.target.checked)}
+              className="h-3.5 w-3.5 accent-sky-500"
+            />
+            只看我负责的
+          </label>
+        </div>
+
+        {/* View Mode Toggle */}
+        <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
+          <button
+            type="button"
+            onClick={() => setViewMode("table")}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              viewMode === "table"
+                ? "bg-sky-500 text-slate-950"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <List className="h-3.5 w-3.5" />
+            列表
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("cards")}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              viewMode === "cards"
+                ? "bg-sky-500 text-slate-950"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            卡片
+          </button>
         </div>
       </div>
 
-      {/* App Cards Grid */}
+      {/* Empty State */}
       {filteredApps.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-[#0f1629] py-14 text-center text-xs text-slate-400">
-          当前筛选条件下没有匹配的应用，试试切换到「全部项目」或取消勾选「只看我负责的」。
+        <div className="rounded-2xl border border-dashed border-slate-800 bg-[#0f1629] py-16 text-center text-xs text-slate-400">
+          没有匹配的应用，请切换项目筛选或清空搜索关键词。
         </div>
-      ) : (
-        <div className="grid gap-5 lg:grid-cols-2">
-          {filteredApps.map((app) => {
-            const latestRun = runs.find((r) => r.app_code === app.code);
-            return (
-              <div
-                key={app.code}
-                className="group flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0f1629] p-5 shadow-xl transition hover:border-sky-500/50"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
+      ) : viewMode === "table" ? (
+        /* Clean Scannable Table View (Ideal for 500+ Apps) */
+        <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-[#0f1629]">
+          <table className="w-full min-w-[760px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                <th className="px-5 py-3.5">应用</th>
+                <th className="px-4 py-3.5">项目与负责人</th>
+                <th className="px-4 py-3.5">开发环境 (Dev)</th>
+                <th className="px-4 py-3.5">生产环境 (Prod)</th>
+                <th className="px-5 py-3.5 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/80">
+              {filteredApps.map((app) => {
+                const devEnv = app.environments.find((e) => e.code === "dev");
+                const prodEnv = app.environments.find((e) => e.code === "prod");
+                const latestRun = runs.find((r) => r.app_code === app.code);
+
+                return (
+                  <tr
+                    key={app.code}
+                    className="transition hover:bg-slate-900/50"
+                  >
+                    <td className="px-5 py-4">
+                      <div className="flex items-center gap-2">
                         <Link
                           href={`/apps/${app.code}`}
-                          className="text-lg font-semibold text-white transition group-hover:text-sky-300"
+                          className="text-sm font-semibold text-white hover:text-sky-300"
                         >
                           {app.name}
                         </Link>
-                        <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-xs text-sky-300">
-                          {app.code}
-                        </span>
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
-                            app.tier === "P0"
-                              ? "border border-rose-500/30 bg-rose-500/15 text-rose-300"
-                              : "border border-slate-700 bg-slate-800 text-slate-300"
-                          }`}
+                        {app.tier === "P0" && (
+                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300">
+                            P0
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-slate-500">
+                        <span>{app.code}</span>
+                        <span>·</span>
+                        <span>{app.dockerfile?.stack || "dockerfile"}</span>
+                        {latestRun && (
+                          <>
+                            <span>·</span>
+                            <Link
+                              href={`/runs/${latestRun.id}`}
+                              className="text-sky-400 hover:underline"
+                            >
+                              Run #{latestRun.run_number} ({latestRun.status})
+                            </Link>
+                          </>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="px-4 py-4">
+                      <div className="font-medium text-slate-200">
+                        {app.project_name || app.project_code}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        {(app.owners || []).join("、") || "-"}
+                      </div>
+                    </td>
+
+                    <td className="px-4 py-4">
+                      {devEnv ? (
+                        <div>
+                          <div
+                            className="font-mono text-xs text-emerald-300"
+                            title={devEnv.current_image}
+                          >
+                            {shortImageTag(devEnv.current_image)}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {STRATEGY_META[devEnv.strategy]?.short} · {devEnv.replicas} 副本
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-500">-</span>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-4">
+                      {prodEnv ? (
+                        <div>
+                          <div
+                            className="font-mono text-xs text-emerald-300"
+                            title={prodEnv.current_image}
+                          >
+                            {shortImageTag(prodEnv.current_image)}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {STRATEGY_META[prodEnv.strategy]?.short}
+                            {prodEnv.strategy === "blue_green" ? ` (${prodEnv.active_color})` : ""} ·{" "}
+                            {prodEnv.replicas} 副本
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-500">-</span>
+                      )}
+                    </td>
+
+                    <td className="px-5 py-4 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          onClick={() => setTriggerApp(app)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-sky-500 hover:text-sky-300"
                         >
-                          {app.tier || "P1"}
-                        </span>
+                          <Play className="h-3 w-3" />
+                          运行
+                        </button>
+                        <Link
+                          href={`/apps/${app.code}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-slate-950"
+                        >
+                          进入工作台
+                          <ArrowRight className="h-3 w-3" />
+                        </Link>
                       </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-400">
-                        <span className="inline-flex items-center gap-1 text-indigo-300">
-                          <FolderKanban className="h-3.5 w-3.5" /> {app.project_name || app.project_code}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <User className="h-3.5 w-3.5" /> 负责人：{(app.owners || []).join("、") || "未指定"}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <GitBranch className="h-3.5 w-3.5" /> {app.default_branch}
-                        </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        /* Simplified Clean Card View */
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {filteredApps.map((app) => {
+            const devEnv = app.environments.find((e) => e.code === "dev");
+            const prodEnv = app.environments.find((e) => e.code === "prod");
+            return (
+              <div
+                key={app.code}
+                className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0f1629] p-5 transition hover:border-sky-500/50"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <Link
+                          href={`/apps/${app.code}`}
+                          className="text-base font-semibold text-white hover:text-sky-300"
+                        >
+                          {app.name}
+                        </Link>
+                        {app.tier === "P0" && (
+                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300">
+                            P0
+                          </span>
+                        )}
                       </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                        <span className="inline-flex items-center gap-1">
-                          <Package className="h-3 w-3" /> {app.registry_type}
-                        </span>
-                        <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
-                          {app.dockerfile?.mode === "template"
-                            ? `模板: ${app.dockerfile.stack}`
-                            : "仓库 Dockerfile"}
-                        </span>
-                        <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300">
-                          生产审批：{app.approval_policy?.mode === "all" ? "会签 (AND)" : "或签 (OR)"}
-                          {app.approval_policy?.forbid_self_approve ? " · 禁自审" : ""}
-                        </span>
+                      <div className="mt-0.5 font-mono text-xs text-slate-400">
+                        {app.code} · {app.project_name || app.project_code}
                       </div>
                     </div>
-                    {latestRun && (
-                      <Link
-                        href={`/runs/${latestRun.id}`}
-                        className="shrink-0 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-slate-300 hover:border-sky-500 hover:text-sky-300"
-                      >
-                        Run #{latestRun.run_number} · {latestRun.status}
-                      </Link>
-                    )}
                   </div>
 
-                  {/* Environments strip */}
-                  <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-                    {app.environments.map((env) => (
-                      <div
-                        key={env.code}
-                        className="rounded-xl border border-slate-800/90 bg-slate-900/60 p-3"
-                      >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-white">{env.name}</span>
-                          <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-300">
-                            {STRATEGY_META[env.strategy]?.short}
-                            {env.strategy === "blue_green" ? ` · ${env.active_color}` : ""}
-                          </span>
-                        </div>
-                        <div className="mt-1.5 truncate font-mono text-[11px] text-emerald-300">
-                          {env.current_image}
-                        </div>
-                        <div className="mt-1 text-[11px] text-slate-500">
-                          {env.namespace} · {env.replicas} 副本
-                        </div>
-                      </div>
-                    ))}
+                  <div className="mt-4 space-y-2 rounded-xl border border-slate-800/80 bg-slate-900/50 p-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Dev</span>
+                      <span className="font-mono text-emerald-300">
+                        {shortImageTag(devEnv?.current_image || "-")}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">Prod</span>
+                      <span className="font-mono text-emerald-300">
+                        {shortImageTag(prodEnv?.current_image || "-")}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                {/* Card Footer Actions */}
-                <div className="mt-5 flex items-center justify-between border-t border-slate-800/80 pt-4">
-                  <button
-                    onClick={() => handleQuickRun(app)}
-                    disabled={triggering === app.code}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500 hover:text-slate-950 disabled:opacity-50"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    {triggering === app.code ? "正在启动..." : "一键触发 CI/CD"}
-                  </button>
-                  <Link
-                    href={`/apps/${app.code}`}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-300 transition hover:text-sky-300"
-                  >
-                    进入应用工作台
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
+                <div className="mt-4 flex items-center justify-between border-t border-slate-800/80 pt-3 text-xs">
+                  <span className="text-slate-500">
+                    {(app.owners || []).join("、") || "-"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setTriggerApp(app)}
+                      className="text-slate-400 hover:text-sky-300"
+                    >
+                      运行
+                    </button>
+                    <Link
+                      href={`/apps/${app.code}`}
+                      className="font-medium text-sky-400 hover:underline"
+                    >
+                      工作台 →
+                    </Link>
+                  </div>
                 </div>
               </div>
             );
@@ -370,6 +424,15 @@ export default function AppsOverviewPage() {
           router.push(`/apps/${created.code}`);
         }}
       />
+
+      {triggerApp && (
+        <TriggerRunModal
+          open={Boolean(triggerApp)}
+          app={triggerApp}
+          onClose={() => setTriggerApp(null)}
+          onDeployed={loadData}
+        />
+      )}
     </div>
   );
 }

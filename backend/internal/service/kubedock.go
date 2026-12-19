@@ -92,6 +92,17 @@ type UpdateEnvConfigRequest struct {
 	Manifest       cd.ManifestConfig `json:"manifest"`
 }
 
+type CreateEnvRequest struct {
+	Code           string            `json:"code"`
+	Name           string            `json:"name"`
+	Cluster        string            `json:"cluster"`
+	Namespace      string            `json:"namespace"`
+	Strategy       cd.Strategy       `json:"strategy"`
+	Replicas       int32             `json:"replicas"`
+	RequireApprove bool              `json:"require_approve"`
+	Manifest       cd.ManifestConfig `json:"manifest"`
+}
+
 type YAMLPreviewResponse struct {
 	RenderedYAML string             `json:"rendered_yaml"`
 	LiveYAML     string             `json:"live_yaml"`
@@ -1022,6 +1033,154 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 	cp := *env
 	cp.Manifest.EnvVars = append([]cd.EnvVarSpec(nil), env.Manifest.EnvVars...)
 	return &cp, nil
+}
+
+func (s *KubeDockService) CreateEnvironment(appCode string, req CreateEnvRequest, actor string) (*EnvState, error) {
+	envCode := strings.ToLower(strings.TrimSpace(req.Code))
+	if !validAppCodeRe.MatchString(envCode) {
+		return nil, errors.New("环境标识须以小写字母开头，仅含小写字母、数字和中划线（长度 2-41）")
+	}
+	envName := strings.TrimSpace(req.Name)
+	if envName == "" {
+		return nil, errors.New("环境名称不能为空")
+	}
+	strategy := req.Strategy
+	if strategy == "" {
+		strategy = cd.StrategyRolling
+	}
+	if !isValidStrategy(strategy) {
+		return nil, fmt.Errorf("不支持的发布策略: %s", strategy)
+	}
+	replicas := req.Replicas
+	if replicas <= 0 {
+		replicas = 1
+	}
+	if replicas > 50 {
+		return nil, errors.New("副本数不能超过 50")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	if actorRole == RoleViewer {
+		s.recordAuditLocked(actorName, actorRole, "create_env", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "只读观察者无权新建环境")
+		return nil, errors.New("权限不足：只读观察者（Viewer）不能新建环境")
+	}
+	app, ok := s.apps[appCode]
+	if !ok {
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	if findEnv(app, envCode) != nil {
+		return nil, fmt.Errorf("环境标识 %q 已存在", envCode)
+	}
+
+	cluster := strings.TrimSpace(req.Cluster)
+	if cluster == "" {
+		cluster = "k8s-dev-cluster"
+	}
+	ns := strings.TrimSpace(req.Namespace)
+	if ns == "" {
+		ns = fmt.Sprintf("%s-%s", envCode, app.ProjectCode)
+	}
+
+	manifest := req.Manifest
+	def := cd.DefaultManifestConfig()
+	if manifest.Port <= 0 {
+		if len(app.Environments) > 0 && app.Environments[0].Manifest.Port > 0 {
+			manifest.Port = app.Environments[0].Manifest.Port
+		} else {
+			manifest.Port = def.Port
+		}
+	}
+	if strings.TrimSpace(manifest.CPURequest) == "" {
+		manifest.CPURequest = def.CPURequest
+	}
+	if strings.TrimSpace(manifest.CPULimit) == "" {
+		manifest.CPULimit = def.CPULimit
+	}
+	if strings.TrimSpace(manifest.MemoryRequest) == "" {
+		manifest.MemoryRequest = def.MemoryRequest
+	}
+	if strings.TrimSpace(manifest.MemoryLimit) == "" {
+		manifest.MemoryLimit = def.MemoryLimit
+	}
+	if strings.TrimSpace(manifest.HealthPath) == "" {
+		if len(app.Environments) > 0 && app.Environments[0].Manifest.HealthPath != "" {
+			manifest.HealthPath = app.Environments[0].Manifest.HealthPath
+		} else {
+			manifest.HealthPath = def.HealthPath
+		}
+	}
+	if len(manifest.EnvVars) == 0 {
+		manifest.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: envCode}}
+	}
+
+	initImage := fmt.Sprintf("%s:v0.1.0", app.ImageRepository)
+	if len(app.Environments) > 0 && app.Environments[0].CurrentImage != "" {
+		initImage = app.Environments[0].CurrentImage
+	}
+
+	liveYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		AppCode:      app.Code,
+		Environment:  envCode,
+		Namespace:    ns,
+		WorkloadName: app.Code,
+		Image:        initImage,
+		Strategy:     strategy,
+		ActiveColor:  "blue",
+		Replicas:     replicas,
+		Manifest:     manifest,
+	}, "blue")
+
+	newEnv := EnvState{
+		Code:           envCode,
+		Name:           envName,
+		Cluster:        cluster,
+		Namespace:      ns,
+		Strategy:       strategy,
+		ActiveColor:    "blue",
+		CurrentImage:   initImage,
+		Replicas:       replicas,
+		RequireApprove: req.RequireApprove,
+		Manifest:       manifest,
+		LiveYAML:       liveYAML,
+	}
+	app.Environments = append(app.Environments, newEnv)
+	s.recordAuditLocked(actorName, actorRole, "create_env", fmt.Sprintf("app/%s/%s", app.Code, envCode), "allowed", fmt.Sprintf("新建环境「%s (%s)」（ns=%s，策略=%s，副本=%d）", envName, envCode, ns, strategy, replicas))
+	s.persistAsyncLocked()
+
+	cp := newEnv
+	cp.Manifest.EnvVars = append([]cd.EnvVarSpec(nil), newEnv.Manifest.EnvVars...)
+	return &cp, nil
+}
+
+func (s *KubeDockService) DeleteEnvironment(appCode, envCode, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	if actorRole == RoleViewer || actorRole == RoleDeveloper {
+		s.recordAuditLocked(actorName, actorRole, "delete_env", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "越权拦截：仅应用负责人或平台管理员可删除环境")
+		return errors.New("权限不足：仅应用负责人或平台管理员可删除环境")
+	}
+	app, ok := s.apps[appCode]
+	if !ok {
+		return fmt.Errorf("app %q not found", appCode)
+	}
+	if envCode == "prod" {
+		return errors.New("受保护环境：不能直接删除生产环境 (prod)")
+	}
+	if len(app.Environments) <= 1 {
+		return errors.New("应用至少需要保留 1 个环境")
+	}
+	for i, e := range app.Environments {
+		if e.Code == envCode {
+			app.Environments = append(app.Environments[:i], app.Environments[i+1:]...)
+			s.recordAuditLocked(actorName, actorRole, "delete_env", fmt.Sprintf("app/%s/%s", app.Code, envCode), "allowed", fmt.Sprintf("移除自定义环境「%s (%s)」", e.Name, envCode))
+			s.persistAsyncLocked()
+			return nil
+		}
+	}
+	return fmt.Errorf("environment %q not found", envCode)
 }
 
 func (s *KubeDockService) ValidatePipeline(appCode string, steps []dag.StepDef) *PipelineValidationResult {

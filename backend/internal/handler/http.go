@@ -66,6 +66,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/strategy", s.handleUpdateStrategy)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/dockerfile", s.handleUpdateAppDockerfile)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/pipeline", s.handleUpdateAppPipeline)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments", s.handleCreateEnv)
+	s.mux.HandleFunc("DELETE /api/v1/apps/{code}/environments/{envCode}", s.handleDeleteEnv)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/environments/{envCode}/config", s.handleUpdateEnvConfig)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/preview-yaml", s.handlePreviewEnvYAML)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/deploy-live", s.handleDeployLive)
@@ -521,6 +523,31 @@ func (s *Server) handleUpdateAppPipeline(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleCreateEnv(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	var req service.CreateEnvRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	env, err := s.svc.CreateEnvironment(code, req, r.Header.Get("X-KubeDock-User"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, env)
+}
+
+func (s *Server) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	envCode := r.PathValue("envCode")
+	if err := s.svc.DeleteEnvironment(code, envCode, r.Header.Get("X-KubeDock-User")); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleUpdateEnvConfig(w http.ResponseWriter, r *http.Request) {

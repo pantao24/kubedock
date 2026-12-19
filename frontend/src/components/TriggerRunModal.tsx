@@ -1,0 +1,407 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  Loader2,
+  Play,
+  Rocket,
+  X,
+} from "lucide-react";
+import {
+  API_BASE,
+  AppSummary,
+  STRATEGY_META,
+  Strategy,
+} from "@/lib/types";
+import { useGovernance } from "@/components/UserContext";
+
+interface Props {
+  open: boolean;
+  app: AppSummary;
+  defaultTab?: "pipeline" | "direct";
+  defaultEnvCode?: string;
+  defaultImage?: string;
+  onClose: () => void;
+  onDeployed?: () => Promise<void>;
+}
+
+export default function TriggerRunModal({
+  open,
+  app,
+  defaultTab = "pipeline",
+  defaultEnvCode,
+  defaultImage,
+  onClose,
+  onDeployed,
+}: Props) {
+  const router = useRouter();
+  const { runtimeStatus, actorHeaders, refreshGovernance } = useGovernance();
+
+  const [modeTab, setModeTab] = useState<"pipeline" | "direct">(defaultTab);
+
+  // Pipeline trigger state
+  const [branch, setBranch] = useState(app.default_branch || "main");
+  const [prodStrategy, setProdStrategy] = useState<Strategy>(
+    app.environments.find((e) => e.code === "prod")?.strategy || "blue_green"
+  );
+  const [execMode, setExecMode] = useState<"k8s_live" | "mock">(
+    runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock"
+  );
+  const [pipelineImage, setPipelineImage] = useState(defaultImage || "nginx:1.27-alpine");
+
+  // Direct deploy state
+  const [envCode, setEnvCode] = useState(
+    defaultEnvCode || app.environments[0]?.code || "dev"
+  );
+  const [directStrategy, setDirectStrategy] = useState<Strategy>(
+    app.environments[0]?.strategy || "rolling"
+  );
+  const [directImage, setDirectImage] = useState(defaultImage || "nginx:1.27-alpine");
+
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [directLogs, setDirectLogs] = useState<{ level: string; message: string }[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    setModeTab(defaultTab);
+    setBranch(app.default_branch || "main");
+    if (defaultEnvCode) {
+      setEnvCode(defaultEnvCode);
+      const found = app.environments.find((e) => e.code === defaultEnvCode);
+      if (found) setDirectStrategy(found.strategy);
+    }
+    if (defaultImage) {
+      setDirectImage(defaultImage);
+      setPipelineImage(defaultImage);
+    }
+    setExecMode(runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock");
+    setError("");
+    setDirectLogs([]);
+  }, [open, defaultTab, defaultEnvCode, defaultImage, app, runtimeStatus?.k8s_ci_ready]);
+
+  if (!open) return null;
+
+  const handleRunPipeline = async () => {
+    setSubmitting(true);
+    setError("");
+    try {
+      const effectiveMode =
+        execMode === "k8s_live" && runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock";
+      const res = await fetch(`${API_BASE}/apps/${encodeURIComponent(app.code)}/runs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...actorHeaders() },
+        body: JSON.stringify({
+          branch,
+          strategy: prodStrategy,
+          mode: effectiveMode,
+          target_image: effectiveMode === "k8s_live" ? pipelineImage : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "触发流水线失败");
+        await refreshGovernance();
+        return;
+      }
+      await refreshGovernance();
+      onClose();
+      if (data.id) {
+        router.push(`/runs/${data.id}`);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDirectDeploy = async () => {
+    setSubmitting(true);
+    setError("");
+    setDirectLogs([]);
+    try {
+      const res = await fetch(
+        `${API_BASE}/apps/${encodeURIComponent(app.code)}/environments/${encodeURIComponent(envCode)}/deploy-live`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...actorHeaders() },
+          body: JSON.stringify({
+            image: directImage,
+            strategy: directStrategy,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "直接部署失败");
+        await refreshGovernance();
+        return;
+      }
+      setDirectLogs(data.logs || []);
+      await refreshGovernance();
+      if (onDeployed) await onDeployed();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1425] shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-white">
+              运行与发布 · {app.name}
+            </h2>
+            <p className="mt-0.5 font-mono text-xs text-slate-400">{app.code}</p>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Mode Switch */}
+        <div className="grid grid-cols-2 gap-2 border-b border-slate-800 bg-slate-900/50 px-6 py-3">
+          <button
+            type="button"
+            onClick={() => {
+              setModeTab("pipeline");
+              setError("");
+            }}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition ${
+              modeTab === "pipeline"
+                ? "bg-sky-500 text-slate-950"
+                : "border border-slate-800 bg-slate-900 text-slate-300 hover:text-white"
+            }`}
+          >
+            <Play className="h-3.5 w-3.5" />
+            运行完整 CI/CD 流水线
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setModeTab("direct");
+              setError("");
+            }}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition ${
+              modeTab === "direct"
+                ? "bg-emerald-500 text-slate-950"
+                : "border border-slate-800 bg-slate-900 text-slate-300 hover:text-white"
+            }`}
+          >
+            <Rocket className="h-3.5 w-3.5" />
+            直接部署镜像到环境
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-6">
+          {error && (
+            <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {error}
+            </div>
+          )}
+
+          {modeTab === "pipeline" ? (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    Git 构建分支
+                  </label>
+                  <input
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    生产环境发布策略
+                  </label>
+                  <select
+                    value={prodStrategy}
+                    onChange={(e) => setProdStrategy(e.target.value as Strategy)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    {(Object.keys(STRATEGY_META) as Strategy[]).map((st) => (
+                      <option key={st} value={st}>
+                        {STRATEGY_META[st].name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  执行引擎模式
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={!runtimeStatus?.k8s_ci_ready}
+                    onClick={() => setExecMode("k8s_live")}
+                    className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${
+                      execMode === "k8s_live"
+                        ? "border-emerald-500 bg-emerald-500/10"
+                        : "border-slate-800 bg-slate-900/50"
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-white">
+                      ☸️ 真实 K8s Job + 真部署
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-400">
+                      在本地 K8s 创建真实 CI Job 并部署真实容器
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExecMode("mock")}
+                    className={`rounded-xl border p-3 text-left transition ${
+                      execMode === "mock"
+                        ? "border-sky-500 bg-sky-500/10"
+                        : "border-slate-800 bg-slate-900/50"
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-white">
+                      🧪 本地快速模拟 (Mock)
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-400">
+                      毫秒级演示完整 DAG 编排、日志与审批流
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {execMode === "k8s_live" && runtimeStatus?.k8s_ci_ready && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    部署到 K8s 的可运行镜像（默认使用轻量 nginx 验证）
+                  </label>
+                  <input
+                    value={pipelineImage}
+                    onChange={(e) => setPipelineImage(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-emerald-300 focus:border-sky-500 focus:outline-none"
+                    placeholder="nginx:1.27-alpine"
+                  />
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    目标环境
+                  </label>
+                  <select
+                    value={envCode}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEnvCode(next);
+                      const found = app.environments.find((ev) => ev.code === next);
+                      if (found) setDirectStrategy(found.strategy);
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                  >
+                    {app.environments.map((env) => (
+                      <option key={env.code} value={env.code}>
+                        {env.name} ({env.namespace})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    发布策略
+                  </label>
+                  <select
+                    value={directStrategy}
+                    onChange={(e) => setDirectStrategy(e.target.value as Strategy)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                  >
+                    {(Object.keys(STRATEGY_META) as Strategy[]).map((st) => (
+                      <option key={st} value={st}>
+                        {STRATEGY_META[st].name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  目标容器镜像（跳过重新编译，直接发布到 K8s）
+                </label>
+                <input
+                  value={directImage}
+                  onChange={(e) => setDirectImage(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-emerald-300 focus:border-sky-500 focus:outline-none"
+                  placeholder="nginx:1.27-alpine"
+                />
+              </div>
+
+              {directLogs.length > 0 && (
+                <div className="rounded-xl border border-slate-800 bg-[#070b14] p-3 font-mono text-[11px] leading-5">
+                  <div className="mb-1 text-emerald-400">✓ K8s 发布完成日志：</div>
+                  {directLogs.map((l, i) => (
+                    <div key={i} className="text-slate-200">
+                      {l.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end gap-2.5 border-t border-slate-800 px-6 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-700 px-4 py-2 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            {directLogs.length > 0 ? "完成并关闭" : "取消"}
+          </button>
+          {modeTab === "pipeline" ? (
+            <button
+              type="button"
+              onClick={handleRunPipeline}
+              disabled={submitting}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+            >
+              {submitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {submitting ? "正在启动..." : "立即启动流水线"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleDirectDeploy}
+              disabled={submitting}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            >
+              {submitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Rocket className="h-3.5 w-3.5" />
+              )}
+              {submitting ? "正在部署到 K8s..." : "确认部署到 K8s"}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

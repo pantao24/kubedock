@@ -145,3 +145,39 @@ func TestGovernanceGuardrailsRBACFreezeAndSelfApprove(t *testing.T) {
 		t.Fatalf("expected approved status after 2/2 co-sign, got %s", item.Status)
 	}
 }
+
+func TestCreateAndDeleteCustomEnvironment(t *testing.T) {
+	svc := newTestService()
+
+	env, err := svc.CreateEnvironment("order-api", CreateEnvRequest{
+		Code:           "staging",
+		Name:           "预发环境",
+		Cluster:        "k8s-dev-cluster",
+		Namespace:      "staging-trade",
+		Strategy:       cd.StrategyBlueGreen,
+		Replicas:       2,
+		RequireApprove: true,
+		Manifest: cd.ManifestConfig{
+			Port:          8080,
+			CPURequest:    "500m",
+			CPULimit:      "1000m",
+			MemoryRequest: "512Mi",
+			MemoryLimit:   "1Gi",
+		},
+	}, "zhangwei")
+	if err != nil {
+		t.Fatalf("CreateEnvironment failed: %v", err)
+	}
+	if env.Code != "staging" || env.Namespace != "staging-trade" {
+		t.Fatalf("unexpected env: %+v", env)
+	}
+
+	// Prod cannot be deleted
+	if err := svc.DeleteEnvironment("order-api", "prod", "zhangwei"); err == nil {
+		t.Fatal("expected prod deletion to be blocked")
+	}
+	// Custom staging can be deleted by admin
+	if err := svc.DeleteEnvironment("order-api", "staging", "zhangwei"); err != nil {
+		t.Fatalf("DeleteEnvironment staging failed: %v", err)
+	}
+}
