@@ -38,7 +38,7 @@ export default function AppWorkbenchPage() {
   const params = useParams<{ code: string }>();
   const router = useRouter();
   const code = params?.code || "";
-  const { actorHeaders, refreshGovernance } = useGovernance();
+  const { actorHeaders, runtimeStatus, refreshGovernance } = useGovernance();
 
   const [app, setApp] = useState<AppSummary | null>(null);
   const [runs, setRuns] = useState<PipelineRun[]>([]);
@@ -47,6 +47,8 @@ export default function AppWorkbenchPage() {
   const [tab, setTab] = useState<WorkbenchTab>("overview");
   const [branch, setBranch] = useState("main");
   const [strategy, setStrategy] = useState<Strategy>("blue_green");
+  const [execMode, setExecMode] = useState<"k8s_live" | "mock">("k8s_live");
+  const [targetImage, setTargetImage] = useState("nginx:1.27-alpine");
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -89,10 +91,17 @@ export default function AppWorkbenchPage() {
     setLoading(true);
     setActionError("");
     try {
+      const effectiveMode =
+        execMode === "k8s_live" && runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock";
       const res = await fetch(`${API_BASE}/apps/${app.code}/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...actorHeaders() },
-        body: JSON.stringify({ branch, strategy }),
+        body: JSON.stringify({
+          branch,
+          strategy,
+          mode: effectiveMode,
+          target_image: effectiveMode === "k8s_live" ? targetImage : undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -197,10 +206,32 @@ export default function AppWorkbenchPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {runtimeStatus?.k8s_ci_ready && (
+              <select
+                value={execMode}
+                onChange={(e) => setExecMode(e.target.value as "k8s_live" | "mock")}
+                className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300 focus:border-sky-500 focus:outline-none"
+              >
+                <option value="k8s_live" className="bg-slate-900 text-white">
+                  ☸️ 真实 K8s Job + 真部署
+                </option>
+                <option value="mock" className="bg-slate-900 text-white">
+                  🧪 本地快速模拟 (Mock)
+                </option>
+              </select>
+            )}
+            {runtimeStatus?.k8s_ci_ready && execMode === "k8s_live" && (
+              <input
+                value={targetImage}
+                onChange={(e) => setTargetImage(e.target.value)}
+                className="w-44 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-emerald-300 focus:border-sky-500 focus:outline-none"
+                placeholder="部署镜像如 nginx:1.27-alpine"
+              />
+            )}
             <input
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
-              className="w-28 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+              className="w-24 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
               placeholder="分支名"
             />
             <select

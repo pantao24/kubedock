@@ -177,6 +177,7 @@ export interface PipelineRun {
   branch: string;
   commit: string;
   initiator?: string;
+  execution_mode?: "mock" | "k8s_live" | string;
   strategy: Strategy;
   status: string;
   steps: StepState[];
@@ -373,6 +374,7 @@ export interface RuntimeStatus {
   postgres_connected: boolean;
   postgres_dsn_masked?: string;
   k8s_connected: boolean;
+  k8s_ci_ready?: boolean;
   k8s_version?: string;
   k8s_node_count: number;
   oci_registry_ready: boolean;

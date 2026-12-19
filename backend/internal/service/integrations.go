@@ -11,6 +11,8 @@ import (
 
 	"github.com/kubedock/kubedock/internal/db"
 	"github.com/kubedock/kubedock/internal/engine/cd"
+	"github.com/kubedock/kubedock/internal/engine/ci"
+	"github.com/kubedock/kubedock/internal/provider/notify"
 	"github.com/kubedock/kubedock/internal/provider/registry"
 )
 
@@ -22,6 +24,7 @@ type RuntimeStatus struct {
 	PostgresConnected bool   `json:"postgres_connected"`
 	PostgresDSNMasked string `json:"postgres_dsn_masked,omitempty"`
 	K8sConnected      bool   `json:"k8s_connected"`
+	K8sCIReady        bool   `json:"k8s_ci_ready"`
 	K8sVersion        string `json:"k8s_version,omitempty"`
 	K8sNodeCount      int    `json:"k8s_node_count"`
 	OCIRegistryReady  bool   `json:"oci_registry_ready"`
@@ -167,6 +170,13 @@ func (s *KubeDockService) AttachK8sDeployer(deployer *cd.K8sDeployer, version st
 	}
 }
 
+// AttachK8sCIRunner wires a real Kubernetes Job CI StepRunner into the service.
+func (s *KubeDockService) AttachK8sCIRunner(runner ci.StepRunner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.k8sCIRunner = runner
+}
+
 func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -181,6 +191,7 @@ func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
 		PostgresConnected: pgOK,
 		PostgresDSNMasked: s.postgresDSNMasked,
 		K8sConnected:      k8sOK,
+		K8sCIReady:        s.k8sCIRunner != nil,
 		K8sVersion:        s.k8sVersion,
 		K8sNodeCount:      s.k8sNodeCount,
 		OCIRegistryReady:  s.regProvider != nil,
@@ -624,4 +635,116 @@ func (s *KubeDockService) GetEnvPodLogs(ctx context.Context, appCode, envCode, p
 		return "", errors.New("当前未连接真实 K8s 集群，无法读取实时 Pod 日志")
 	}
 	return k8s.GetPodLogs(ctx, ns, podName, tailLines)
+}
+
+// --- Real Webhook Notifications ---
+
+func (s *KubeDockService) TestNotificationLive(ctx context.Context, id int64) (*TestResult, error) {
+	s.mu.RLock()
+	var target *NotificationChannel
+	for i := range s.notifications {
+		if s.notifications[i].ID == id {
+			cp := s.notifications[i]
+			target = &cp
+			break
+		}
+	}
+	rawURL := s.notifySecrets[id]
+	notifier := s.notifier
+	s.mu.RUnlock()
+	if target == nil {
+		return nil, fmt.Errorf("notification %d not found", id)
+	}
+	if rawURL == "" {
+		rawURL = target.WebhookURL
+	}
+	if notify.IsPlaceholderWebhook(rawURL) || notifier == nil {
+		return s.TestNotification(id)
+	}
+
+	start := time.Now()
+	err := notifier.Send(ctx, notify.Target{
+		Name:       target.Name,
+		Channel:    target.Channel,
+		WebhookURL: rawURL,
+	}, notify.Message{
+		EventType: notify.EventTest,
+		Title:     "KubeDock 通知渠道连通性测试",
+		AppCode:   "kubedock-platform",
+		Status:    "ok",
+		Actor:     "system",
+		Summary:   fmt.Sprintf("渠道「%s」(%s) 真实 Webhook HTTP 推送成功！", target.Name, target.Channel),
+		DetailURL: "http://localhost:3000/settings/notifications",
+		Timestamp: time.Now(),
+	})
+	latency := int(time.Since(start).Milliseconds())
+	if err != nil {
+		return &TestResult{
+			OK:        false,
+			LatencyMS: latency,
+			Message:   fmt.Sprintf("真实 Webhook 推送失败：%v", err),
+			Details: []string{
+				fmt.Sprintf("渠道类型：%s", target.Channel),
+				fmt.Sprintf("脱敏地址：%s", notify.SanitizeWebhookURL(rawURL)),
+			},
+			CheckedAt: time.Now(),
+		}, nil
+	}
+	return &TestResult{
+		OK:        true,
+		LatencyMS: latency,
+		Message:   fmt.Sprintf("真实 Webhook 推送成功：「%s」(%s)", target.Name, target.Channel),
+		Details: []string{
+			fmt.Sprintf("渠道类型：%s", target.Channel),
+			fmt.Sprintf("脱敏地址：%s", notify.SanitizeWebhookURL(rawURL)),
+			"已通过真实 HTTP POST 送达目标群机器人 ✓",
+		},
+		CheckedAt: time.Now(),
+	}, nil
+}
+
+func (s *KubeDockService) dispatchNotificationsAsync(eventType string, msg notify.Message) {
+	s.mu.RLock()
+	notifier := s.notifier
+	if notifier == nil {
+		s.mu.RUnlock()
+		return
+	}
+	var targets []notify.Target
+	for _, ch := range s.notifications {
+		if !ch.Enabled {
+			continue
+		}
+		matched := false
+		for _, ev := range ch.Events {
+			if ev == eventType {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		rawURL := s.notifySecrets[ch.ID]
+		if rawURL == "" || notify.IsPlaceholderWebhook(rawURL) {
+			continue
+		}
+		targets = append(targets, notify.Target{
+			Name:       ch.Name,
+			Channel:    ch.Channel,
+			WebhookURL: rawURL,
+		})
+	}
+	s.mu.RUnlock()
+
+	for _, t := range targets {
+		target := t
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := notifier.Send(ctx, target, msg); err != nil {
+				log.Printf("[notify] send to %s failed: %v", target.Name, err)
+			}
+		}()
+	}
 }

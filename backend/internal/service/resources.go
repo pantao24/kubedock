@@ -401,6 +401,8 @@ func (s *KubeDockService) AddNotification(name, channel, webhook string, events 
 	}
 	s.nextNotifyID++
 	s.notifications = append(s.notifications, item)
+	s.notifySecrets[item.ID] = strings.TrimSpace(webhook)
+	s.persistAsyncLocked()
 	return &item, nil
 }
 

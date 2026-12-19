@@ -14,6 +14,7 @@ import (
 	"github.com/kubedock/kubedock/internal/engine/cd"
 	"github.com/kubedock/kubedock/internal/engine/ci"
 	"github.com/kubedock/kubedock/internal/engine/dag"
+	"github.com/kubedock/kubedock/internal/provider/notify"
 	"github.com/kubedock/kubedock/internal/provider/registry"
 	"github.com/kubedock/kubedock/internal/realtime"
 	"github.com/kubedock/kubedock/internal/template"
@@ -137,32 +138,36 @@ type ReleaseRecord struct {
 }
 
 type PipelineRun struct {
-	ID           int64           `json:"id"`
-	RunNumber    int             `json:"run_number"`
-	AppCode      string          `json:"app_code"`
-	Branch       string          `json:"branch"`
-	Commit       string          `json:"commit"`
-	Initiator    string          `json:"initiator"`
-	Strategy     cd.Strategy     `json:"strategy"`
-	Status       string          `json:"status"` // running / waiting_approval / succeeded / failed / canceled / rejected
-	Steps        []dag.StepState `json:"steps"`
-	Artifact     *Artifact       `json:"artifact,omitempty"`
-	RenderedYAML string          `json:"rendered_yaml,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
-	stepLogs     map[string][]LogRecord
-	engine       *dag.Engine
+	ID            int64           `json:"id"`
+	RunNumber     int             `json:"run_number"`
+	AppCode       string          `json:"app_code"`
+	Branch        string          `json:"branch"`
+	Commit        string          `json:"commit"`
+	Initiator     string          `json:"initiator"`
+	ExecutionMode string          `json:"execution_mode"` // "mock" or "k8s_live"
+	Strategy      cd.Strategy     `json:"strategy"`
+	Status        string          `json:"status"` // running / waiting_approval / succeeded / failed / canceled / rejected
+	Steps         []dag.StepState `json:"steps"`
+	Artifact      *Artifact       `json:"artifact,omitempty"`
+	RenderedYAML  string          `json:"rendered_yaml,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	FinishedAt    *time.Time      `json:"finished_at,omitempty"`
+	stepLogs      map[string][]LogRecord
+	engine        *dag.Engine
 }
 
 type KubeDockService struct {
 	mu                sync.RWMutex
 	ciRunner          ci.StepRunner
+	k8sCIRunner       ci.StepRunner
 	cdDeployer        cd.Deployer
 	k8sDeployer       *cd.K8sDeployer
 	k8sVersion        string
 	k8sNodeCount      int
 	regProvider       registry.Provider
 	registrySecrets   map[int64]string
+	notifier          notify.Notifier
+	notifySecrets     map[int64]string
 	store             db.Store
 	postgresDSNMasked string
 	hub               *realtime.Hub
@@ -200,6 +205,8 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 		cdDeployer:      cdDeployer,
 		regProvider:     registry.NewOCIProvider(),
 		registrySecrets: make(map[int64]string),
+		notifier:        notify.NewWebhookNotifier(nil),
+		notifySecrets:   make(map[int64]string),
 		hub:             hub,
 		apps:            make(map[string]*AppSummary),
 		runs:            make(map[int64]*PipelineRun),
@@ -1079,11 +1086,15 @@ func (s *KubeDockService) UpdateProdStrategy(appCode string, strategy cd.Strateg
 }
 
 func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Strategy, actor ...string) (*PipelineRun, error) {
-	s.mu.Lock()
 	actorRaw := ""
 	if len(actor) > 0 {
 		actorRaw = actor[0]
 	}
+	return s.TriggerRunWithOptions(appCode, branch, prodStrategy, "mock", "", actorRaw)
+}
+
+func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string) (*PipelineRun, error) {
+	s.mu.Lock()
 	initiator, actorRole := s.resolveActorLocked(actorRaw)
 	if actorRole == RoleViewer {
 		s.recordAuditLocked(initiator, actorRole, "trigger_run", "app/"+appCode, "blocked", "越权拦截：只读观察者（Viewer）无权触发流水线")
@@ -1107,6 +1118,19 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 		}
 	}
 
+	mode := "mock"
+	activeCIRunner := s.ciRunner
+	activeDeployer := s.cdDeployer
+	if executionMode == "k8s_live" {
+		if s.k8sCIRunner == nil || s.k8sDeployer == nil {
+			s.mu.Unlock()
+			return nil, errors.New("当前未连接真实本地 K8s 集群，请先确认 OrbStack Kubernetes 已启动")
+		}
+		mode = "k8s_live"
+		activeCIRunner = s.k8sCIRunner
+		activeDeployer = s.k8sDeployer
+	}
+
 	dockerfileDesc := app.Dockerfile.DockerfilePath
 	if app.Dockerfile.Mode == "template" {
 		dockerfileDesc = fmt.Sprintf(".generated.Dockerfile (KubeDock %s template)", app.Dockerfile.Stack)
@@ -1119,20 +1143,31 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 	tag := fmt.Sprintf("v1.4.%d", runNum)
 	commit := fmt.Sprintf("%07x", time.Now().UnixNano()&0xfffffff)
 	fullImage := fmt.Sprintf("%s:%s", app.ImageRepository, tag)
+	if mode == "k8s_live" {
+		if strings.TrimSpace(targetImage) != "" {
+			fullImage = strings.TrimSpace(targetImage)
+		} else {
+			fullImage = "nginx:1.27-alpine"
+		}
+		if idx := strings.LastIndex(fullImage, ":"); idx > 0 {
+			tag = fullImage[idx+1:]
+		}
+	}
 
 	run := &PipelineRun{
-		ID:        runID,
-		RunNumber: runNum,
-		AppCode:   app.Code,
-		Branch:    branch,
-		Commit:    commit,
-		Initiator: initiator,
-		Strategy:  prodStrategy,
-		Status:    "running",
-		CreatedAt: time.Now(),
-		stepLogs:  make(map[string][]LogRecord),
+		ID:            runID,
+		RunNumber:     runNum,
+		AppCode:       app.Code,
+		Branch:        branch,
+		Commit:        commit,
+		Initiator:     initiator,
+		ExecutionMode: mode,
+		Strategy:      prodStrategy,
+		Status:        "running",
+		CreatedAt:     time.Now(),
+		stepLogs:      make(map[string][]LogRecord),
 	}
-	s.recordAuditLocked(initiator, actorRole, "trigger_run", fmt.Sprintf("app/%s#run-%d", app.Code, runNum), "allowed", fmt.Sprintf("触发流水线 Run #%d（分支 %s，生产策略 %s）", runNum, branch, prodStrategy))
+	s.recordAuditLocked(initiator, actorRole, "trigger_run", fmt.Sprintf("app/%s#run-%d", app.Code, runNum), "allowed", fmt.Sprintf("触发流水线 Run #%d（模式=%s，分支=%s，策略=%s）", runNum, mode, branch, prodStrategy))
 
 	appendLog := func(stepKey, level, msg string) {
 		s.mu.Lock()
@@ -1155,11 +1190,12 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 	eng, err := dag.NewEngine(stepsSnapshot, 4, func(ctx context.Context, step dag.StepDef) error {
 		switch step.Type {
 		case dag.StepTypeContainer, dag.StepTypeKanikoBuild:
-			err := s.ciRunner.RunStep(ctx, ci.StepSpec{
+			err := activeCIRunner.RunStep(ctx, ci.StepSpec{
 				RunID:      runID,
 				StepKey:    step.Key,
 				StepName:   step.Name,
 				StepType:   string(step.Type),
+				Image:      step.Config["image"],
 				Branch:     branch,
 				Commit:     commit,
 				Repository: app.RepoURL,
@@ -1187,6 +1223,7 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 				s.nextArtID++
 				s.artifacts = append(s.artifacts, art)
 				run.Artifact = &art
+				s.persistAsyncLocked()
 				s.mu.Unlock()
 			}
 			return nil
@@ -1232,7 +1269,7 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 				s.mu.Unlock()
 			}()
 
-			res, err := s.cdDeployer.Deploy(ctx, spec, func(entry cd.LogEntry) {
+			res, err := activeDeployer.Deploy(ctx, spec, func(entry cd.LogEntry) {
 				appendLog(step.Key, entry.Level, entry.Message)
 			})
 			if err != nil {
@@ -1268,8 +1305,10 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 	}, func(st dag.StepState) {
 		s.mu.Lock()
 		run.Steps = run.engine.Snapshot()
+		triggerNotifyApproval := false
 		if st.Status == dag.StatusWaitingApproval {
 			run.Status = "waiting_approval"
+			triggerNotifyApproval = true
 		} else if run.Status == "waiting_approval" && st.Status == dag.StatusSucceeded {
 			run.Status = "running"
 		}
@@ -1280,6 +1319,19 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 			Type: "run_update",
 			Data: snap,
 		})
+		if triggerNotifyApproval {
+			s.dispatchNotificationsAsync(notify.EventApprovalRequired, notify.Message{
+				EventType:   notify.EventApprovalRequired,
+				Title:       fmt.Sprintf("【待审批】%s 生产发布等待放行", app.Name),
+				AppCode:     app.Code,
+				Environment: "prod",
+				Status:      "waiting_approval",
+				Actor:       initiator,
+				Summary:     fmt.Sprintf("Run #%d（分支 %s，镜像 %s）已到达审批节点，请前往审批中心或运行页处理。", runNum, branch, fullImage),
+				DetailURL:   fmt.Sprintf("http://localhost:3000/runs/%d", runID),
+				Timestamp:   time.Now(),
+			})
+		}
 	})
 	if err != nil {
 		s.mu.Unlock()

@@ -257,6 +257,11 @@ export default function RunDetailPage() {
               <span className="rounded-full border border-sky-500/30 bg-sky-500/15 px-3 py-0.5 text-xs font-medium text-sky-300">
                 {run.status}
               </span>
+              {run.execution_mode === "k8s_live" && (
+                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
+                  ☸️ 真实 K8s Job 执行模式
+                </span>
+              )}
               <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs text-indigo-300">
                 生产策略：{STRATEGY_META[run.strategy]?.name || run.strategy}
               </span>

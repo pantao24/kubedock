@@ -453,7 +453,7 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid notification id")
 		return
 	}
-	res, err := s.svc.TestNotification(id)
+	res, err := s.svc.TestNotificationLive(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -573,12 +573,14 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTriggerRun(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	var req struct {
-		Branch   string      `json:"branch"`
-		Strategy cd.Strategy `json:"strategy"`
+		Branch      string      `json:"branch"`
+		Strategy    cd.Strategy `json:"strategy"`
+		Mode        string      `json:"mode"`         // "mock" or "k8s_live"
+		TargetImage string      `json:"target_image"` // optional runnable image for k8s_live
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	actor := r.Header.Get("X-KubeDock-User")
-	run, err := s.svc.TriggerRun(code, req.Branch, req.Strategy, actor)
+	run, err := s.svc.TriggerRunWithOptions(code, req.Branch, req.Strategy, req.Mode, req.TargetImage, actor)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
