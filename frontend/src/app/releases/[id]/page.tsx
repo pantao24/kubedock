@@ -1,0 +1,156 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  FileCode2,
+  HeartPulse,
+  RotateCcw,
+  ShieldCheck,
+} from "lucide-react";
+import { API_BASE, ReleaseDetail, STRATEGY_META } from "@/lib/types";
+
+export default function ReleaseDetailPage() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const id = params?.id || "";
+
+  const [detail, setDetail] = useState<ReleaseDetail | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [notFound, setNotFound] = useState(false);
+
+  useEffect(() => {
+    if (!id) return;
+    fetch(`${API_BASE}/releases/${id}`)
+      .then((r) => {
+        if (!r.ok) {
+          setNotFound(true);
+          return null;
+        }
+        return r.json();
+      })
+      .then((d) => {
+        if (d) setDetail(d);
+      })
+      .catch(() => setNotFound(true));
+  }, [id]);
+
+  const handleRollback = async () => {
+    if (!detail) return;
+    setRollingBack(true);
+    try {
+      const res = await fetch(`${API_BASE}/releases/${detail.id}/rollback`, {
+        method: "POST",
+      });
+      const rec = await res.json();
+      if (res.ok && rec.id) {
+        router.push(`/releases/${rec.id}`);
+      }
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
+  if (notFound) {
+    return (
+      <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-10 text-center">
+        <p className="text-sm text-slate-300">未找到发布单 #{id}。</p>
+        <Link
+          href="/releases"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> 返回发布列表
+        </Link>
+      </div>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-10 text-center text-sm text-slate-400">
+        正在加载发布诊断详情...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <Link href="/releases" className="inline-flex items-center gap-1 hover:text-sky-300">
+            <ArrowLeft className="h-3.5 w-3.5" />
+            发布与回滚
+          </Link>
+          <span>/</span>
+          <span className="font-mono text-white">Release #{detail.id}</span>
+        </div>
+
+        <button
+          onClick={handleRollback}
+          disabled={rollingBack}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+        >
+          <RotateCcw className="h-4 w-4" />
+          {rollingBack ? "正在执行回滚..." : "一键回滚到此版本快照"}
+        </button>
+      </div>
+
+      {/* Release Summary */}
+      <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-xl font-semibold text-white">
+            Release #{detail.id} · {detail.app_code} ({detail.environment})
+          </h1>
+          <span className="rounded-full bg-emerald-500/15 px-3 py-0.5 text-xs text-emerald-300">
+            {detail.action === "rollback" ? "版本回滚" : "正常发布"} · {detail.status}
+          </span>
+          <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs text-indigo-300">
+            {STRATEGY_META[detail.strategy]?.name || detail.strategy}
+          </span>
+        </div>
+        <div className="mt-3 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 font-mono text-xs text-slate-300">
+          镜像变更：{detail.previous_image} ──▶{" "}
+          <span className="font-semibold text-emerald-300">{detail.image}</span>
+        </div>
+      </section>
+
+      {/* Plain-Chinese K8s Diagnostic Card */}
+      <section className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <HeartPulse className="h-5 w-5 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-white">K8s 发布健康诊断（白话事件翻译）</h2>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-0.5 text-xs font-medium text-emerald-300">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            {detail.diagnostic.health_score}
+          </span>
+        </div>
+        <p className="mt-2.5 text-xs leading-6 text-slate-200">{detail.diagnostic.summary}</p>
+        <div className="mt-3 space-y-1.5 rounded-xl border border-slate-800 bg-[#070b14] p-3.5 font-mono text-xs">
+          {detail.diagnostic.pod_events.map((evt, idx) => (
+            <div key={idx} className="flex items-start gap-2 text-emerald-300">
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{evt}</span>
+            </div>
+          ))}
+        </div>
+        <p className="mt-3 text-xs text-slate-400">💡 建议：{detail.diagnostic.suggestion}</p>
+      </section>
+
+      {/* Frozen K8s YAML Snapshot */}
+      <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
+        <div className="mb-3 flex items-center gap-2">
+          <FileCode2 className="h-4 w-4 text-sky-400" />
+          <h2 className="text-sm font-semibold text-white">本次发布的冻结 K8s YAML 快照</h2>
+        </div>
+        <pre className="max-h-96 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-xs text-emerald-300">
+          {detail.rendered_yaml}
+        </pre>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,701 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  Bell,
+  CheckCircle2,
+  GitBranch,
+  Package,
+  Plus,
+  Send,
+  Server,
+  ShieldCheck,
+  Trash2,
+  Wifi,
+} from "lucide-react";
+import {
+  API_BASE,
+  ClusterConfig,
+  GitCredential,
+  NotificationChannel,
+  RegistryConfig,
+  TestResult,
+} from "@/lib/types";
+
+const TABS = [
+  { id: "clusters", label: "K8s 集群管理", icon: Server },
+  { id: "registries", label: "镜像仓库 (OCI V2)", icon: Package },
+  { id: "git", label: "Git 凭据与 Webhook", icon: GitBranch },
+  { id: "notifications", label: "消息通知渠道", icon: Bell },
+];
+
+export default function SettingsSectionPage() {
+  const params = useParams<{ section: string }>();
+  const section = params?.section || "clusters";
+
+  const [clusters, setClusters] = useState<ClusterConfig[]>([]);
+  const [registries, setRegistries] = useState<RegistryConfig[]>([]);
+  const [gitCreds, setGitCreds] = useState<GitCredential[]>([]);
+  const [notifications, setNotifications] = useState<NotificationChannel[]>([]);
+
+  const [testBanner, setTestBanner] = useState<TestResult | null>(null);
+  const [showForm, setShowForm] = useState(false);
+
+  // Add Cluster Form
+  const [cName, setCName] = useState("k8s-staging-cluster");
+  const [cEnv, setCEnv] = useState("staging");
+  const [cServer, setCServer] = useState("https://k8s-staging.internal:6443");
+  const [cKubeconfig, setCKubeconfig] = useState("");
+
+  // Add Registry Form
+  const [rName, setRName] = useState("阿里云 ACR 杭州仓");
+  const [rVendor, setRVendor] = useState("aliyun_acr");
+  const [rEndpoint, setREndpoint] = useState("https://registry.cn-hangzhou.aliyuncs.com");
+  const [rNamespace, setRNamespace] = useState("my-company");
+  const [rUser, setRUser] = useState("deploy-bot");
+  const [rPass, setRPass] = useState("");
+
+  // Add Git Form
+  const [gName, setGName] = useState("自建 GitLab 凭据");
+  const [gProvider, setGProvider] = useState("gitlab");
+  const [gBaseURL, setGBaseURL] = useState("https://gitlab.company.internal");
+  const [gUser, setGUser] = useState("ci-runner");
+  const [gToken, setGToken] = useState("");
+
+  // Add Notification Form
+  const [nName, setNName] = useState("生产发布值班群 · 钉钉");
+  const [nChannel, setNChannel] = useState("dingtalk");
+  const [nWebhook, setNWebhook] = useState("https://oapi.dingtalk.com/robot/send?access_token=demo");
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [cRes, rRes, gRes, nRes] = await Promise.all([
+        fetch(`${API_BASE}/clusters`).then((r) => r.json()),
+        fetch(`${API_BASE}/registries`).then((r) => r.json()),
+        fetch(`${API_BASE}/git-credentials`).then((r) => r.json()),
+        fetch(`${API_BASE}/notifications`).then((r) => r.json()),
+      ]);
+      setClusters(cRes.clusters || []);
+      setRegistries(rRes.registries || []);
+      setGitCreds(gRes.credentials || []);
+      setNotifications(nRes.channels || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+    setShowForm(false);
+    setTestBanner(null);
+  }, [section, loadAll]);
+
+  const handleTest = async (url: string) => {
+    setTestBanner(null);
+    const res = await fetch(url, { method: "POST" });
+    if (res.ok) {
+      setTestBanner(await res.json());
+    }
+  };
+
+  const handleDelete = async (url: string) => {
+    await fetch(url, { method: "DELETE" });
+    await loadAll();
+  };
+
+  const handleCreateCluster = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch(`${API_BASE}/clusters`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: cName,
+        environment: cEnv,
+        api_server: cServer,
+        kubeconfig: cKubeconfig || "demo-kubeconfig-content",
+      }),
+    });
+    if (res.ok) {
+      setShowForm(false);
+      setCKubeconfig("");
+      await loadAll();
+    }
+  };
+
+  const handleCreateRegistry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch(`${API_BASE}/registries`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: rName,
+        vendor: rVendor,
+        endpoint: rEndpoint,
+        namespace: rNamespace,
+        username: rUser,
+        password: rPass || "demo-secret-password",
+      }),
+    });
+    if (res.ok) {
+      setShowForm(false);
+      setRPass("");
+      await loadAll();
+    }
+  };
+
+  const handleCreateGit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch(`${API_BASE}/git-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: gName,
+        provider: gProvider,
+        base_url: gBaseURL,
+        username: gUser,
+        token: gToken || "demo-pat-token",
+      }),
+    });
+    if (res.ok) {
+      setShowForm(false);
+      setGToken("");
+      await loadAll();
+    }
+  };
+
+  const handleCreateNotify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch(`${API_BASE}/notifications`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: nName,
+        channel: nChannel,
+        webhook_url: nWebhook,
+        events: ["approval_required", "deploy_succeeded", "deploy_failed"],
+      }),
+    });
+    if (res.ok) {
+      setShowForm(false);
+      await loadAll();
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">基础设施与平台设置</h1>
+          <p className="mt-1 text-xs text-slate-400">
+            全局一次接入 K8s 集群、镜像仓库、Git 凭据与告警机器人，所有应用均可直接复用（凭据全程加密脱敏）。
+          </p>
+        </div>
+        <button
+          onClick={() => setShowForm((v) => !v)}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+        >
+          <Plus className="h-4 w-4" />
+          {section === "clusters"
+            ? "接入 K8s 集群"
+            : section === "registries"
+            ? "添加镜像仓库"
+            : section === "git"
+            ? "添加 Git 凭据"
+            : "添加通知机器人"}
+        </button>
+      </div>
+
+      {/* Section Tabs */}
+      <div className="flex gap-1.5 overflow-x-auto border-b border-slate-800 pb-3">
+        {TABS.map((t) => {
+          const Icon = t.icon;
+          const active = section === t.id;
+          return (
+            <Link
+              key={t.id}
+              href={`/settings/${t.id}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+                active
+                  ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
+                  : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {t.label}
+            </Link>
+          );
+        })}
+      </div>
+
+      {/* Connectivity Test Result Banner */}
+      {testBanner && (
+        <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs">
+          <div className="flex items-center justify-between font-semibold text-emerald-300">
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="h-4 w-4" />
+              {testBanner.message}
+            </span>
+            <span className="font-mono text-emerald-400">{testBanner.latency_ms} ms</span>
+          </div>
+          <div className="mt-2 space-y-1 font-mono text-[11px] text-slate-300">
+            {testBanner.details.map((d, i) => (
+              <div key={i}>• {d}</div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* --- CLUSTERS --- */}
+      {section === "clusters" && (
+        <div className="space-y-4">
+          {showForm && (
+            <form
+              onSubmit={handleCreateCluster}
+              className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"
+            >
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">集群名称</label>
+                <input
+                  value={cName}
+                  onChange={(e) => setCName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">环境用途</label>
+                <select
+                  value={cEnv}
+                  onChange={(e) => setCEnv(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                >
+                  <option value="dev">开发集群 (dev)</option>
+                  <option value="staging">预发集群 (staging)</option>
+                  <option value="prod">生产集群 (prod)</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs text-slate-300">K8s API Server 地址</label>
+                <input
+                  value={cServer}
+                  onChange={(e) => setCServer(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs text-slate-300">
+                  Kubeconfig（AES-256 加密存储，保存后永远脱敏不回显明文）
+                </label>
+                <textarea
+                  rows={3}
+                  value={cKubeconfig}
+                  onChange={(e) => setCKubeconfig(e.target.value)}
+                  placeholder="粘贴 kubeconfig YAML，或在 Mock 模式下留空直接体验"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => setShowForm(false)}
+                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  保存并接入集群
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {clusters.map((c) => (
+              <div
+                key={c.id}
+                className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-base font-semibold text-white">{c.name}</span>
+                      <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] uppercase text-sky-300">
+                        {c.environment}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-xs text-slate-400">{c.api_server}</div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    已连通
+                  </span>
+                </div>
+                <div className="mt-3 space-y-1 text-xs text-slate-400">
+                  <div>
+                    版本：{c.k8s_version} · 节点数：{c.node_count} Nodes
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500">凭据：{c.auth_masked}</div>
+                </div>
+                <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
+                  <button
+                    onClick={() => handleTest(`${API_BASE}/clusters/${c.id}/test`)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
+                  >
+                    <Wifi className="h-3.5 w-3.5" />
+                    测试连通性与 RBAC
+                  </button>
+                  <button
+                    onClick={() => handleDelete(`${API_BASE}/clusters/${c.id}`)}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* --- REGISTRIES --- */}
+      {section === "registries" && (
+        <div className="space-y-4">
+          {showForm && (
+            <form
+              onSubmit={handleCreateRegistry}
+              className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"
+            >
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">仓库名称</label>
+                <input
+                  value={rName}
+                  onChange={(e) => setRName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">厂商适配器（底层统一 OCI V2）</label>
+                <select
+                  value={rVendor}
+                  onChange={(e) => setRVendor(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                >
+                  <option value="ghcr">GitHub Container Registry (GHCR)</option>
+                  <option value="harbor">Harbor 自建镜像仓库</option>
+                  <option value="dockerhub">Docker Hub</option>
+                  <option value="aliyun_acr">阿里云容器镜像服务 (ACR)</option>
+                  <option value="tencent_tcr">腾讯云容器镜像服务 (TCR)</option>
+                  <option value="generic">通用标准 OCI V2 仓库</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">仓库地址 (Endpoint)</label>
+                <input
+                  value={rEndpoint}
+                  onChange={(e) => setREndpoint(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">默认命名空间 / 项目</label>
+                <input
+                  value={rNamespace}
+                  onChange={(e) => setRNamespace(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">用户名</label>
+                <input
+                  value={rUser}
+                  onChange={(e) => setRUser(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">密码 / Access Token</label>
+                <input
+                  type="password"
+                  value={rPass}
+                  onChange={(e) => setRPass(e.target.value)}
+                  placeholder="加密保存，不落明文日志"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => setShowForm(false)}
+                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  保存镜像仓库
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {registries.map((r) => (
+              <div
+                key={r.id}
+                className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-base font-semibold text-white">{r.name}</span>
+                      <span className="rounded bg-indigo-500/15 px-2 py-0.5 font-mono text-[11px] text-indigo-300">
+                        {r.vendor}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-xs text-emerald-300">
+                      {r.endpoint}/{r.namespace}
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] text-emerald-300">
+                    <ShieldCheck className="h-3 w-3" /> OCI V2
+                  </span>
+                </div>
+                <div className="mt-3 font-mono text-xs text-slate-400">
+                  账号：{r.username} · 密钥：{r.password_mask}
+                </div>
+                <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
+                  <button
+                    onClick={() => handleTest(`${API_BASE}/registries/${r.id}/test`)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
+                  >
+                    <Wifi className="h-3.5 w-3.5" />
+                    测试 /v2/ 认证连通
+                  </button>
+                  <button
+                    onClick={() => handleDelete(`${API_BASE}/registries/${r.id}`)}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* --- GIT CREDENTIALS --- */}
+      {section === "git" && (
+        <div className="space-y-4">
+          {showForm && (
+            <form
+              onSubmit={handleCreateGit}
+              className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"
+            >
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">凭据名称</label>
+                <input
+                  value={gName}
+                  onChange={(e) => setGName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">Git 平台</label>
+                <select
+                  value={gProvider}
+                  onChange={(e) => setGProvider(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                >
+                  <option value="github">GitHub</option>
+                  <option value="gitlab">GitLab (云端 / 自建)</option>
+                  <option value="gitea">Gitea / Forgejo</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">平台地址</label>
+                <input
+                  value={gBaseURL}
+                  onChange={(e) => setGBaseURL(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">Personal Access Token</label>
+                <input
+                  type="password"
+                  value={gToken}
+                  onChange={(e) => setGToken(e.target.value)}
+                  placeholder="用于拉取私有仓库代码与自动注册 Webhook"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => setShowForm(false)}
+                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  保存 Git 凭据
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {gitCreds.map((g) => (
+              <div
+                key={g.id}
+                className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-base font-semibold text-white">{g.name}</span>
+                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] uppercase text-sky-300">
+                        {g.provider}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-xs text-slate-400">{g.base_url}</div>
+                  </div>
+                  <button
+                    onClick={() => handleDelete(`${API_BASE}/git-credentials/${g.id}`)}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-3 space-y-1 font-mono text-xs text-slate-400">
+                  <div>Token：{g.token_masked}</div>
+                  <div className="text-[11px] text-emerald-300">Webhook 接收地址：{g.webhook_url}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* --- NOTIFICATIONS --- */}
+      {section === "notifications" && (
+        <div className="space-y-4">
+          {showForm && (
+            <form
+              onSubmit={handleCreateNotify}
+              className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"
+            >
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">机器人名称</label>
+                <input
+                  value={nName}
+                  onChange={(e) => setNName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">通知渠道</label>
+                <select
+                  value={nChannel}
+                  onChange={(e) => setNChannel(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                >
+                  <option value="feishu">飞书机器人 (Feishu)</option>
+                  <option value="dingtalk">钉钉机器人 (DingTalk)</option>
+                  <option value="wecom">企业微信机器人 (WeCom)</option>
+                  <option value="slack">Slack Webhook</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs text-slate-300">Webhook URL</label>
+                <input
+                  value={nWebhook}
+                  onChange={(e) => setNWebhook(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => setShowForm(false)}
+                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  保存通知渠道
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {notifications.map((n) => (
+              <div
+                key={n.id}
+                className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"
+              >
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-base font-semibold text-white">{n.name}</span>
+                      <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] uppercase text-amber-300">
+                        {n.channel}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-slate-500">
+                      {n.webhook_url}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {n.events.map((ev) => (
+                    <span
+                      key={ev}
+                      className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300"
+                    >
+                      {ev === "approval_required"
+                        ? "生产审批提醒"
+                        : ev === "deploy_succeeded"
+                        ? "发布成功通知"
+                        : "失败告警"}
+                    </span>
+                  ))}
+                </div>
+                <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
+                  <button
+                    onClick={() => handleTest(`${API_BASE}/notifications/${n.id}/test`)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    发送测试消息
+                  </button>
+                  <button
+                    onClick={() => handleDelete(`${API_BASE}/notifications/${n.id}`)}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

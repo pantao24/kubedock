@@ -1,0 +1,328 @@
+"use client";
+
+import React, { useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  LayoutGrid,
+  PlayCircle,
+  History,
+  Server,
+  Package,
+  GitBranch,
+  Bell,
+  Plus,
+  Menu,
+  X,
+  Sun,
+  Moon,
+  ShieldCheck,
+  FolderKanban,
+  Users,
+  FileSearch,
+  Lock,
+  UserCheck,
+} from "lucide-react";
+import CreateAppModal from "@/components/CreateAppModal";
+import { useTheme } from "@/components/ThemeProvider";
+import { useGovernance } from "@/components/UserContext";
+import { AppSummary, ROLE_META } from "@/lib/types";
+
+const PRIMARY_NAV = [
+  { href: "/apps", label: "应用总览", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
+  { href: "/approvals", label: "审批中心", icon: ShieldCheck, match: (p: string) => p.startsWith("/approvals"), badge: true },
+  { href: "/runs", label: "流水线记录", icon: PlayCircle, match: (p: string) => p.startsWith("/runs") },
+  { href: "/releases", label: "发布与回滚", icon: History, match: (p: string) => p.startsWith("/releases") },
+];
+
+const GOVERNANCE_NAV = [
+  { href: "/governance/projects", label: "项目与业务线", icon: FolderKanban },
+  { href: "/governance/members", label: "成员与权限 (RBAC)", icon: Users },
+  { href: "/governance/audit", label: "封网与审计日志", icon: FileSearch },
+];
+
+const SETTINGS_NAV = [
+  { href: "/settings/clusters", label: "K8s 集群管理", icon: Server },
+  { href: "/settings/registries", label: "镜像仓库管理", icon: Package },
+  { href: "/settings/git", label: "Git 凭据与 Webhook", icon: GitBranch },
+  { href: "/settings/notifications", label: "消息通知渠道", icon: Bell },
+];
+
+export default function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname() || "/apps";
+  const router = useRouter();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const { theme, setTheme, toggleTheme } = useTheme();
+  const { members, currentUser, setCurrentUsername, freeze, pendingApprovalCount } =
+    useGovernance();
+
+  const handleCreated = (app: AppSummary) => {
+    router.push(`/apps/${app.code}`);
+    router.refresh();
+  };
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col justify-between overflow-y-auto border-r border-slate-800/80 bg-[#0b1120]">
+      <div>
+        {/* Brand */}
+        <Link
+          href="/apps"
+          onClick={() => setMobileOpen(false)}
+          className="flex items-center gap-3 border-b border-slate-800/80 px-5 py-4"
+        >
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 font-bold text-white shadow-lg shadow-sky-500/20">
+            KD
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-base font-semibold tracking-tight text-white">
+                KubeDock
+              </span>
+              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                v0.4
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">K8s Native CI/CD</p>
+          </div>
+        </Link>
+
+        {/* Quick Create CTA */}
+        <div className="px-4 pt-4">
+          <button
+            onClick={() => {
+              setMobileOpen(false);
+              setShowCreateModal(true);
+            }}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 shadow-md shadow-sky-500/15 transition hover:bg-sky-400"
+          >
+            <Plus className="h-4 w-4" />
+            新建应用
+          </button>
+        </div>
+
+        {/* Navigation Groups */}
+        <nav className="mt-4 space-y-5 px-3 pb-4">
+          <div>
+            <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              交付工作台
+            </div>
+            <div className="space-y-0.5">
+              {PRIMARY_NAV.map((item) => {
+                const Icon = item.icon;
+                const active = item.match(pathname);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition ${
+                      active
+                        ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
+                        : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-100"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {item.label}
+                    </span>
+                    {item.badge && pendingApprovalCount > 0 && (
+                      <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-950">
+                        {pendingApprovalCount}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              组织与治理
+            </div>
+            <div className="space-y-0.5">
+              {GOVERNANCE_NAV.map((item) => {
+                const Icon = item.icon;
+                const active = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition ${
+                      active
+                        ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
+                        : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-100"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {item.label}
+                    </span>
+                    {item.href === "/governance/audit" && freeze?.enabled && (
+                      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                        封网中
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              基础设施与设置
+            </div>
+            <div className="space-y-0.5">
+              {SETTINGS_NAV.map((item) => {
+                const Icon = item.icon;
+                const active = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+                      active
+                        ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
+                        : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-100"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        </nav>
+      </div>
+
+      {/* Bottom Controls: Role Identity Simulator + Theme Switcher */}
+      <div className="space-y-2.5 border-t border-slate-800/80 p-3.5">
+        {members.length > 0 && (
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <UserCheck className="h-3 w-3 text-sky-400" />
+              模拟登录身份（体验 RBAC）
+            </div>
+            <select
+              value={currentUser?.username || "zhangwei"}
+              onChange={(e) => setCurrentUsername(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+            >
+              {members.map((m) => (
+                <option key={m.username} value={m.username}>
+                  {m.display_name}（{ROLE_META[m.role]?.label || m.role}）
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Light / Dark Switcher */}
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1">
+          <button
+            type="button"
+            onClick={() => setTheme("light")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+              theme === "light"
+                ? "bg-sky-500 text-slate-950 shadow-xs"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Sun className="h-3.5 w-3.5" />
+            亮色
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme("dark")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+              theme === "dark"
+                ? "bg-sky-500 text-slate-950 shadow-xs"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Moon className="h-3.5 w-3.5" />
+            暗色
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[#090d16] text-slate-100">
+      {/* Desktop Sidebar */}
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 lg:block">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="w-64">{sidebarContent}</div>
+          <div
+            className="flex-1 bg-black/60 backdrop-blur-xs"
+            onClick={() => setMobileOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* Main Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Global Freeze Banner */}
+        {freeze?.enabled && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/40 bg-rose-500/15 px-6 py-2.5 text-xs text-rose-200">
+            <span className="inline-flex items-center gap-2 font-medium">
+              <Lock className="h-4 w-4 shrink-0 text-rose-400" />
+              全局生产封网生效中：{freeze.reason}（紧急回滚仍放行）
+            </span>
+            <Link href="/governance/audit" className="underline hover:text-white">
+              前往解除或查看审计 →
+            </Link>
+          </div>
+        )}
+
+        {/* Mobile Header */}
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-800/80 bg-[#0d1322]/90 px-4 py-3 backdrop-blur lg:hidden">
+          <button
+            onClick={() => setMobileOpen((v) => !v)}
+            className="rounded-lg border border-slate-700 p-1.5 text-slate-300"
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+          <span className="text-sm font-semibold text-white">KubeDock</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="rounded-lg border border-slate-700 p-1.5 text-slate-300"
+              title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+            >
+              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="rounded-lg bg-sky-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950"
+            >
+              + 新建
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-6 sm:px-8">
+          {children}
+        </main>
+      </div>
+
+      <CreateAppModal
+        open={showCreateModal}
+        onClose={() => setShowCreateModal(false)}
+        onCreated={handleCreated}
+      />
+    </div>
+  );
+}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,30 +14,91 @@ import (
 	"github.com/kubedock/kubedock/internal/engine/ci"
 	"github.com/kubedock/kubedock/internal/engine/dag"
 	"github.com/kubedock/kubedock/internal/realtime"
+	"github.com/kubedock/kubedock/internal/template"
 )
 
+var validAppCodeRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,40}$`)
+
 type AppSummary struct {
-	ID              int64              `json:"id"`
-	Code            string             `json:"code"`
-	Name            string             `json:"name"`
-	RepoURL         string             `json:"repo_url"`
-	DefaultBranch   string             `json:"default_branch"`
-	ImageRepository string             `json:"image_repository"`
-	RegistryType    string             `json:"registry_type"`
-	Environments    []EnvState         `json:"environments"`
-	PipelineSteps   []dag.StepDef      `json:"pipeline_steps"`
+	ID              int64                     `json:"id"`
+	Code            string                    `json:"code"`
+	Name            string                    `json:"name"`
+	ProjectCode     string                    `json:"project_code"`
+	ProjectName     string                    `json:"project_name"`
+	Tier            string                    `json:"tier"` // P0 / P1 / P2
+	Owners          []string                  `json:"owners"`
+	ApprovalPolicy  ApprovalPolicy            `json:"approval_policy"`
+	RepoURL         string                    `json:"repo_url"`
+	DefaultBranch   string                    `json:"default_branch"`
+	ImageRepository string                    `json:"image_repository"`
+	RegistryType    string                    `json:"registry_type"`
+	Dockerfile      template.DockerfileConfig `json:"dockerfile"`
+	Environments    []EnvState                `json:"environments"`
+	PipelineSteps   []dag.StepDef             `json:"pipeline_steps"`
+	PipelineYAML    string                    `json:"pipeline_yaml"`
 }
 
 type EnvState struct {
-	Code           string      `json:"code"`
-	Name           string      `json:"name"`
-	Cluster        string      `json:"cluster"`
-	Namespace      string      `json:"namespace"`
-	Strategy       cd.Strategy `json:"strategy"`
-	ActiveColor    string      `json:"active_color"`
-	CurrentImage   string      `json:"current_image"`
-	Replicas       int32       `json:"replicas"`
-	RequireApprove bool        `json:"require_approve"`
+	Code           string            `json:"code"`
+	Name           string            `json:"name"`
+	Cluster        string            `json:"cluster"`
+	Namespace      string            `json:"namespace"`
+	Strategy       cd.Strategy       `json:"strategy"`
+	ActiveColor    string            `json:"active_color"`
+	CurrentImage   string            `json:"current_image"`
+	Replicas       int32             `json:"replicas"`
+	RequireApprove bool              `json:"require_approve"`
+	Manifest       cd.ManifestConfig `json:"manifest"`
+	LiveYAML       string            `json:"live_yaml"`
+}
+
+type CreateAppRequest struct {
+	Code            string                    `json:"code"`
+	Name            string                    `json:"name"`
+	ProjectCode     string                    `json:"project_code"`
+	Tier            string                    `json:"tier"`
+	Owners          []string                  `json:"owners"`
+	RepoURL         string                    `json:"repo_url"`
+	DefaultBranch   string                    `json:"default_branch"`
+	ImageRepository string                    `json:"image_repository"`
+	RegistryType    string                    `json:"registry_type"`
+	Dockerfile      template.DockerfileConfig `json:"dockerfile"`
+	PipelinePreset  string                    `json:"pipeline_preset"` // "standard" or "fast"
+	PipelineSteps   []dag.StepDef             `json:"pipeline_steps"`
+	ProdStrategy    cd.Strategy               `json:"prod_strategy"`
+	ContainerPort   int32                     `json:"container_port"`
+	HealthPath      string                    `json:"health_path"`
+}
+
+type UpdateEnvConfigRequest struct {
+	Cluster        string            `json:"cluster"`
+	Namespace      string            `json:"namespace"`
+	Strategy       cd.Strategy       `json:"strategy"`
+	Replicas       int32             `json:"replicas"`
+	RequireApprove bool              `json:"require_approve"`
+	Manifest       cd.ManifestConfig `json:"manifest"`
+}
+
+type YAMLPreviewResponse struct {
+	RenderedYAML string             `json:"rendered_yaml"`
+	LiveYAML     string             `json:"live_yaml"`
+	Diff         cd.YAMLDiffSummary `json:"diff"`
+}
+
+type ValidatedStep struct {
+	Key       string            `json:"key"`
+	Name      string            `json:"name"`
+	Type      dag.StepType      `json:"type"`
+	DependsOn []string          `json:"depends_on"`
+	Config    map[string]string `json:"config,omitempty"`
+	Layer     int               `json:"layer"`
+}
+
+type PipelineValidationResult struct {
+	Valid        bool            `json:"valid"`
+	Error        string          `json:"error,omitempty"`
+	Steps        []ValidatedStep `json:"steps,omitempty"`
+	PipelineYAML string          `json:"pipeline_yaml"`
 }
 
 type LogRecord struct {
@@ -46,15 +109,15 @@ type LogRecord struct {
 }
 
 type Artifact struct {
-	ID         int64     `json:"id"`
-	AppCode    string    `json:"app_code"`
-	RunID      int64     `json:"run_id"`
-	Tag        string    `json:"tag"`
-	FullImage  string    `json:"full_image"`
-	Digest     string    `json:"digest"`
-	Branch     string    `json:"branch"`
-	Commit     string    `json:"commit"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID        int64     `json:"id"`
+	AppCode   string    `json:"app_code"`
+	RunID     int64     `json:"run_id"`
+	Tag       string    `json:"tag"`
+	FullImage string    `json:"full_image"`
+	Digest    string    `json:"digest"`
+	Branch    string    `json:"branch"`
+	Commit    string    `json:"commit"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type ReleaseRecord struct {
@@ -72,73 +135,187 @@ type ReleaseRecord struct {
 }
 
 type PipelineRun struct {
-	ID           int64                `json:"id"`
-	RunNumber    int                  `json:"run_number"`
-	AppCode      string               `json:"app_code"`
-	Branch       string               `json:"branch"`
-	Commit       string               `json:"commit"`
-	Strategy     cd.Strategy          `json:"strategy"`
-	Status       string               `json:"status"` // running / waiting_approval / succeeded / failed / canceled / rejected
-	Steps        []dag.StepState      `json:"steps"`
-	Artifact     *Artifact            `json:"artifact,omitempty"`
-	RenderedYAML string               `json:"rendered_yaml,omitempty"`
-	CreatedAt    time.Time            `json:"created_at"`
-	FinishedAt   *time.Time           `json:"finished_at,omitempty"`
+	ID           int64           `json:"id"`
+	RunNumber    int             `json:"run_number"`
+	AppCode      string          `json:"app_code"`
+	Branch       string          `json:"branch"`
+	Commit       string          `json:"commit"`
+	Initiator    string          `json:"initiator"`
+	Strategy     cd.Strategy     `json:"strategy"`
+	Status       string          `json:"status"` // running / waiting_approval / succeeded / failed / canceled / rejected
+	Steps        []dag.StepState `json:"steps"`
+	Artifact     *Artifact       `json:"artifact,omitempty"`
+	RenderedYAML string          `json:"rendered_yaml,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
+	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
 	stepLogs     map[string][]LogRecord
 	engine       *dag.Engine
 }
 
 type KubeDockService struct {
-	mu           sync.RWMutex
-	ciRunner     ci.StepRunner
-	cdDeployer   cd.Deployer
-	hub          *realtime.Hub
-	apps         map[string]*AppSummary
-	runs         map[int64]*PipelineRun
-	artifacts    []Artifact
-	releases     []ReleaseRecord
-	activeEnv    map[string]bool // app:env lock
-	nextRunID    int64
-	nextArtID    int64
-	nextRelID    int64
+	mu             sync.RWMutex
+	ciRunner       ci.StepRunner
+	cdDeployer     cd.Deployer
+	hub            *realtime.Hub
+	apps           map[string]*AppSummary
+	runs           map[int64]*PipelineRun
+	artifacts      []Artifact
+	releases       []ReleaseRecord
+	clusters       []ClusterConfig
+	registries     []RegistryConfig
+	gitCreds       []GitCredential
+	notifications  []NotificationChannel
+	projects       []Project
+	members        []TeamMember
+	freeze         FreezeWindowState
+	demoApprovals  []ApprovalItem
+	runApprovals   map[string][]string // "run:<id>:<stepKey>" -> approvedBy names
+	auditLogs      []AuditLog
+	activeEnv      map[string]bool // app:env lock
+	nextAppID      int64
+	nextRunID      int64
+	nextArtID      int64
+	nextRelID      int64
+	nextClusterID  int64
+	nextRegistryID int64
+	nextGitID      int64
+	nextNotifyID   int64
+	nextProjectID  int64
+	nextMemberID   int64
+	nextAuditID    int64
 }
 
 func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *realtime.Hub) *KubeDockService {
 	svc := &KubeDockService{
-		ciRunner:   ciRunner,
-		cdDeployer: cdDeployer,
-		hub:        hub,
-		apps:       make(map[string]*AppSummary),
-		runs:       make(map[int64]*PipelineRun),
-		activeEnv:  make(map[string]bool),
-		nextRunID:  1,
-		nextArtID:  1,
-		nextRelID:  1,
+		ciRunner:     ciRunner,
+		cdDeployer:   cdDeployer,
+		hub:          hub,
+		apps:         make(map[string]*AppSummary),
+		runs:         make(map[int64]*PipelineRun),
+		runApprovals: make(map[string][]string),
+		activeEnv:    make(map[string]bool),
+		nextAppID:    1,
+		nextRunID:    1,
+		nextArtID:    1,
+		nextRelID:    1,
 	}
+	svc.seedGovernanceData()
 	svc.seedDemoData()
+	svc.seedPlatformResources()
 	return svc
 }
 
-func (s *KubeDockService) seedDemoData() {
-	steps := []dag.StepDef{
+func defaultPipelineSteps(preset string) []dag.StepDef {
+	if preset == "fast" {
+		return []dag.StepDef{
+			{Key: "clone", Name: "拉取代码 (Git Clone)", Type: dag.StepTypeContainer},
+			{Key: "kaniko-build", Name: "构建推送镜像 (Kaniko)", Type: dag.StepTypeKanikoBuild, DependsOn: []string{"clone"}},
+			{Key: "deploy-dev", Name: "发布开发环境 (Dev)", Type: dag.StepTypeK8sDeploy, DependsOn: []string{"kaniko-build"}, Config: map[string]string{"env": "dev"}},
+		}
+	}
+	return []dag.StepDef{
 		{Key: "clone", Name: "拉取代码 (Git Clone)", Type: dag.StepTypeContainer},
-		{Key: "unit-test", Name: "单元测试 (Go Test)", Type: dag.StepTypeContainer, DependsOn: []string{"clone"}},
+		{Key: "unit-test", Name: "单元测试 (Unit Test)", Type: dag.StepTypeContainer, DependsOn: []string{"clone"}},
 		{Key: "lint", Name: "代码检查 (Lint)", Type: dag.StepTypeContainer, DependsOn: []string{"clone"}},
 		{Key: "kaniko-build", Name: "构建推送镜像 (Kaniko)", Type: dag.StepTypeKanikoBuild, DependsOn: []string{"unit-test", "lint"}},
 		{Key: "deploy-dev", Name: "发布开发环境 (Dev)", Type: dag.StepTypeK8sDeploy, DependsOn: []string{"kaniko-build"}, Config: map[string]string{"env": "dev"}},
 		{Key: "approve-prod", Name: "生产环境审批", Type: dag.StepTypeApproval, DependsOn: []string{"deploy-dev"}},
 		{Key: "deploy-prod", Name: "发布生产环境 (Prod)", Type: dag.StepTypeK8sDeploy, DependsOn: []string{"approve-prod"}, Config: map[string]string{"env": "prod"}},
 	}
+}
 
+func (s *KubeDockService) seedDemoData() {
+	steps := defaultPipelineSteps("standard")
+	steps[1].Name = "单元测试 (Go Test)"
+
+	devManifest := cd.ManifestConfig{
+		Port:          8080,
+		CPURequest:    "250m",
+		CPULimit:      "500m",
+		MemoryRequest: "256Mi",
+		MemoryLimit:   "512Mi",
+		HealthPath:    "/healthz",
+		EnvVars: []cd.EnvVarSpec{
+			{Key: "APP_ENV", Value: "dev", IsSecret: false},
+			{Key: "LOG_LEVEL", Value: "debug", IsSecret: false},
+		},
+		EnableIngress: true,
+		IngressHost:   "order-api.dev.local",
+		IngressTLS:    false,
+		CanaryWeight:  10,
+	}
+	prodManifest := cd.ManifestConfig{
+		Port:          8080,
+		CPURequest:    "500m",
+		CPULimit:      "1000m",
+		MemoryRequest: "512Mi",
+		MemoryLimit:   "1Gi",
+		HealthPath:    "/healthz",
+		EnvVars: []cd.EnvVarSpec{
+			{Key: "APP_ENV", Value: "production", IsSecret: false},
+			{Key: "LOG_LEVEL", Value: "info", IsSecret: false},
+			{Key: "DB_DSN", Value: "", IsSecret: true},
+		},
+		EnableIngress: true,
+		IngressHost:   "order-api.acme.dev",
+		IngressTLS:    true,
+		CanaryWeight:  10,
+	}
+
+	devLiveYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		ReleaseID:    0,
+		AppCode:      "order-api",
+		Namespace:    "dev-trade",
+		WorkloadName: "order-api",
+		Image:        "ghcr.io/acme/order-api:v1.4.0",
+		Strategy:     cd.StrategyRolling,
+		Replicas:     2,
+		Manifest:     devManifest,
+	}, "blue")
+
+	prodLiveYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		ReleaseID:    s.nextRelID,
+		AppCode:      "order-api",
+		Namespace:    "prod-trade",
+		WorkloadName: "order-api",
+		Image:        "ghcr.io/acme/order-api:v1.4.0",
+		Strategy:     cd.StrategyBlueGreen,
+		Replicas:     4,
+		Manifest:     prodManifest,
+	}, "blue")
+
+	appID := s.nextAppID
+	s.nextAppID++
 	s.apps["order-api"] = &AppSummary{
-		ID:              1,
-		Code:            "order-api",
-		Name:            "订单核心服务",
+		ID:          appID,
+		Code:        "order-api",
+		Name:        "订单核心服务",
+		ProjectCode: "trade-center",
+		ProjectName: "交易中心",
+		Tier:        "P0",
+		Owners:      []string{"张伟", "李敏"},
+		ApprovalPolicy: ApprovalPolicy{
+			Mode:              "any",
+			ForbidSelfApprove: true,
+			Approvers:         []string{"张伟", "李敏"},
+			TimeoutHours:      24,
+		},
 		RepoURL:         "https://github.com/acme/order-api.git",
 		DefaultBranch:   "main",
 		ImageRepository: "ghcr.io/acme/order-api",
 		RegistryType:    "ghcr (OCI V2)",
-		PipelineSteps:   steps,
+		Dockerfile: template.DockerfileConfig{
+			Mode:           "template",
+			DockerfilePath: "./Dockerfile",
+			Stack:          template.StackGo,
+			RuntimeVersion: "1.24",
+			Port:           8080,
+			BuildCommand:   "CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags=\"-s -w\" -o /out/server ./cmd/server",
+			StartCommand:   "/app/server",
+			WorkDir:        "/src",
+		},
+		PipelineSteps: steps,
+		PipelineYAML:  template.RenderPipelineYAML("order-api", steps),
 		Environments: []EnvState{
 			{
 				Code:           "dev",
@@ -150,6 +327,8 @@ func (s *KubeDockService) seedDemoData() {
 				CurrentImage:   "ghcr.io/acme/order-api:v1.4.0",
 				Replicas:       2,
 				RequireApprove: false,
+				Manifest:       devManifest,
+				LiveYAML:       devLiveYAML,
 			},
 			{
 				Code:           "prod",
@@ -161,6 +340,8 @@ func (s *KubeDockService) seedDemoData() {
 				CurrentImage:   "ghcr.io/acme/order-api:v1.4.0",
 				Replicas:       4,
 				RequireApprove: true,
+				Manifest:       prodManifest,
+				LiveYAML:       prodLiveYAML,
 			},
 		},
 	}
@@ -189,18 +370,250 @@ func (s *KubeDockService) seedDemoData() {
 		PreviousImage: "ghcr.io/acme/order-api:v1.3.9",
 		ActiveColor:   "blue",
 		Status:        "succeeded",
-		RenderedYAML: cd.RenderDeploymentYAML(cd.DeploySpec{
-			ReleaseID:    s.nextRelID,
-			AppCode:      "order-api",
-			Namespace:    "prod-trade",
-			WorkloadName: "order-api",
-			Image:        baseArt.FullImage,
-			Strategy:     cd.StrategyBlueGreen,
-			Replicas:     4,
-		}, "blue"),
-		CreatedAt: time.Now().Add(-2 * time.Hour),
+		RenderedYAML:  prodLiveYAML,
+		CreatedAt:     time.Now().Add(-2 * time.Hour),
 	})
 	s.nextRelID++
+
+	// Seed a second realistic frontend app so the /apps overview grid immediately shines
+	portalSteps := defaultPipelineSteps("standard")
+	portalSteps[1].Name = "前端单测 (Vitest)"
+	portalDevManifest := cd.ManifestConfig{
+		Port:          3000,
+		CPURequest:    "250m",
+		CPULimit:      "500m",
+		MemoryRequest: "256Mi",
+		MemoryLimit:   "512Mi",
+		HealthPath:    "/api/health",
+		EnvVars:       []cd.EnvVarSpec{{Key: "NODE_ENV", Value: "development"}},
+		EnableIngress: true,
+		IngressHost:   "portal.dev.local",
+		CanaryWeight:  10,
+	}
+	portalProdManifest := cd.ManifestConfig{
+		Port:          3000,
+		CPURequest:    "500m",
+		CPULimit:      "1000m",
+		MemoryRequest: "512Mi",
+		MemoryLimit:   "1Gi",
+		HealthPath:    "/api/health",
+		EnvVars:       []cd.EnvVarSpec{{Key: "NODE_ENV", Value: "production"}},
+		EnableIngress: true,
+		IngressHost:   "portal.acme.dev",
+		IngressTLS:    true,
+		CanaryWeight:  15,
+	}
+	portalDevYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		AppCode:      "web-portal",
+		Namespace:    "dev-web",
+		WorkloadName: "web-portal",
+		Image:        "harbor.internal/apps/web-portal:v2.1.0",
+		Strategy:     cd.StrategyRolling,
+		Replicas:     2,
+		Manifest:     portalDevManifest,
+	}, "blue")
+	portalProdYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		ReleaseID:    s.nextRelID,
+		AppCode:      "web-portal",
+		Namespace:    "prod-web",
+		WorkloadName: "web-portal",
+		Image:        "harbor.internal/apps/web-portal:v2.1.0",
+		Strategy:     cd.StrategyCanary,
+		Replicas:     3,
+		Manifest:     portalProdManifest,
+	}, "blue")
+
+	portalID := s.nextAppID
+	s.nextAppID++
+	s.apps["web-portal"] = &AppSummary{
+		ID:          portalID,
+		Code:        "web-portal",
+		Name:        "商城前端门户",
+		ProjectCode: "growth-web",
+		ProjectName: "用户与增长",
+		Tier:        "P1",
+		Owners:      []string{"王芳"},
+		ApprovalPolicy: ApprovalPolicy{
+			Mode:              "any",
+			ForbidSelfApprove: false,
+			Approvers:         []string{"王芳", "张伟"},
+			TimeoutHours:      24,
+		},
+		RepoURL:         "https://github.com/acme/web-portal.git",
+		DefaultBranch:   "main",
+		ImageRepository: "harbor.internal/apps/web-portal",
+		RegistryType:    "harbor (OCI V2)",
+		Dockerfile: template.DockerfileConfig{
+			Mode:           "template",
+			DockerfilePath: "./Dockerfile",
+			Stack:          template.StackNextJS,
+			RuntimeVersion: "22",
+			Port:           3000,
+			BuildCommand:   "pnpm build",
+			StartCommand:   "node server.js",
+			WorkDir:        "/app",
+		},
+		PipelineSteps: portalSteps,
+		PipelineYAML:  template.RenderPipelineYAML("web-portal", portalSteps),
+		Environments: []EnvState{
+			{
+				Code:           "dev",
+				Name:           "开发环境",
+				Cluster:        "k8s-dev-cluster",
+				Namespace:      "dev-web",
+				Strategy:       cd.StrategyRolling,
+				ActiveColor:    "blue",
+				CurrentImage:   "harbor.internal/apps/web-portal:v2.1.0",
+				Replicas:       2,
+				RequireApprove: false,
+				Manifest:       portalDevManifest,
+				LiveYAML:       portalDevYAML,
+			},
+			{
+				Code:           "prod",
+				Name:           "生产环境",
+				Cluster:        "k8s-prod-cluster",
+				Namespace:      "prod-web",
+				Strategy:       cd.StrategyCanary,
+				ActiveColor:    "blue",
+				CurrentImage:   "harbor.internal/apps/web-portal:v2.1.0",
+				Replicas:       3,
+				RequireApprove: true,
+				Manifest:       portalProdManifest,
+				LiveYAML:       portalProdYAML,
+			},
+		},
+	}
+
+	portalArt := Artifact{
+		ID:        s.nextArtID,
+		AppCode:   "web-portal",
+		RunID:     0,
+		Tag:       "v2.1.0",
+		FullImage: "harbor.internal/apps/web-portal:v2.1.0",
+		Digest:    "sha256:7d3b91f2e0c451aa80c3921bb470d1e9",
+		Branch:    "main",
+		Commit:    "3f9e2b1",
+		CreatedAt: time.Now().Add(-4 * time.Hour),
+	}
+	s.nextArtID++
+	s.artifacts = append(s.artifacts, portalArt)
+
+	s.releases = append(s.releases, ReleaseRecord{
+		ID:            s.nextRelID,
+		AppCode:       "web-portal",
+		Environment:   "prod",
+		Strategy:      cd.StrategyCanary,
+		Action:        "deploy",
+		Image:         portalArt.FullImage,
+		PreviousImage: "harbor.internal/apps/web-portal:v2.0.8",
+		ActiveColor:   "blue",
+		Status:        "succeeded",
+		RenderedYAML:  portalProdYAML,
+		CreatedAt:     time.Now().Add(-4 * time.Hour),
+	})
+	s.nextRelID++
+
+	// Seed a 3rd P0 Java service in payment-core project
+	paySteps := defaultPipelineSteps("standard")
+	paySteps[1].Name = "单元测试 (Maven Test)"
+	payProdManifest := cd.ManifestConfig{
+		Port:          8080,
+		CPURequest:    "1000m",
+		CPULimit:      "2000m",
+		MemoryRequest: "1Gi",
+		MemoryLimit:   "2Gi",
+		HealthPath:    "/actuator/health",
+		EnvVars: []cd.EnvVarSpec{
+			{Key: "SPRING_PROFILES_ACTIVE", Value: "prod"},
+			{Key: "PAY_SIGN_KEY", Value: "", IsSecret: true},
+		},
+		EnableIngress: true,
+		IngressHost:   "pay.acme.dev",
+		IngressTLS:    true,
+		CanaryWeight:  10,
+	}
+	payDevManifest := cd.DefaultManifestConfig()
+	payDevManifest.HealthPath = "/actuator/health"
+	payDevYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		AppCode:      "pay-gateway",
+		Namespace:    "dev-pay",
+		WorkloadName: "pay-gateway",
+		Image:        "ghcr.io/acme/pay-gateway:v3.1.9",
+		Strategy:     cd.StrategyRolling,
+		Replicas:     2,
+		Manifest:     payDevManifest,
+	}, "blue")
+	payProdYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		AppCode:      "pay-gateway",
+		Namespace:    "prod-pay",
+		WorkloadName: "pay-gateway",
+		Image:        "ghcr.io/acme/pay-gateway:v3.1.9",
+		Strategy:     cd.StrategyBlueGreen,
+		Replicas:     6,
+		Manifest:     payProdManifest,
+	}, "blue")
+	payID := s.nextAppID
+	s.nextAppID++
+	s.apps["pay-gateway"] = &AppSummary{
+		ID:          payID,
+		Code:        "pay-gateway",
+		Name:        "支付网关服务",
+		ProjectCode: "payment-core",
+		ProjectName: "支付清算",
+		Tier:        "P0",
+		Owners:      []string{"陈浩", "张伟"},
+		ApprovalPolicy: ApprovalPolicy{
+			Mode:              "all",
+			ForbidSelfApprove: true,
+			Approvers:         []string{"张伟", "陈浩"},
+			TimeoutHours:      24,
+		},
+		RepoURL:         "https://github.com/acme/pay-gateway.git",
+		DefaultBranch:   "main",
+		ImageRepository: "ghcr.io/acme/pay-gateway",
+		RegistryType:    "ghcr (OCI V2)",
+		Dockerfile: template.DockerfileConfig{
+			Mode:           "template",
+			DockerfilePath: "./Dockerfile",
+			Stack:          template.StackJava,
+			RuntimeVersion: "21",
+			Port:           8080,
+			BuildCommand:   "mvn -B -DskipTests package",
+			StartCommand:   "java -XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -jar /app/app.jar",
+			WorkDir:        "/workspace",
+		},
+		PipelineSteps: paySteps,
+		PipelineYAML:  template.RenderPipelineYAML("pay-gateway", paySteps),
+		Environments: []EnvState{
+			{
+				Code:           "dev",
+				Name:           "开发环境",
+				Cluster:        "k8s-dev-cluster",
+				Namespace:      "dev-pay",
+				Strategy:       cd.StrategyRolling,
+				ActiveColor:    "blue",
+				CurrentImage:   "ghcr.io/acme/pay-gateway:v3.2.0-rc1",
+				Replicas:       2,
+				RequireApprove: false,
+				Manifest:       payDevManifest,
+				LiveYAML:       payDevYAML,
+			},
+			{
+				Code:           "prod",
+				Name:           "生产环境",
+				Cluster:        "k8s-prod-cluster",
+				Namespace:      "prod-pay",
+				Strategy:       cd.StrategyBlueGreen,
+				ActiveColor:    "blue",
+				CurrentImage:   "ghcr.io/acme/pay-gateway:v3.1.9",
+				Replicas:       6,
+				RequireApprove: true,
+				Manifest:       payProdManifest,
+				LiveYAML:       payProdYAML,
+			},
+		},
+	}
 }
 
 func (s *KubeDockService) ListApps() []AppSummary {
@@ -208,19 +621,377 @@ func (s *KubeDockService) ListApps() []AppSummary {
 	defer s.mu.RUnlock()
 	out := make([]AppSummary, 0, len(s.apps))
 	for _, a := range s.apps {
-		cp := *a
-		cp.Environments = append([]EnvState(nil), a.Environments...)
-		out = append(out, cp)
+		out = append(out, cloneApp(a))
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-func (s *KubeDockService) ListRuns() []*PipelineRun {
+func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
+	code := strings.ToLower(strings.TrimSpace(req.Code))
+	if !validAppCodeRe.MatchString(code) {
+		return nil, errors.New("应用英文标识必须以小写字母开头，仅含小写字母、数字和中划线（长度 2-41）")
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, errors.New("应用名称不能为空")
+	}
+
+	repoURL := strings.TrimSpace(req.RepoURL)
+	if repoURL == "" {
+		repoURL = fmt.Sprintf("https://github.com/acme/%s.git", code)
+	}
+	branch := strings.TrimSpace(req.DefaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	registryType := strings.TrimSpace(req.RegistryType)
+	if registryType == "" {
+		registryType = "ghcr (OCI V2)"
+	}
+	imageRepo := strings.TrimSpace(req.ImageRepository)
+	if imageRepo == "" {
+		imageRepo = fmt.Sprintf("ghcr.io/acme/%s", code)
+	}
+
+	dfCfg := req.Dockerfile
+	if dfCfg.Mode == "" {
+		dfCfg.Mode = "template"
+	}
+	if dfCfg.DockerfilePath == "" {
+		dfCfg.DockerfilePath = "./Dockerfile"
+	}
+	if dfCfg.Mode == "template" {
+		if dfCfg.Stack == "" {
+			dfCfg.Stack = template.StackGo
+		}
+		if _, err := template.RenderDockerfile(dfCfg); err != nil {
+			return nil, err
+		}
+	}
+
+	steps := req.PipelineSteps
+	if len(steps) == 0 {
+		steps = defaultPipelineSteps(req.PipelinePreset)
+	}
+	if err := dag.Validate(steps); err != nil {
+		return nil, fmt.Errorf("流水线 DAG 校验失败: %w", err)
+	}
+
+	prodStrategy := req.ProdStrategy
+	if prodStrategy == "" {
+		prodStrategy = cd.StrategyBlueGreen
+	}
+	if !isValidStrategy(prodStrategy) {
+		return nil, fmt.Errorf("不支持的发布策略: %s", prodStrategy)
+	}
+
+	port := req.ContainerPort
+	if port <= 0 {
+		if dfCfg.Port > 0 {
+			port = int32(dfCfg.Port)
+		} else {
+			port = 8080
+		}
+	}
+	healthPath := strings.TrimSpace(req.HealthPath)
+	if healthPath == "" {
+		healthPath = "/healthz"
+	}
+
+	devManifest := cd.DefaultManifestConfig()
+	devManifest.Port = port
+	devManifest.HealthPath = healthPath
+	devManifest.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: "dev"}}
+
+	prodManifest := cd.DefaultManifestConfig()
+	prodManifest.Port = port
+	prodManifest.HealthPath = healthPath
+	prodManifest.CPURequest = "500m"
+	prodManifest.CPULimit = "1000m"
+	prodManifest.MemoryRequest = "512Mi"
+	prodManifest.MemoryLimit = "1Gi"
+	prodManifest.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: "production"}}
+
+	initImage := fmt.Sprintf("%s:v0.1.0", imageRepo)
+	devYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		AppCode:      code,
+		Namespace:    "dev-default",
+		WorkloadName: code,
+		Image:        initImage,
+		Strategy:     cd.StrategyRolling,
+		Replicas:     1,
+		Manifest:     devManifest,
+	}, "blue")
+	prodYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
+		AppCode:      code,
+		Namespace:    "prod-default",
+		WorkloadName: code,
+		Image:        initImage,
+		Strategy:     prodStrategy,
+		Replicas:     2,
+		Manifest:     prodManifest,
+	}, "blue")
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.apps[code]; exists {
+		return nil, fmt.Errorf("应用标识 %q 已存在", code)
+	}
+
+	projectCode := strings.TrimSpace(req.ProjectCode)
+	if projectCode == "" {
+		projectCode = "trade-center"
+	}
+	projectName := projectCode
+	for _, p := range s.projects {
+		if p.Code == projectCode {
+			projectName = p.Name
+			break
+		}
+	}
+	tier := strings.ToUpper(strings.TrimSpace(req.Tier))
+	if tier != "P0" && tier != "P1" && tier != "P2" {
+		tier = "P1"
+	}
+	owners := req.Owners
+	if len(owners) == 0 {
+		owners = []string{"张伟"}
+	}
+	policyMode := "any"
+	forbidSelf := false
+	if tier == "P0" {
+		policyMode = "all"
+		forbidSelf = true
+	}
+
+	appID := s.nextAppID
+	s.nextAppID++
+	app := &AppSummary{
+		ID:          appID,
+		Code:        code,
+		Name:        name,
+		ProjectCode: projectCode,
+		ProjectName: projectName,
+		Tier:        tier,
+		Owners:      append([]string(nil), owners...),
+		ApprovalPolicy: ApprovalPolicy{
+			Mode:              policyMode,
+			ForbidSelfApprove: forbidSelf,
+			Approvers:         append([]string(nil), owners...),
+			TimeoutHours:      24,
+		},
+		RepoURL:         repoURL,
+		DefaultBranch:   branch,
+		ImageRepository: imageRepo,
+		RegistryType:    registryType,
+		Dockerfile:      dfCfg,
+		PipelineSteps:   cloneSteps(steps),
+		PipelineYAML:    template.RenderPipelineYAML(code, steps),
+		Environments: []EnvState{
+			{
+				Code:           "dev",
+				Name:           "开发环境",
+				Cluster:        "k8s-dev-cluster",
+				Namespace:      "dev-default",
+				Strategy:       cd.StrategyRolling,
+				ActiveColor:    "blue",
+				CurrentImage:   initImage,
+				Replicas:       1,
+				RequireApprove: false,
+				Manifest:       devManifest,
+				LiveYAML:       devYAML,
+			},
+			{
+				Code:           "prod",
+				Name:           "生产环境",
+				Cluster:        "k8s-prod-cluster",
+				Namespace:      "prod-default",
+				Strategy:       prodStrategy,
+				ActiveColor:    "blue",
+				CurrentImage:   initImage,
+				Replicas:       2,
+				RequireApprove: true,
+				Manifest:       prodManifest,
+				LiveYAML:       prodYAML,
+			},
+		},
+	}
+	s.apps[code] = app
+	s.recordAuditLocked("张伟", RolePlatformAdmin, "create_app", "app/"+code, "allowed", fmt.Sprintf("在项目「%s」下创建 %s 应用「%s」（负责人：%s）", projectName, tier, name, strings.Join(owners, ", ")))
+	cp := cloneApp(app)
+	return &cp, nil
+}
+
+func (s *KubeDockService) UpdateAppDockerfile(appCode string, cfg template.DockerfileConfig) (*AppSummary, error) {
+	if cfg.Mode != "repo" && cfg.Mode != "template" {
+		return nil, fmt.Errorf("invalid dockerfile mode %q", cfg.Mode)
+	}
+	if cfg.Mode == "template" {
+		if _, err := template.RenderDockerfile(cfg); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	app, ok := s.apps[appCode]
+	if !ok {
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	app.Dockerfile = cfg
+	cp := cloneApp(app)
+	return &cp, nil
+}
+
+func (s *KubeDockService) PreviewEnvironmentYAML(appCode, envCode string, req UpdateEnvConfigRequest) (*YAMLPreviewResponse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	app, ok := s.apps[appCode]
+	if !ok {
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	env := findEnv(app, envCode)
+	if env == nil {
+		return nil, fmt.Errorf("environment %q not found", envCode)
+	}
+
+	strategy := req.Strategy
+	if strategy == "" {
+		strategy = env.Strategy
+	}
+	if !isValidStrategy(strategy) {
+		return nil, fmt.Errorf("unsupported strategy: %s", strategy)
+	}
+	ns := strings.TrimSpace(req.Namespace)
+	if ns == "" {
+		ns = env.Namespace
+	}
+	replicas := req.Replicas
+	if replicas <= 0 {
+		replicas = env.Replicas
+	}
+
+	rendered := cd.RenderDeploymentYAML(cd.DeploySpec{
+		ReleaseID:    0,
+		AppCode:      app.Code,
+		Environment:  env.Code,
+		Namespace:    ns,
+		WorkloadName: app.Code,
+		Image:        env.CurrentImage,
+		Strategy:     strategy,
+		ActiveColor:  env.ActiveColor,
+		Replicas:     replicas,
+		Manifest:     req.Manifest,
+	}, env.ActiveColor)
+
+	return &YAMLPreviewResponse{
+		RenderedYAML: rendered,
+		LiveYAML:     env.LiveYAML,
+		Diff:         cd.ComputeYAMLDiff(env.LiveYAML, rendered),
+	}, nil
+}
+
+func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req UpdateEnvConfigRequest) (*EnvState, error) {
+	if req.Strategy != "" && !isValidStrategy(req.Strategy) {
+		return nil, fmt.Errorf("unsupported strategy: %s", req.Strategy)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	app, ok := s.apps[appCode]
+	if !ok {
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	env := findEnv(app, envCode)
+	if env == nil {
+		return nil, fmt.Errorf("environment %q not found", envCode)
+	}
+
+	if strings.TrimSpace(req.Cluster) != "" {
+		env.Cluster = strings.TrimSpace(req.Cluster)
+	}
+	if strings.TrimSpace(req.Namespace) != "" {
+		env.Namespace = strings.TrimSpace(req.Namespace)
+	}
+	if req.Strategy != "" {
+		env.Strategy = req.Strategy
+	}
+	if req.Replicas > 0 {
+		env.Replicas = req.Replicas
+	}
+	env.RequireApprove = req.RequireApprove
+	// Never retain plaintext values for secret env vars in memory logs/YAML.
+	sanitizedEnvs := make([]cd.EnvVarSpec, 0, len(req.Manifest.EnvVars))
+	for _, ev := range req.Manifest.EnvVars {
+		k := strings.TrimSpace(ev.Key)
+		if k == "" {
+			continue
+		}
+		if ev.IsSecret {
+			sanitizedEnvs = append(sanitizedEnvs, cd.EnvVarSpec{Key: k, Value: "", IsSecret: true})
+		} else {
+			sanitizedEnvs = append(sanitizedEnvs, cd.EnvVarSpec{Key: k, Value: ev.Value, IsSecret: false})
+		}
+	}
+	req.Manifest.EnvVars = sanitizedEnvs
+	env.Manifest = req.Manifest
+
+	cp := *env
+	cp.Manifest.EnvVars = append([]cd.EnvVarSpec(nil), env.Manifest.EnvVars...)
+	return &cp, nil
+}
+
+func (s *KubeDockService) ValidatePipeline(appCode string, steps []dag.StepDef) *PipelineValidationResult {
+	yamlStr := template.RenderPipelineYAML(appCode, steps)
+	layers, err := dag.ComputeLayers(steps)
+	if err != nil {
+		return &PipelineValidationResult{
+			Valid:        false,
+			Error:        err.Error(),
+			PipelineYAML: yamlStr,
+		}
+	}
+	validated := make([]ValidatedStep, 0, len(steps))
+	for _, st := range steps {
+		validated = append(validated, ValidatedStep{
+			Key:       st.Key,
+			Name:      st.Name,
+			Type:      st.Type,
+			DependsOn: append([]string(nil), st.DependsOn...),
+			Config:    cloneMap(st.Config),
+			Layer:     layers[st.Key],
+		})
+	}
+	return &PipelineValidationResult{
+		Valid:        true,
+		Steps:        validated,
+		PipelineYAML: yamlStr,
+	}
+}
+
+func (s *KubeDockService) UpdateAppPipeline(appCode string, steps []dag.StepDef) (*AppSummary, error) {
+	if err := dag.Validate(steps); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	app, ok := s.apps[appCode]
+	if !ok {
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	app.PipelineSteps = cloneSteps(steps)
+	app.PipelineYAML = template.RenderPipelineYAML(app.Code, steps)
+	cp := cloneApp(app)
+	return &cp, nil
+}
+
+func (s *KubeDockService) ListRuns(appCode string) []*PipelineRun {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]*PipelineRun, 0, len(s.runs))
 	for _, r := range s.runs {
-		out = append(out, s.cloneRunLocked(r))
+		if appCode == "" || r.AppCode == appCode {
+			out = append(out, s.cloneRunLocked(r))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
 	return out
@@ -274,7 +1045,7 @@ func (s *KubeDockService) ListReleases(appCode string) []ReleaseRecord {
 }
 
 func (s *KubeDockService) UpdateProdStrategy(appCode string, strategy cd.Strategy) error {
-	if strategy != cd.StrategyRolling && strategy != cd.StrategyBlueGreen && strategy != cd.StrategyCanary {
+	if !isValidStrategy(strategy) {
 		return fmt.Errorf("unsupported strategy: %s", strategy)
 	}
 	s.mu.Lock()
@@ -292,8 +1063,18 @@ func (s *KubeDockService) UpdateProdStrategy(appCode string, strategy cd.Strateg
 	return errors.New("prod environment not found")
 }
 
-func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Strategy) (*PipelineRun, error) {
+func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Strategy, actor ...string) (*PipelineRun, error) {
 	s.mu.Lock()
+	actorRaw := ""
+	if len(actor) > 0 {
+		actorRaw = actor[0]
+	}
+	initiator, actorRole := s.resolveActorLocked(actorRaw)
+	if actorRole == RoleViewer {
+		s.recordAuditLocked(initiator, actorRole, "trigger_run", "app/"+appCode, "blocked", "越权拦截：只读观察者（Viewer）无权触发流水线")
+		s.mu.Unlock()
+		return nil, errors.New("权限不足：只读观察者（Viewer）不能触发 CI/CD 流水线")
+	}
 	app, ok := s.apps[appCode]
 	if !ok {
 		s.mu.Unlock()
@@ -311,6 +1092,12 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 		}
 	}
 
+	dockerfileDesc := app.Dockerfile.DockerfilePath
+	if app.Dockerfile.Mode == "template" {
+		dockerfileDesc = fmt.Sprintf(".generated.Dockerfile (KubeDock %s template)", app.Dockerfile.Stack)
+	}
+	stepsSnapshot := cloneSteps(app.PipelineSteps)
+
 	runID := s.nextRunID
 	s.nextRunID++
 	runNum := int(runID)
@@ -324,11 +1111,13 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 		AppCode:   app.Code,
 		Branch:    branch,
 		Commit:    commit,
+		Initiator: initiator,
 		Strategy:  prodStrategy,
 		Status:    "running",
 		CreatedAt: time.Now(),
 		stepLogs:  make(map[string][]LogRecord),
 	}
+	s.recordAuditLocked(initiator, actorRole, "trigger_run", fmt.Sprintf("app/%s#run-%d", app.Code, runNum), "allowed", fmt.Sprintf("触发流水线 Run #%d（分支 %s，生产策略 %s）", runNum, branch, prodStrategy))
 
 	appendLog := func(stepKey, level, msg string) {
 		s.mu.Lock()
@@ -348,7 +1137,7 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 		})
 	}
 
-	eng, err := dag.NewEngine(app.PipelineSteps, 4, func(ctx context.Context, step dag.StepDef) error {
+	eng, err := dag.NewEngine(stepsSnapshot, 4, func(ctx context.Context, step dag.StepDef) error {
 		switch step.Type {
 		case dag.StepTypeContainer, dag.StepTypeKanikoBuild:
 			err := s.ciRunner.RunStep(ctx, ci.StepSpec{
@@ -359,7 +1148,7 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 				Branch:     branch,
 				Commit:     commit,
 				Repository: app.RepoURL,
-				Dockerfile: "./Dockerfile (Go Multi-Stage Template)",
+				Dockerfile: dockerfileDesc,
 				TargetTag:  fullImage,
 			}, func(entry ci.LogEntry) {
 				appendLog(step.Key, entry.Level, entry.Message)
@@ -399,12 +1188,11 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 				return fmt.Errorf("environment %s already has an active deployment", envCode)
 			}
 			s.activeEnv[lockKey] = true
-			var env *EnvState
-			for i := range app.Environments {
-				if app.Environments[i].Code == envCode {
-					env = &app.Environments[i]
-					break
-				}
+			env := findEnv(app, envCode)
+			if env == nil {
+				delete(s.activeEnv, lockKey)
+				s.mu.Unlock()
+				return fmt.Errorf("environment %q not found", envCode)
 			}
 			relID := s.nextRelID
 			s.nextRelID++
@@ -420,6 +1208,7 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 				Strategy:      env.Strategy,
 				ActiveColor:   env.ActiveColor,
 				Replicas:      env.Replicas,
+				Manifest:      env.Manifest,
 			}
 			s.mu.Unlock()
 			defer func() {
@@ -438,6 +1227,7 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 			s.mu.Lock()
 			env.CurrentImage = fullImage
 			env.ActiveColor = res.NewActiveColor
+			env.LiveYAML = res.RenderedYAML
 			run.RenderedYAML = res.RenderedYAML
 			s.releases = append(s.releases, ReleaseRecord{
 				ID:            relID,
@@ -514,14 +1304,37 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 	return initialSnap, nil
 }
 
-func (s *KubeDockService) ApproveStep(runID int64, stepKey string, approved bool, comment string) error {
-	s.mu.RLock()
+func (s *KubeDockService) ApproveStep(runID int64, stepKey string, approved bool, comment string, actor ...string) error {
+	s.mu.Lock()
 	run, ok := s.runs[runID]
-	s.mu.RUnlock()
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("run %d not found", runID)
 	}
-	return run.engine.Approve(stepKey, approved, comment)
+	actorRaw := ""
+	if len(actor) > 0 {
+		actorRaw = actor[0]
+	}
+	actorName, actorRole := s.resolveActorLocked(actorRaw)
+	app := s.apps[run.AppCode]
+	var policy ApprovalPolicy
+	if app != nil {
+		policy = app.ApprovalPolicy
+	}
+	if err := s.validateApprovalGuardrailsLocked(actorName, actorRole, run.AppCode, run.Initiator, policy, approved); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	recKey := fmt.Sprintf("run:%d:%s", runID, stepKey)
+	if approved {
+		s.runApprovals[recKey] = append(s.runApprovals[recKey], actorName)
+		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s#run-%d/%s", run.AppCode, run.RunNumber, stepKey), "allowed", fmt.Sprintf("审批通过生产发布（%s）", comment))
+	} else {
+		s.recordAuditLocked(actorName, actorRole, "reject_step", fmt.Sprintf("app/%s#run-%d/%s", run.AppCode, run.RunNumber, stepKey), "allowed", fmt.Sprintf("拒绝生产发布（%s）", comment))
+	}
+	eng := run.engine
+	s.mu.Unlock()
+	return eng.Approve(stepKey, approved, comment)
 }
 
 func (s *KubeDockService) CancelRun(runID int64) error {
@@ -555,13 +1368,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 		s.mu.Unlock()
 		return nil, fmt.Errorf("app %q not found", target.AppCode)
 	}
-	var env *EnvState
-	for i := range app.Environments {
-		if app.Environments[i].Code == target.Environment {
-			env = &app.Environments[i]
-			break
-		}
-	}
+	env := findEnv(app, target.Environment)
 	if env == nil {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %q not found", target.Environment)
@@ -582,6 +1389,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 		Strategy:      env.Strategy,
 		ActiveColor:   env.ActiveColor,
 		Replicas:      env.Replicas,
+		Manifest:      env.Manifest,
 		IsRollback:    true,
 	}
 	s.mu.Unlock()
@@ -594,6 +1402,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 	s.mu.Lock()
 	env.CurrentImage = target.Image
 	env.ActiveColor = res.NewActiveColor
+	env.LiveYAML = res.RenderedYAML
 	rec := ReleaseRecord{
 		ID:            newRelID,
 		AppCode:       app.Code,
@@ -608,6 +1417,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 		CreatedAt:     time.Now(),
 	}
 	s.releases = append(s.releases, rec)
+	s.recordAuditLocked("张伟", RolePlatformAdmin, "rollback_release", fmt.Sprintf("app/%s/%s", app.Code, env.Code), "allowed", fmt.Sprintf("执行一键回滚：%s -> %s（封网期间紧急回滚保持放行）", prevImage, target.Image))
 	s.mu.Unlock()
 
 	return &rec, nil
@@ -619,6 +1429,57 @@ func (s *KubeDockService) cloneRunLocked(r *PipelineRun) *PipelineRun {
 	cp.stepLogs = nil
 	cp.engine = nil
 	return &cp
+}
+
+func cloneApp(a *AppSummary) AppSummary {
+	cp := *a
+	cp.Owners = append([]string(nil), a.Owners...)
+	cp.ApprovalPolicy.Approvers = append([]string(nil), a.ApprovalPolicy.Approvers...)
+	cp.Environments = make([]EnvState, len(a.Environments))
+	for i, e := range a.Environments {
+		e.Manifest.EnvVars = append([]cd.EnvVarSpec(nil), e.Manifest.EnvVars...)
+		cp.Environments[i] = e
+	}
+	cp.PipelineSteps = cloneSteps(a.PipelineSteps)
+	return cp
+}
+
+func cloneSteps(steps []dag.StepDef) []dag.StepDef {
+	out := make([]dag.StepDef, len(steps))
+	for i, st := range steps {
+		out[i] = dag.StepDef{
+			Key:       st.Key,
+			Name:      st.Name,
+			Type:      st.Type,
+			DependsOn: append([]string(nil), st.DependsOn...),
+			Config:    cloneMap(st.Config),
+		}
+	}
+	return out
+}
+
+func cloneMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func findEnv(app *AppSummary, envCode string) *EnvState {
+	for i := range app.Environments {
+		if app.Environments[i].Code == envCode {
+			return &app.Environments[i]
+		}
+	}
+	return nil
+}
+
+func isValidStrategy(st cd.Strategy) bool {
+	return st == cd.StrategyRolling || st == cd.StrategyBlueGreen || st == cd.StrategyCanary
 }
 
 func hasRejected(steps []dag.StepState) bool {

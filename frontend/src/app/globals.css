@@ -1,11 +1,199 @@
 @import "tailwindcss";
 
-:root {
+:root,
+html[data-theme="dark"] {
   color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
 }
 
 body {
   background-color: #090d16;
   color: #e2e8f0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* ============================================================
+   Light Theme — Crisp Cloud-Native Console Palette
+   ============================================================ */
+html[data-theme="light"] body {
+  background-color: #f3f6fb;
+  color: #0f172a;
+}
+
+/* Main canvases & surfaces */
+html[data-theme="light"] .bg-\[\#090d16\] {
+  background-color: #f3f6fb;
+}
+
+html[data-theme="light"] .bg-\[\#0b1120\],
+html[data-theme="light"] .bg-\[\#0f1629\],
+html[data-theme="light"] .bg-\[\#0d1425\],
+html[data-theme="light"] .bg-\[\#0d1322\]\/90 {
+  background-color: #ffffff;
+}
+
+html[data-theme="light"] .bg-\[\#0f1629\],
+html[data-theme="light"] .bg-\[\#0d1425\] {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+/* Nested subtle containers, inputs, chips */
+html[data-theme="light"] .bg-slate-900,
+html[data-theme="light"] .bg-slate-900\/90,
+html[data-theme="light"] .bg-slate-900\/80,
+html[data-theme="light"] .bg-slate-900\/70,
+html[data-theme="light"] .bg-slate-900\/60,
+html[data-theme="light"] .bg-slate-900\/50,
+html[data-theme="light"] .bg-slate-950 {
+  background-color: #f8fafc;
+}
+
+html[data-theme="light"] .bg-slate-800,
+html[data-theme="light"] .bg-slate-800\/50 {
+  background-color: #eef2f7;
+}
+
+html[data-theme="light"] .hover\:bg-slate-800:hover,
+html[data-theme="light"] .hover\:bg-slate-800\/60:hover,
+html[data-theme="light"] .hover\:bg-slate-900\/70:hover,
+html[data-theme="light"] .hover\:bg-slate-900\/50:hover,
+html[data-theme="light"] .hover\:bg-slate-700:hover {
+  background-color: #e2e8f0;
+}
+
+/* Borders & Dividers */
+html[data-theme="light"] .border-slate-800,
+html[data-theme="light"] .border-slate-800\/90,
+html[data-theme="light"] .border-slate-800\/80,
+html[data-theme="light"] .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #e2e8f0;
+}
+
+html[data-theme="light"] .border-slate-700,
+html[data-theme="light"] .border-slate-700\/80 {
+  border-color: #cbd5e1;
+}
+
+/* Typography hierarchy */
+html[data-theme="light"] .text-white {
+  color: #0f172a;
+}
+
+html[data-theme="light"] .text-slate-100,
+html[data-theme="light"] .text-slate-200 {
+  color: #1e293b;
+}
+
+html[data-theme="light"] .text-slate-300 {
+  color: #334155;
+}
+
+html[data-theme="light"] .text-slate-400 {
+  color: #475569;
+}
+
+html[data-theme="light"] .text-slate-500 {
+  color: #64748b;
+}
+
+html[data-theme="light"] .hover\:text-white:hover,
+html[data-theme="light"] .hover\:text-slate-100:hover,
+html[data-theme="light"] .hover\:text-slate-200:hover {
+  color: #0f172a;
+}
+
+/* Semantic accent colors for crisp contrast on white */
+html[data-theme="light"] .text-sky-200,
+html[data-theme="light"] .text-sky-300,
+html[data-theme="light"] .text-sky-400 {
+  color: #0284c7;
+}
+
+html[data-theme="light"] .text-emerald-300,
+html[data-theme="light"] .text-emerald-400 {
+  color: #059669;
+}
+
+html[data-theme="light"] .text-indigo-200,
+html[data-theme="light"] .text-indigo-300,
+html[data-theme="light"] .text-indigo-400 {
+  color: #4f46e5;
+}
+
+html[data-theme="light"] .text-amber-200,
+html[data-theme="light"] .text-amber-300,
+html[data-theme="light"] .text-amber-400 {
+  color: #b45309;
+}
+
+html[data-theme="light"] .text-rose-200,
+html[data-theme="light"] .text-rose-300,
+html[data-theme="light"] .text-rose-400 {
+  color: #be123c;
+}
+
+/* Preserve white text on solid brand / danger / accent surfaces */
+html[data-theme="light"] .bg-gradient-to-br.text-white,
+html[data-theme="light"] .bg-rose-500\/80.text-white,
+html[data-theme="light"] .bg-sky-500.text-white {
+  color: #ffffff;
+}
+
+html[data-theme="light"] .bg-sky-500,
+html[data-theme="light"] .bg-emerald-500,
+html[data-theme="light"] .bg-amber-500 {
+  color: #ffffff;
+}
+
+html[data-theme="light"] .hover\:bg-sky-500:hover {
+  color: #ffffff;
+}
+
+/* High-contrast sleek dark code / terminal / YAML / Diff boxes inside Light Mode */
+html[data-theme="light"] .bg-\[\#070b14\] {
+  background-color: #0f172a;
+  border-color: #1e293b;
+}
+
+html[data-theme="light"] .bg-\[\#070b14\] .text-slate-200,
+html[data-theme="light"] .bg-\[\#070b14\] .text-slate-300 {
+  color: #e2e8f0;
+}
+
+html[data-theme="light"] .bg-\[\#070b14\] .text-slate-400 {
+  color: #94a3b8;
+}
+
+html[data-theme="light"] .bg-\[\#070b14\] .text-slate-500,
+html[data-theme="light"] .bg-\[\#070b14\] .text-slate-600 {
+  color: #64748b;
+}
+
+html[data-theme="light"] .bg-\[\#070b14\] .text-emerald-300,
+html[data-theme="light"] .bg-\[\#070b14\] .text-emerald-400,
+html[data-theme="light"] pre.bg-\[\#070b14\].text-emerald-300 {
+  color: #6ee7b7;
+}
+
+html[data-theme="light"] .bg-\[\#070b14\] .text-sky-300,
+html[data-theme="light"] pre.bg-\[\#070b14\].text-sky-300 {
+  color: #7dd3fc;
+}
+
+html[data-theme="light"] .bg-\[\#070b14\] .text-rose-300,
+html[data-theme="light"] .bg-\[\#070b14\] .text-rose-400 {
+  color: #fda4af;
+}
+
+html[data-theme="light"] .bg-\[\#070b14\] .text-amber-300 {
+  color: #fcd34d;
+}
+
+/* Modal backdrop slightly softer in light mode */
+html[data-theme="light"] .bg-black\/75 {
+  background-color: rgba(15, 23, 42, 0.45);
 }

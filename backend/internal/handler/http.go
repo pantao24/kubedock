@@ -7,8 +7,10 @@ import (
 	"strconv"
 
 	"github.com/kubedock/kubedock/internal/engine/cd"
+	"github.com/kubedock/kubedock/internal/engine/dag"
 	"github.com/kubedock/kubedock/internal/realtime"
 	"github.com/kubedock/kubedock/internal/service"
+	"github.com/kubedock/kubedock/internal/template"
 )
 
 type Server struct {
@@ -25,7 +27,7 @@ func NewServer(svc *service.KubeDockService, hub *realtime.Hub) *Server {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, X-KubeDock-User")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -38,10 +40,61 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": "local-mock", "service": "kubedock"})
 	})
+
+	// Templates & Validation
+	s.mux.HandleFunc("GET /api/v1/templates/dockerfile", s.handleListDockerfileTemplates)
+	s.mux.HandleFunc("POST /api/v1/templates/dockerfile/render", s.handleRenderDockerfile)
+	s.mux.HandleFunc("POST /api/v1/pipelines/validate", s.handleValidatePipeline)
+
+	// Apps & Configuration
 	s.mux.HandleFunc("GET /api/v1/apps", s.handleListApps)
+	s.mux.HandleFunc("POST /api/v1/apps", s.handleCreateApp)
+	s.mux.HandleFunc("GET /api/v1/apps/{code}", s.handleGetApp)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/strategy", s.handleUpdateStrategy)
+	s.mux.HandleFunc("PUT /api/v1/apps/{code}/dockerfile", s.handleUpdateAppDockerfile)
+	s.mux.HandleFunc("PUT /api/v1/apps/{code}/pipeline", s.handleUpdateAppPipeline)
+	s.mux.HandleFunc("PUT /api/v1/apps/{code}/environments/{envCode}/config", s.handleUpdateEnvConfig)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/preview-yaml", s.handlePreviewEnvYAML)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/artifacts", s.handleListArtifacts)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/releases", s.handleListReleases)
+
+	// Global Releases & Detail
+	s.mux.HandleFunc("GET /api/v1/releases", s.handleListAllReleases)
+	s.mux.HandleFunc("GET /api/v1/releases/{id}", s.handleGetRelease)
+
+	// Platform Settings Resources (Clusters, Registries, Git, Notifications)
+	s.mux.HandleFunc("GET /api/v1/clusters", s.handleListClusters)
+	s.mux.HandleFunc("POST /api/v1/clusters", s.handleAddCluster)
+	s.mux.HandleFunc("DELETE /api/v1/clusters/{id}", s.handleDeleteCluster)
+	s.mux.HandleFunc("POST /api/v1/clusters/{id}/test", s.handleTestCluster)
+
+	s.mux.HandleFunc("GET /api/v1/registries", s.handleListRegistries)
+	s.mux.HandleFunc("POST /api/v1/registries", s.handleAddRegistry)
+	s.mux.HandleFunc("DELETE /api/v1/registries/{id}", s.handleDeleteRegistry)
+	s.mux.HandleFunc("POST /api/v1/registries/{id}/test", s.handleTestRegistry)
+
+	s.mux.HandleFunc("GET /api/v1/git-credentials", s.handleListGitCreds)
+	s.mux.HandleFunc("POST /api/v1/git-credentials", s.handleAddGitCred)
+	s.mux.HandleFunc("DELETE /api/v1/git-credentials/{id}", s.handleDeleteGitCred)
+
+	s.mux.HandleFunc("GET /api/v1/notifications", s.handleListNotifications)
+	s.mux.HandleFunc("POST /api/v1/notifications", s.handleAddNotification)
+	s.mux.HandleFunc("DELETE /api/v1/notifications/{id}", s.handleDeleteNotification)
+	s.mux.HandleFunc("POST /api/v1/notifications/{id}/test", s.handleTestNotification)
+
+	// Governance: Projects, RBAC Members, Approval Center, Global Freeze & Audit Logs
+	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+	s.mux.HandleFunc("GET /api/v1/members", s.handleListMembers)
+	s.mux.HandleFunc("POST /api/v1/members", s.handleAddMember)
+	s.mux.HandleFunc("DELETE /api/v1/members/{id}", s.handleDeleteMember)
+	s.mux.HandleFunc("GET /api/v1/governance/freeze", s.handleGetFreeze)
+	s.mux.HandleFunc("PUT /api/v1/governance/freeze", s.handleSetFreeze)
+	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListApprovals)
+	s.mux.HandleFunc("POST /api/v1/approvals/demo/{id}/decide", s.handleDecideDemoApproval)
+	s.mux.HandleFunc("GET /api/v1/audit-logs", s.handleListAuditLogs)
+
+	// Pipeline Runs, SSE & Rollback
 	s.mux.HandleFunc("GET /api/v1/runs", s.handleListRuns)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/runs", s.handleTriggerRun)
 	s.mux.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
@@ -53,8 +106,271 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/releases/{id}/rollback", s.handleRollbackRelease)
 }
 
+func (s *Server) handleListDockerfileTemplates(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"stacks": template.ListStacks()})
+}
+
+func (s *Server) handleRenderDockerfile(w http.ResponseWriter, r *http.Request) {
+	var cfg template.DockerfileConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	res, err := template.RenderDockerfile(cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleValidatePipeline(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AppCode string        `json:"app_code"`
+		Steps   []dag.StepDef `json:"steps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	res := s.svc.ValidatePipeline(req.AppCode, req.Steps)
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"apps": s.svc.ListApps()})
+}
+
+func (s *Server) handleGetApp(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	app, err := s.svc.GetApp(code)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleListAllReleases(w http.ResponseWriter, r *http.Request) {
+	appCode := r.URL.Query().Get("app")
+	writeJSON(w, http.StatusOK, map[string]any{"releases": s.svc.ListReleases(appCode)})
+}
+
+func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid release id")
+		return
+	}
+	rel, err := s.svc.GetRelease(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rel)
+}
+
+func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": s.svc.ListClusters()})
+}
+
+func (s *Server) handleAddCluster(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name        string `json:"name"`
+		Environment string `json:"environment"`
+		APIServer   string `json:"api_server"`
+		Kubeconfig  string `json:"kubeconfig"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.AddCluster(req.Name, req.Environment, req.APIServer, req.Kubeconfig)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleDeleteCluster(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	if err := s.svc.DeleteCluster(id); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleTestCluster(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	res, err := s.svc.TestCluster(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListRegistries(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"registries": s.svc.ListRegistries()})
+}
+
+func (s *Server) handleAddRegistry(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name      string `json:"name"`
+		Vendor    string `json:"vendor"`
+		Endpoint  string `json:"endpoint"`
+		Namespace string `json:"namespace"`
+		Username  string `json:"username"`
+		Password  string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.AddRegistry(req.Name, req.Vendor, req.Endpoint, req.Namespace, req.Username, req.Password)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleDeleteRegistry(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid registry id")
+		return
+	}
+	if err := s.svc.DeleteRegistry(id); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleTestRegistry(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid registry id")
+		return
+	}
+	res, err := s.svc.TestRegistry(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListGitCreds(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"credentials": s.svc.ListGitCredentials()})
+}
+
+func (s *Server) handleAddGitCred(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name     string `json:"name"`
+		Provider string `json:"provider"`
+		BaseURL  string `json:"base_url"`
+		Username string `json:"username"`
+		Token    string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.AddGitCredential(req.Name, req.Provider, req.BaseURL, req.Username, req.Token)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleDeleteGitCred(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid credential id")
+		return
+	}
+	if err := s.svc.DeleteGitCredential(id); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"channels": s.svc.ListNotifications()})
+}
+
+func (s *Server) handleAddNotification(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name       string   `json:"name"`
+		Channel    string   `json:"channel"`
+		WebhookURL string   `json:"webhook_url"`
+		Events     []string `json:"events"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.AddNotification(req.Name, req.Channel, req.WebhookURL, req.Events)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleDeleteNotification(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid notification id")
+		return
+	}
+	if err := s.svc.DeleteNotification(id); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid notification id")
+		return
+	}
+	res, err := s.svc.TestNotification(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
+	var req service.CreateAppRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	app, err := s.svc.CreateApp(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, app)
 }
 
 func (s *Server) handleUpdateStrategy(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +389,70 @@ func (s *Server) handleUpdateStrategy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
+func (s *Server) handleUpdateAppDockerfile(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	var cfg template.DockerfileConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	app, err := s.svc.UpdateAppDockerfile(code, cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleUpdateAppPipeline(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	var req struct {
+		Steps []dag.StepDef `json:"steps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	app, err := s.svc.UpdateAppPipeline(code, req.Steps)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleUpdateEnvConfig(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	envCode := r.PathValue("envCode")
+	var req service.UpdateEnvConfigRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	env, err := s.svc.UpdateEnvironmentConfig(code, envCode, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, env)
+}
+
+func (s *Server) handlePreviewEnvYAML(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	envCode := r.PathValue("envCode")
+	var req service.UpdateEnvConfigRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	preview, err := s.svc.PreviewEnvironmentYAML(code, envCode, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
 func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	writeJSON(w, http.StatusOK, map[string]any{"artifacts": s.svc.ListArtifacts(code)})
@@ -84,7 +464,8 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"runs": s.svc.ListRuns()})
+	appCode := r.URL.Query().Get("app")
+	writeJSON(w, http.StatusOK, map[string]any{"runs": s.svc.ListRuns(appCode)})
 }
 
 func (s *Server) handleTriggerRun(w http.ResponseWriter, r *http.Request) {
@@ -94,9 +475,10 @@ func (s *Server) handleTriggerRun(w http.ResponseWriter, r *http.Request) {
 		Strategy cd.Strategy `json:"strategy"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	run, err := s.svc.TriggerRun(code, req.Branch, req.Strategy)
+	actor := r.Header.Get("X-KubeDock-User")
+	run, err := s.svc.TriggerRun(code, req.Branch, req.Strategy, actor)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, run)
@@ -141,16 +523,135 @@ func (s *Server) handleApproveStep(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Approved bool   `json:"approved"`
 		Comment  string `json:"comment"`
+		Actor    string `json:"actor"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if err := s.svc.ApproveStep(id, stepKey, req.Approved, req.Comment); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	actor := req.Actor
+	if actor == "" {
+		actor = r.Header.Get("X-KubeDock-User")
+	}
+	if err := s.svc.ApproveStep(id, stepKey, req.Approved, req.Comment, actor); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "recorded"})
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"projects": s.svc.ListProjects()})
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code        string   `json:"code"`
+		Name        string   `json:"name"`
+		Description string   `json:"description"`
+		Lead        string   `json:"lead"`
+		Namespaces  []string `json:"namespaces"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.CreateProject(r.Header.Get("X-KubeDock-User"), req.Code, req.Name, req.Description, req.Lead, req.Namespaces)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"members": s.svc.ListMembers()})
+}
+
+func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username     string       `json:"username"`
+		DisplayName  string       `json:"display_name"`
+		Email        string       `json:"email"`
+		Role         service.Role `json:"role"`
+		ProjectScope string       `json:"project_scope"`
+		OwnedApps    []string     `json:"owned_apps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.AddMember(r.Header.Get("X-KubeDock-User"), req.Username, req.DisplayName, req.Email, req.Role, req.ProjectScope, req.OwnedApps)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleDeleteMember(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid member id")
+		return
+	}
+	if err := s.svc.DeleteMember(r.Header.Get("X-KubeDock-User"), id); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleGetFreeze(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.GetFreezeWindow())
+}
+
+func (s *Server) handleSetFreeze(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool   `json:"enabled"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	state, err := s.svc.SetFreezeWindow(r.Header.Get("X-KubeDock-User"), req.Enabled, req.Reason)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": s.svc.ListApprovals()})
+}
+
+func (s *Server) handleDecideDemoApproval(w http.ResponseWriter, r *http.Request) {
+	id := "demo:" + r.PathValue("id")
+	var req struct {
+		Approved bool   `json:"approved"`
+		Comment  string `json:"comment"`
+		Actor    string `json:"actor"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	actor := req.Actor
+	if actor == "" {
+		actor = r.Header.Get("X-KubeDock-User")
+	}
+	item, err := s.svc.DecideDemoApproval(id, actor, req.Approved, req.Comment)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"logs": s.svc.ListAuditLogs()})
 }
 
 func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {

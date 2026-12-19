@@ -1,5 +1,7 @@
 export type Strategy = "rolling" | "blue_green" | "canary";
 
+export type StepType = "container" | "kaniko_build" | "approval" | "k8s_deploy";
+
 export type StepStatus =
   | "pending"
   | "running"
@@ -10,16 +12,84 @@ export type StepStatus =
   | "skipped"
   | "canceled";
 
+export type StackID = "go" | "node" | "nextjs" | "java" | "python" | "static";
+
+export interface StepDef {
+  key: string;
+  name: string;
+  type: StepType;
+  depends_on: string[];
+  config?: Record<string, string>;
+}
+
+export interface ValidatedStep extends StepDef {
+  layer: number;
+}
+
+export interface PipelineValidationResult {
+  valid: boolean;
+  error?: string;
+  steps?: ValidatedStep[];
+  pipeline_yaml: string;
+}
+
 export interface StepState {
   key: string;
   name: string;
-  type: "container" | "kaniko_build" | "approval" | "k8s_deploy";
+  type: StepType;
   depends_on: string[];
   layer: number;
   status: StepStatus;
   error?: string;
   started_at?: string;
   finished_at?: string;
+}
+
+export interface DockerfileConfig {
+  mode: "repo" | "template";
+  dockerfile_path: string;
+  stack: StackID;
+  runtime_version: string;
+  port: number;
+  build_command: string;
+  start_command: string;
+  work_dir: string;
+}
+
+export interface StackTemplateMeta {
+  id: StackID;
+  name: string;
+  subtitle: string;
+  category: string;
+  highlights: string[];
+  defaults: DockerfileConfig;
+}
+
+export interface RenderedDockerfile {
+  stack: StackID;
+  content: string;
+  highlights: string[];
+  estimated_image_size: string;
+}
+
+export interface EnvVarSpec {
+  key: string;
+  value: string;
+  is_secret: boolean;
+}
+
+export interface ManifestConfig {
+  port: number;
+  cpu_request: string;
+  cpu_limit: string;
+  memory_request: string;
+  memory_limit: string;
+  health_path: string;
+  env_vars: EnvVarSpec[];
+  enable_ingress: boolean;
+  ingress_host: string;
+  ingress_tls: boolean;
+  canary_weight: number;
 }
 
 export interface EnvState {
@@ -32,17 +102,46 @@ export interface EnvState {
   current_image: string;
   replicas: number;
   require_approve: boolean;
+  manifest: ManifestConfig;
+  live_yaml: string;
+}
+
+export interface DiffLine {
+  type: "context" | "add" | "remove";
+  old_line?: number;
+  new_line?: number;
+  text: string;
+}
+
+export interface YAMLDiffSummary {
+  added: number;
+  removed: number;
+  lines: DiffLine[];
+}
+
+export interface YAMLPreviewResponse {
+  rendered_yaml: string;
+  live_yaml: string;
+  diff: YAMLDiffSummary;
 }
 
 export interface AppSummary {
   id: number;
   code: string;
   name: string;
+  project_code: string;
+  project_name: string;
+  tier: "P0" | "P1" | "P2" | string;
+  owners: string[];
+  approval_policy: ApprovalPolicy;
   repo_url: string;
   default_branch: string;
   image_repository: string;
   registry_type: string;
+  dockerfile: DockerfileConfig;
   environments: EnvState[];
+  pipeline_steps: StepDef[];
+  pipeline_yaml: string;
 }
 
 export interface Artifact {
@@ -77,6 +176,7 @@ export interface PipelineRun {
   app_code: string;
   branch: string;
   commit: string;
+  initiator?: string;
   strategy: Strategy;
   status: string;
   steps: StepState[];
@@ -92,6 +192,181 @@ export interface LogRecord {
   message: string;
   timestamp: string;
 }
+
+export interface ClusterConfig {
+  id: number;
+  name: string;
+  environment: string;
+  api_server: string;
+  k8s_version: string;
+  node_count: number;
+  status: string;
+  auth_masked: string;
+  last_checked_at: string;
+}
+
+export interface RegistryConfig {
+  id: number;
+  name: string;
+  vendor: string;
+  endpoint: string;
+  namespace: string;
+  username: string;
+  password_mask: string;
+  supports_oci_v2: boolean;
+  status: string;
+  created_at: string;
+}
+
+export interface GitCredential {
+  id: number;
+  name: string;
+  provider: string;
+  base_url: string;
+  username: string;
+  token_masked: string;
+  webhook_url: string;
+  created_at: string;
+}
+
+export interface NotificationChannel {
+  id: number;
+  name: string;
+  channel: string;
+  webhook_url: string;
+  events: string[];
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface TestResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+  details: string[];
+  checked_at: string;
+}
+
+export interface ReleaseDiagnostic {
+  summary: string;
+  health_score: string;
+  pod_events: string[];
+  suggestion: string;
+}
+
+export interface ReleaseDetail extends ReleaseRecord {
+  diagnostic: ReleaseDiagnostic;
+}
+
+export const STRATEGY_META: Record<Strategy, { name: string; short: string; desc: string }> = {
+  rolling: { name: "滚动发布 (Rolling)", short: "Rolling", desc: "逐批平滑替换旧 Pod" },
+  blue_green: {
+    name: "蓝绿发布 (Blue-Green)",
+    short: "Blue-Green",
+    desc: "独立新集群验证，Service 毫秒切流与回滚",
+  },
+  canary: {
+    name: "金丝雀发布 (Canary)",
+    short: "Canary",
+    desc: "10% → 50% → 100% 渐进灰度放量",
+  },
+};
+
+export type Role = "platform_admin" | "app_owner" | "developer" | "viewer";
+
+export interface Project {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  lead: string;
+  namespaces: string[];
+  app_count: number;
+  created_at: string;
+}
+
+export interface TeamMember {
+  id: number;
+  username: string;
+  display_name: string;
+  email: string;
+  role: Role;
+  project_scope: string;
+  owned_apps: string[];
+  created_at: string;
+}
+
+export interface ApprovalPolicy {
+  mode: "any" | "all" | string;
+  forbid_self_approve: boolean;
+  approvers: string[];
+  timeout_hours: number;
+}
+
+export interface FreezeWindowState {
+  enabled: boolean;
+  reason: string;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  run_id: number;
+  run_number: number;
+  step_key: string;
+  step_name: string;
+  app_code: string;
+  app_name: string;
+  project_code: string;
+  project_name: string;
+  tier: string;
+  branch: string;
+  commit: string;
+  initiator: string;
+  policy: ApprovalPolicy;
+  approved_by: string[];
+  rejected_by?: string;
+  comment?: string;
+  status: "pending" | "approved" | "rejected" | "canceled" | string;
+  is_demo_ticket?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuditLog {
+  id: number;
+  actor: string;
+  role: Role;
+  action: string;
+  resource: string;
+  status: "allowed" | "blocked" | string;
+  detail: string;
+  created_at: string;
+}
+
+export const ROLE_META: Record<Role, { label: string; color: string; desc: string }> = {
+  platform_admin: {
+    label: "平台管理员",
+    color: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
+    desc: "全局集群/仓库/成员管理、开关生产封网、审批与回滚",
+  },
+  app_owner: {
+    label: "应用负责人",
+    color: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    desc: "管理所负责服务的配置、审批生产发布与一键回滚（不可越权他组）",
+  },
+  developer: {
+    label: "普通研发",
+    color: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+    desc: "自由构建并发布开发环境、发起生产申请（无权直接审批/发布生产）",
+  },
+  viewer: {
+    label: "只读观察者",
+    color: "bg-slate-800 text-slate-300 border-slate-700",
+    desc: "仅可查看流水线、日志、YAML 与审计记录（禁止任何写操作）",
+  },
+};
 
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8080/api/v1";
