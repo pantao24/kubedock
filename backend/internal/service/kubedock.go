@@ -68,9 +68,19 @@ type CreateAppRequest struct {
 	Dockerfile      template.DockerfileConfig `json:"dockerfile"`
 	PipelinePreset  string                    `json:"pipeline_preset"` // "standard" or "fast"
 	PipelineSteps   []dag.StepDef             `json:"pipeline_steps"`
+	DevStrategy     cd.Strategy               `json:"dev_strategy"`
 	ProdStrategy    cd.Strategy               `json:"prod_strategy"`
+	DevReplicas     int32                     `json:"dev_replicas"`
+	ProdReplicas    int32                     `json:"prod_replicas"`
 	ContainerPort   int32                     `json:"container_port"`
 	HealthPath      string                    `json:"health_path"`
+	CPURequest      string                    `json:"cpu_request"`
+	CPULimit        string                    `json:"cpu_limit"`
+	MemoryRequest   string                    `json:"memory_request"`
+	MemoryLimit     string                    `json:"memory_limit"`
+	EnableIngress   bool                      `json:"enable_ingress"`
+	IngressHost     string                    `json:"ingress_host"`
+	IngressTLS      bool                      `json:"ingress_tls"`
 }
 
 type UpdateEnvConfigRequest struct {
@@ -696,12 +706,34 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		return nil, fmt.Errorf("流水线 DAG 校验失败: %w", err)
 	}
 
+	devStrategy := req.DevStrategy
+	if devStrategy == "" {
+		devStrategy = cd.StrategyRolling
+	}
+	if !isValidStrategy(devStrategy) {
+		return nil, fmt.Errorf("不支持的开发环境发布策略: %s", devStrategy)
+	}
 	prodStrategy := req.ProdStrategy
 	if prodStrategy == "" {
 		prodStrategy = cd.StrategyBlueGreen
 	}
 	if !isValidStrategy(prodStrategy) {
-		return nil, fmt.Errorf("不支持的发布策略: %s", prodStrategy)
+		return nil, fmt.Errorf("不支持的生产环境发布策略: %s", prodStrategy)
+	}
+
+	devReplicas := req.DevReplicas
+	if devReplicas <= 0 {
+		devReplicas = 1
+	}
+	if devReplicas > 50 {
+		return nil, errors.New("开发环境副本数不能超过 50")
+	}
+	prodReplicas := req.ProdReplicas
+	if prodReplicas <= 0 {
+		prodReplicas = 2
+	}
+	if prodReplicas > 50 {
+		return nil, errors.New("生产环境副本数不能超过 50")
 	}
 
 	port := req.ContainerPort
@@ -712,23 +744,54 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 			port = 8080
 		}
 	}
+	if port > 65535 {
+		return nil, errors.New("容器端口必须在 1 ~ 65535 之间")
+	}
 	healthPath := strings.TrimSpace(req.HealthPath)
 	if healthPath == "" {
 		healthPath = "/healthz"
 	}
 
+	cpuReq := strings.TrimSpace(req.CPURequest)
+	if cpuReq == "" {
+		cpuReq = "500m"
+	}
+	cpuLim := strings.TrimSpace(req.CPULimit)
+	if cpuLim == "" {
+		cpuLim = "1000m"
+	}
+	memReq := strings.TrimSpace(req.MemoryRequest)
+	if memReq == "" {
+		memReq = "512Mi"
+	}
+	memLim := strings.TrimSpace(req.MemoryLimit)
+	if memLim == "" {
+		memLim = "1Gi"
+	}
+
 	devManifest := cd.DefaultManifestConfig()
 	devManifest.Port = port
 	devManifest.HealthPath = healthPath
+	devManifest.CPURequest = cpuReq
+	devManifest.CPULimit = cpuLim
+	devManifest.MemoryRequest = memReq
+	devManifest.MemoryLimit = memLim
 	devManifest.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: "dev"}}
+	if req.EnableIngress && strings.TrimSpace(req.IngressHost) != "" {
+		devManifest.EnableIngress = true
+		devManifest.IngressHost = "dev-" + strings.TrimSpace(req.IngressHost)
+	}
 
 	prodManifest := cd.DefaultManifestConfig()
 	prodManifest.Port = port
 	prodManifest.HealthPath = healthPath
-	prodManifest.CPURequest = "500m"
-	prodManifest.CPULimit = "1000m"
-	prodManifest.MemoryRequest = "512Mi"
-	prodManifest.MemoryLimit = "1Gi"
+	prodManifest.CPURequest = cpuReq
+	prodManifest.CPULimit = cpuLim
+	prodManifest.MemoryRequest = memReq
+	prodManifest.MemoryLimit = memLim
+	prodManifest.EnableIngress = req.EnableIngress
+	prodManifest.IngressHost = strings.TrimSpace(req.IngressHost)
+	prodManifest.IngressTLS = req.IngressTLS
 	prodManifest.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: "production"}}
 
 	initImage := fmt.Sprintf("%s:v0.1.0", imageRepo)
@@ -737,8 +800,8 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		Namespace:    "dev-default",
 		WorkloadName: code,
 		Image:        initImage,
-		Strategy:     cd.StrategyRolling,
-		Replicas:     1,
+		Strategy:     devStrategy,
+		Replicas:     devReplicas,
 		Manifest:     devManifest,
 	}, "blue")
 	prodYAML := cd.RenderDeploymentYAML(cd.DeploySpec{
@@ -747,7 +810,7 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		WorkloadName: code,
 		Image:        initImage,
 		Strategy:     prodStrategy,
-		Replicas:     2,
+		Replicas:     prodReplicas,
 		Manifest:     prodManifest,
 	}, "blue")
 
@@ -812,10 +875,10 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 				Name:           "开发环境",
 				Cluster:        "k8s-dev-cluster",
 				Namespace:      "dev-default",
-				Strategy:       cd.StrategyRolling,
+				Strategy:       devStrategy,
 				ActiveColor:    "blue",
 				CurrentImage:   initImage,
-				Replicas:       1,
+				Replicas:       devReplicas,
 				RequireApprove: false,
 				Manifest:       devManifest,
 				LiveYAML:       devYAML,
@@ -828,7 +891,7 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 				Strategy:       prodStrategy,
 				ActiveColor:    "blue",
 				CurrentImage:   initImage,
-				Replicas:       2,
+				Replicas:       prodReplicas,
 				RequireApprove: true,
 				Manifest:       prodManifest,
 				LiveYAML:       prodYAML,

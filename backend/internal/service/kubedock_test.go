@@ -31,15 +31,31 @@ func TestCreateAppAndYAMLPreviewDiff(t *testing.T) {
 			Port:           3000,
 		},
 		PipelinePreset: "standard",
+		DevStrategy:    cd.StrategyRolling,
 		ProdStrategy:   cd.StrategyCanary,
+		DevReplicas:    2,
+		ProdReplicas:   4,
 		ContainerPort:  3000,
 		HealthPath:     "/health",
+		CPURequest:     "500m",
+		CPULimit:       "2000m",
+		MemoryRequest:  "512Mi",
+		MemoryLimit:    "2Gi",
+		EnableIngress:  true,
+		IngressHost:    "users.acme.dev",
+		IngressTLS:     true,
 	})
 	if err != nil {
 		t.Fatalf("CreateApp failed: %v", err)
 	}
 	if app.Code != "user-center" || len(app.Environments) != 2 {
 		t.Fatalf("unexpected created app: %+v", app)
+	}
+	if app.Environments[0].Replicas != 2 || app.Environments[1].Replicas != 4 {
+		t.Fatalf("expected dev=2 prod=4 replicas, got %d / %d", app.Environments[0].Replicas, app.Environments[1].Replicas)
+	}
+	if app.Environments[1].Manifest.CPULimit != "2000m" || app.Environments[1].Manifest.MemoryLimit != "2Gi" {
+		t.Fatalf("unexpected prod manifest limits: %+v", app.Environments[1].Manifest)
 	}
 
 	preview, err := svc.PreviewEnvironmentYAML("user-center", "prod", UpdateEnvConfigRequest{

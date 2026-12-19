@@ -10,6 +10,8 @@ import {
   Rocket,
   Check,
   AlertCircle,
+  Cpu,
+  Globe,
 } from "lucide-react";
 import {
   API_BASE,
@@ -28,6 +30,7 @@ interface Props {
 }
 
 const REGISTRY_OPTIONS = [
+  { label: "本地 OCI 仓库 (localhost:5001)", value: "generic (OCI V2)", prefix: "localhost:5001" },
   { label: "GitHub Container Registry (GHCR)", value: "ghcr (OCI V2)", prefix: "ghcr.io/acme" },
   { label: "Harbor 自建镜像仓库", value: "harbor (OCI V2)", prefix: "harbor.internal/apps" },
   { label: "Docker Hub", value: "dockerhub (OCI V2)", prefix: "docker.io/acme" },
@@ -35,12 +38,65 @@ const REGISTRY_OPTIONS = [
   { label: "腾讯云容器镜像服务 (TCR)", value: "tencent-tcr (OCI V2)", prefix: "ccr.ccs.tencentyun.com/acme" },
 ];
 
+const RESOURCE_PRESETS = [
+  {
+    id: "micro",
+    label: "微型规格",
+    desc: "适合工具 / 静态前端 / 轻量 API",
+    cpu_request: "250m",
+    cpu_limit: "500m",
+    memory_request: "256Mi",
+    memory_limit: "512Mi",
+  },
+  {
+    id: "standard",
+    label: "标准规格（推荐）",
+    desc: "适合常规 Go / Node / Python 微服务",
+    cpu_request: "500m",
+    cpu_limit: "1000m",
+    memory_request: "512Mi",
+    memory_limit: "1Gi",
+  },
+  {
+    id: "high",
+    label: "高配规格",
+    desc: "适合 Java Spring Boot / 高并发核心服务",
+    cpu_request: "1000m",
+    cpu_limit: "2000m",
+    memory_request: "1Gi",
+    memory_limit: "2Gi",
+  },
+];
+
+function parseMilliCPU(v: string): number {
+  const s = v.trim().toLowerCase();
+  if (s.endsWith("m")) return parseFloat(s.slice(0, -1)) || 0;
+  return (parseFloat(s) || 0) * 1000;
+}
+
+function parseMiMemory(v: string): number {
+  const s = v.trim();
+  if (s.endsWith("Gi")) return (parseFloat(s.slice(0, -2)) || 0) * 1024;
+  if (s.endsWith("Mi")) return parseFloat(s.slice(0, -2)) || 0;
+  return parseFloat(s) || 0;
+}
+
+function formatTotalCPU(milli: number): string {
+  if (milli >= 1000) return `${(milli / 1000).toFixed(milli % 1000 === 0 ? 0 : 1)} Core`;
+  return `${Math.round(milli)}m`;
+}
+
+function formatTotalMem(mi: number): string {
+  if (mi >= 1024) return `${(mi / 1024).toFixed(mi % 1024 === 0 ? 0 : 1)} Gi`;
+  return `${Math.round(mi)} Mi`;
+}
+
 export default function CreateAppModal({ open, onClose, onCreated }: Props) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [stacks, setStacks] = useState<StackTemplateMeta[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
 
-  // Step 1
+  // Step 1: Ownership & Repo
   const [name, setName] = useState("用户中心服务");
   const [code, setCode] = useState("user-center");
   const [projectCode, setProjectCode] = useState("trade-center");
@@ -49,9 +105,9 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   const [repoURL, setRepoURL] = useState("https://github.com/acme/user-center.git");
   const [defaultBranch, setDefaultBranch] = useState("main");
   const [registryType, setRegistryType] = useState(REGISTRY_OPTIONS[0].value);
-  const [imageRepo, setImageRepo] = useState("ghcr.io/acme/user-center");
+  const [imageRepo, setImageRepo] = useState("localhost:5001/user-center");
 
-  // Step 2
+  // Step 2: Dockerfile
   const [dfConfig, setDfConfig] = useState<DockerfileConfig>({
     mode: "template",
     dockerfile_path: "./Dockerfile",
@@ -64,10 +120,23 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   });
   const [dfPreview, setDfPreview] = useState<RenderedDockerfile | null>(null);
 
-  // Step 3
-  const [pipelinePreset, setPipelinePreset] = useState<"standard" | "fast">("standard");
-  const [prodStrategy, setProdStrategy] = useState<Strategy>("blue_green");
+  // Step 3: K8s CPU / Memory / Replicas / Network
+  const [devReplicas, setDevReplicas] = useState<number>(1);
+  const [prodReplicas, setProdReplicas] = useState<number>(2);
+  const [cpuRequest, setCpuRequest] = useState("500m");
+  const [cpuLimit, setCpuLimit] = useState("1000m");
+  const [memoryRequest, setMemoryRequest] = useState("512Mi");
+  const [memoryLimit, setMemoryLimit] = useState("1Gi");
+  const [containerPort, setContainerPort] = useState<number>(8080);
   const [healthPath, setHealthPath] = useState("/healthz");
+  const [enableIngress, setEnableIngress] = useState<boolean>(false);
+  const [ingressHost, setIngressHost] = useState<string>("user-center.acme.dev");
+  const [ingressTLS, setIngressTLS] = useState<boolean>(true);
+
+  // Step 4: Pipeline & Strategy
+  const [pipelinePreset, setPipelinePreset] = useState<"standard" | "fast">("standard");
+  const [devStrategy, setDevStrategy] = useState<Strategy>("rolling");
+  const [prodStrategy, setProdStrategy] = useState<Strategy>("blue_green");
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -77,17 +146,13 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     fetch(`${API_BASE}/templates/dockerfile`)
       .then((r) => r.json())
       .then((d) => {
-        if (d.stacks?.length) {
-          setStacks(d.stacks);
-        }
+        if (d.stacks?.length) setStacks(d.stacks);
       })
       .catch(() => {});
     fetch(`${API_BASE}/projects`)
       .then((r) => r.json())
       .then((d) => {
-        if (d.projects?.length) {
-          setProjects(d.projects);
-        }
+        if (d.projects?.length) setProjects(d.projects);
       })
       .catch(() => {});
   }, [open]);
@@ -118,6 +183,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     if (clean) {
       setRepoURL(`https://github.com/acme/${clean}.git`);
       setImageRepo(`${reg.prefix}/${clean}`);
+      setIngressHost(`${clean}.acme.dev`);
     }
   };
 
@@ -131,6 +197,18 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
 
   const handleSelectStack = (meta: StackTemplateMeta) => {
     setDfConfig({ ...meta.defaults, mode: "template" });
+    setContainerPort(meta.defaults.port || 8080);
+    if (meta.id === "java") {
+      setCpuRequest("1000m");
+      setCpuLimit("2000m");
+      setMemoryRequest("1Gi");
+      setMemoryLimit("2Gi");
+    } else if (meta.id === "static") {
+      setCpuRequest("250m");
+      setCpuLimit("500m");
+      setMemoryRequest("256Mi");
+      setMemoryLimit("512Mi");
+    }
   };
 
   const handleSubmit = async () => {
@@ -154,11 +232,21 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           default_branch: defaultBranch,
           image_repository: imageRepo,
           registry_type: registryType,
-          dockerfile: dfConfig,
+          dockerfile: { ...dfConfig, port: containerPort },
           pipeline_preset: pipelinePreset,
+          dev_strategy: devStrategy,
           prod_strategy: prodStrategy,
-          container_port: dfConfig.port || 8080,
+          dev_replicas: devReplicas,
+          prod_replicas: prodReplicas,
+          container_port: containerPort,
           health_path: healthPath,
+          cpu_request: cpuRequest,
+          cpu_limit: cpuLimit,
+          memory_request: memoryRequest,
+          memory_limit: memoryLimit,
+          enable_ingress: enableIngress,
+          ingress_host: ingressHost,
+          ingress_tls: ingressTLS,
         }),
       });
       const data = await res.json();
@@ -176,9 +264,12 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     }
   };
 
+  const prodTotalCPULim = parseMilliCPU(cpuLimit) * prodReplicas;
+  const prodTotalMemLim = parseMiMemory(memoryLimit) * prodReplicas;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1425] shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1425] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
           <div className="flex items-center gap-2.5">
@@ -188,7 +279,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
             <div>
               <h2 className="text-base font-semibold text-white">新建 K8s 应用向导</h2>
               <p className="text-xs text-slate-400">
-                3 步完成仓库绑定、Dockerfile 模板与默认 CI/CD 流水线配置
+                4 步配齐归属项目、Dockerfile、CPU/内存/副本配额与 CI/CD 流水线，告别手写 YAML
               </p>
             </div>
           </div>
@@ -200,16 +291,17 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           </button>
         </div>
 
-        {/* Step Indicator */}
-        <div className="grid grid-cols-3 border-b border-slate-800 bg-slate-900/50 px-6 py-3 text-xs">
+        {/* 4-Step Indicator */}
+        <div className="grid grid-cols-2 gap-1 border-b border-slate-800 bg-slate-900/50 px-6 py-3 text-xs sm:grid-cols-4">
           {[
-            { num: 1, label: "1. 应用与镜像仓库" },
-            { num: 2, label: "2. Dockerfile 构建方式" },
-            { num: 3, label: "3. 流水线与发布策略" },
+            { num: 1, label: "1. 归属与仓库" },
+            { num: 2, label: "2. Dockerfile" },
+            { num: 3, label: "3. CPU/内存/副本" },
+            { num: 4, label: "4. 流水线与策略" },
           ].map((s) => (
             <button
               key={s.num}
-              onClick={() => setStep(s.num as 1 | 2 | 3)}
+              onClick={() => setStep(s.num as 1 | 2 | 3 | 4)}
               className={`flex items-center gap-2 rounded-lg px-3 py-1.5 font-medium transition ${
                 step === s.num
                   ? "bg-sky-500/15 text-sky-300"
@@ -237,6 +329,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
             </div>
           )}
 
+          {/* STEP 1 */}
           {step === 1 && (
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
@@ -351,6 +444,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
             </div>
           )}
 
+          {/* STEP 2 */}
           {step === 2 && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
@@ -436,10 +530,12 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                         <label className="mb-1 block text-xs text-slate-400">服务监听端口</label>
                         <input
                           type="number"
-                          value={dfConfig.port}
-                          onChange={(e) =>
-                            setDfConfig((p) => ({ ...p, port: Number(e.target.value) || 8080 }))
-                          }
+                          value={containerPort}
+                          onChange={(e) => {
+                            const p = Number(e.target.value) || 8080;
+                            setContainerPort(p);
+                            setDfConfig((prev) => ({ ...prev, port: p }));
+                          }}
                           className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
                         />
                       </div>
@@ -465,11 +561,197 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
             </div>
           )}
 
+          {/* STEP 3: K8s Resources (CPU / Memory / Replicas / Port / Health / Ingress) */}
           {step === 3 && (
+            <div className="space-y-5">
+              {/* Resource Tier Presets */}
+              <div>
+                <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                  <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                  1. 单 Pod 容器规格档位（选预设后也可在下方精确微调）
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  {RESOURCE_PRESETS.map((preset) => {
+                    const active =
+                      cpuLimit === preset.cpu_limit && memoryLimit === preset.memory_limit;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setCpuRequest(preset.cpu_request);
+                          setCpuLimit(preset.cpu_limit);
+                          setMemoryRequest(preset.memory_request);
+                          setMemoryLimit(preset.memory_limit);
+                        }}
+                        className={`rounded-xl border p-3 text-left transition ${
+                          active
+                            ? "border-sky-500 bg-sky-500/15"
+                            : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-white">{preset.label}</div>
+                        <div className="mt-1 font-mono text-[11px] text-emerald-300">
+                          CPU {preset.cpu_request}~{preset.cpu_limit} · 内存 {preset.memory_request}~
+                          {preset.memory_limit}
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-400">{preset.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Exact CPU/Memory + Replicas */}
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">CPU 保障 (Request)</label>
+                  <input
+                    value={cpuRequest}
+                    onChange={(e) => setCpuRequest(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                    placeholder="500m"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">CPU 上限 (Limit)</label>
+                  <input
+                    value={cpuLimit}
+                    onChange={(e) => setCpuLimit(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                    placeholder="1000m"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">内存保障 (Request)</label>
+                  <input
+                    value={memoryRequest}
+                    onChange={(e) => setMemoryRequest(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                    placeholder="512Mi"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">内存上限 (Limit)</label>
+                  <input
+                    value={memoryLimit}
+                    onChange={(e) => setMemoryLimit(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                    placeholder="1Gi"
+                  />
+                </div>
+              </div>
+
+              {/* Dev & Prod Replicas + Live Quota Estimator */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    开发环境副本数 (Dev Replicas)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={devReplicas}
+                    onChange={(e) => setDevReplicas(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    生产环境副本数 (Prod Replicas · 建议 ≥ 2 高可用)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={prodReplicas}
+                    onChange={(e) => setProdReplicas(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-200">
+                📊 <strong>生产环境预计总资源配额</strong>：{prodReplicas} 副本 × (上限 CPU{" "}
+                <span className="font-mono">{cpuLimit}</span> / 内存{" "}
+                <span className="font-mono">{memoryLimit}</span>) = 最高占用{" "}
+                <strong className="font-mono">{formatTotalCPU(prodTotalCPULim)}</strong> CPU、
+                <strong className="font-mono">{formatTotalMem(prodTotalMemLim)}</strong> 内存
+                （蓝绿发布切换瞬间会临时占用双倍资源，请确保集群余量充足）。
+              </div>
+
+              {/* Port, Health & Ingress */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">容器监听端口</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={containerPort}
+                    onChange={(e) => setContainerPort(Number(e.target.value) || 8080)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    HTTP 健康检查路径（自动生成就绪/存活探针）
+                  </label>
+                  <input
+                    value={healthPath}
+                    onChange={(e) => setHealthPath(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                    placeholder="/healthz"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                    <Globe className="h-3.5 w-3.5 text-sky-400" />
+                    自动生成外网域名访问（K8s Ingress）
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={enableIngress}
+                      onChange={(e) => setEnableIngress(e.target.checked)}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                    开启域名访问
+                  </label>
+                </div>
+                {enableIngress && (
+                  <div className="mt-3 flex flex-wrap items-center gap-3">
+                    <input
+                      value={ingressHost}
+                      onChange={(e) => setIngressHost(e.target.value)}
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white"
+                      placeholder="例如：user-center.acme.dev"
+                    />
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={ingressTLS}
+                        onChange={(e) => setIngressTLS(e.target.checked)}
+                        className="h-4 w-4 accent-sky-500"
+                      />
+                      启用 HTTPS (TLS)
+                    </label>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* STEP 4: Pipeline Preset & Final Review */}
+          {step === 4 && (
             <div className="space-y-5">
               <div>
                 <div className="mb-2 text-xs font-medium text-slate-300">
-                  初始 DAG 流水线模板（创建后随时可在「可视化流水线编辑」自由调整）
+                  初始 DAG 流水线模板（创建后随时可在「可视化流水线编排」自由调整）
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <button
@@ -508,7 +790,21 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    生产环境默认发布策略
+                    开发环境发布策略
+                  </label>
+                  <select
+                    value={devStrategy}
+                    onChange={(e) => setDevStrategy(e.target.value as Strategy)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="rolling">滚动发布 (Rolling · 推荐开发环境)</option>
+                    <option value="blue_green">蓝绿发布 (Blue-Green)</option>
+                    <option value="canary">金丝雀发布 (Canary)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    生产环境发布策略
                   </label>
                   <select
                     value={prodStrategy}
@@ -520,16 +816,25 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                     <option value="rolling">滚动发布 (Rolling · 平滑逐批替换)</option>
                   </select>
                 </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    K8s 健康检查路径（自动生成就绪/存活探针）
-                  </label>
-                  <input
-                    value={healthPath}
-                    onChange={(e) => setHealthPath(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm text-white"
-                    placeholder="/healthz"
-                  />
+              </div>
+
+              {/* Final Review Summary Card */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+                <div className="mb-2 font-semibold text-white">创建前配置总览确认</div>
+                <div className="grid gap-2 text-slate-300 sm:grid-cols-2">
+                  <div>
+                    应用：<span className="font-semibold text-white">{name}</span>（
+                    <span className="font-mono text-sky-300">{code}</span> · {tier}）
+                  </div>
+                  <div>
+                    负责人：{ownerInput || "张伟"}（项目 {projectCode}）
+                  </div>
+                  <div>
+                    单 Pod 配额：<span className="font-mono text-emerald-300">CPU {cpuRequest}~{cpuLimit} / 内存 {memoryRequest}~{memoryLimit}</span>
+                  </div>
+                  <div>
+                    副本与端口：Dev {devReplicas} 副本 / Prod {prodReplicas} 副本 · 端口 {containerPort}（探针 {healthPath}）
+                  </div>
                 </div>
               </div>
             </div>
@@ -539,16 +844,16 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-slate-800 px-6 py-4">
           <button
-            onClick={() => (step > 1 ? setStep((step - 1) as 1 | 2) : onClose())}
+            onClick={() => (step > 1 ? setStep((step - 1) as 1 | 2 | 3) : onClose())}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
             <ChevronLeft className="h-4 w-4" />
             {step === 1 ? "取消" : "上一步"}
           </button>
 
-          {step < 3 ? (
+          {step < 4 ? (
             <button
-              onClick={() => setStep((step + 1) as 2 | 3)}
+              onClick={() => setStep((step + 1) as 2 | 3 | 4)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
             >
               下一步
