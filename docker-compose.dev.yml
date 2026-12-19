@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kubedock-postgres
+    environment:
+      POSTGRES_USER: kubedock
+      POSTGRES_PASSWORD: kubedock_dev_password
+      POSTGRES_DB: kubedock
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  registry:
+    image: registry:2
+    container_name: kubedock-local-registry
+    ports:
+      - "5001:5000"
+    volumes:
+      - registry_data:/var/lib/registry
+
+volumes:
+  pg_data:
+  registry_data:

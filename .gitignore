@@ -1,0 +1,20 @@
+# OS & Editor
+.DS_Store
+.idea/
+.vscode/
+
+# Go
+backend/bin/
+backend/*.test
+*.out
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env*.local
+
+# Secrets / Local env
+.env
+.env.local
+*.kubeconfig
