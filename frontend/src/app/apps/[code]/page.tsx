@@ -193,6 +193,7 @@ export default function AppWorkbenchPage() {
     try {
       const res = await fetch(`${API_BASE}/releases/${releaseId}/rollback`, {
         method: "POST",
+        headers: actorHeaders(),
       });
       if (res.ok) {
         await Promise.all([loadApp(), loadWorkloadStatus()]);

@@ -129,3 +129,36 @@ func TestEngine_FailureSkipsDownstream(t *testing.T) {
 		t.Fatalf("unexpected statuses: %+v", snap)
 	}
 }
+
+func TestApprovalRejectionIsNotCancellation(t *testing.T) {
+	waiting := make(chan struct{})
+	engine, err := NewEngine([]StepDef{{Key: "gate", Type: StepTypeApproval}}, 1, nil, func(st StepState) {
+		if st.Status == StatusWaitingApproval {
+			close(waiting)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- engine.Run(t.Context()) }()
+	select {
+	case <-waiting:
+	case <-time.After(time.Second):
+		t.Fatal("gate did not open")
+	}
+	if err := engine.Approve("gate", false, "denied"); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Approve("gate", true, "late"); err == nil {
+		t.Fatal("accepted second decision")
+	}
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, context.Canceled) || engine.Snapshot()[0].Status != StatusRejected {
+			t.Fatalf("got %v, %+v", err, engine.Snapshot())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("rejection stalled")
+	}
+}

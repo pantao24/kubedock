@@ -152,6 +152,11 @@ func ComputeLayers(steps []StepDef) (map[string]int, error) {
 	return memo, nil
 }
 
+type approvalGate struct {
+	ch        chan approvalDecision
+	submitted bool // guarded by Engine.mu
+}
+
 type approvalDecision struct {
 	approved bool
 	comment  string
@@ -165,14 +170,14 @@ type Engine struct {
 	execFn         ExecuteFunc
 	onChange       StateChangeFunc
 
-	mu          sync.Mutex
-	states      map[string]*StepState
-	approvals   map[string]chan approvalDecision
-	cancelRun   context.CancelFunc
-	firstErr    error
-	failed      bool
-	canceled    bool
-	rejected    bool
+	mu        sync.Mutex
+	states    map[string]*StepState
+	approvals map[string]*approvalGate
+	cancelRun context.CancelFunc
+	firstErr  error
+	failed    bool
+	canceled  bool
+	rejected  bool
 }
 
 func NewEngine(steps []StepDef, maxConcurrency int, execFn ExecuteFunc, onChange StateChangeFunc) (*Engine, error) {
@@ -184,7 +189,7 @@ func NewEngine(steps []StepDef, maxConcurrency int, execFn ExecuteFunc, onChange
 		maxConcurrency = 4
 	}
 	states := make(map[string]*StepState, len(steps))
-	approvals := make(map[string]chan approvalDecision)
+	approvals := make(map[string]*approvalGate)
 	for _, s := range steps {
 		deps := append([]string(nil), s.DependsOn...)
 		states[s.Key] = &StepState{
@@ -196,7 +201,7 @@ func NewEngine(steps []StepDef, maxConcurrency int, execFn ExecuteFunc, onChange
 			Status:    StatusPending,
 		}
 		if s.Type == StepTypeApproval {
-			approvals[s.Key] = make(chan approvalDecision, 1)
+			approvals[s.Key] = &approvalGate{ch: make(chan approvalDecision, 1)}
 		}
 	}
 	return &Engine{
@@ -225,24 +230,20 @@ func (e *Engine) Snapshot() []StepState {
 // Approve unblocks an approval step with approve or reject.
 func (e *Engine) Approve(stepKey string, approved bool, comment string) error {
 	e.mu.Lock()
-	ch, ok := e.approvals[stepKey]
-	st, exists := e.states[stepKey]
-	if !ok || !exists {
-		e.mu.Unlock()
+	defer e.mu.Unlock()
+	gate, ok := e.approvals[stepKey]
+	if !ok {
 		return fmt.Errorf("step %q is not an approval step", stepKey)
 	}
-	if st.Status != StatusWaitingApproval {
-		e.mu.Unlock()
+	if st := e.states[stepKey]; st.Status != StatusWaitingApproval {
 		return fmt.Errorf("step %q is in status %q, not waiting_approval", stepKey, st.Status)
 	}
-	e.mu.Unlock()
-
-	select {
-	case ch <- approvalDecision{approved: approved, comment: comment}:
-		return nil
-	default:
-		return fmt.Errorf("approval decision already submitted for step %q", stepKey)
+	if gate.submitted || e.canceled || e.failed || e.rejected {
+		return fmt.Errorf("step %q no longer accepts decisions", stepKey)
 	}
+	gate.submitted = true
+	gate.ch <- approvalDecision{approved: approved, comment: comment}
+	return nil
 }
 
 // Cancel aborts the running DAG.
@@ -383,17 +384,17 @@ func (e *Engine) Run(parentCtx context.Context) error {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.rejected {
+		return e.firstErr
+	}
 	if e.canceled || parentCtx.Err() != nil {
 		return context.Canceled
-	}
-	if e.rejected {
-		return errors.New("pipeline rejected at approval step")
 	}
 	return e.firstErr
 }
 
 func (e *Engine) runApprovalStep(ctx context.Context, step StepDef) {
-	ch := e.approvals[step.Key]
+	ch := e.approvals[step.Key].ch
 	select {
 	case dec := <-ch:
 		if dec.approved {
@@ -409,8 +410,9 @@ func (e *Engine) runApprovalStep(ctx context.Context, step StepDef) {
 			if e.firstErr == nil {
 				e.firstErr = fmt.Errorf("step %q rejected: %s", step.Key, msg)
 			}
+			cancel := e.cancelRun
 			e.mu.Unlock()
-			e.Cancel()
+			cancel()
 		}
 	case <-ctx.Done():
 		e.finishStep(step.Key, StatusCanceled, "canceled while waiting for approval")

@@ -10,15 +10,15 @@ import (
 // Team has an immutable ID so renaming a team or moving it across departments
 // never breaks service ownership. Merging two teams losslessly migrates all apps & members.
 type Team struct {
-	ID            string    `json:"id"`         // immutable e.g. "team-trade"
-	Department    string    `json:"department"` // e.g. "电商研发部"
-	Name          string    `json:"name"`       // mutable display name e.g. "交易核心组"
-	Lead          string    `json:"lead"`
-	Description   string    `json:"description"`
-	MemberCount   int       `json:"member_count"`
-	PrimaryApps   int       `json:"primary_apps"`
-	CollabApps    int       `json:"collab_apps"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID          string    `json:"id"`         // immutable e.g. "team-trade"
+	Department  string    `json:"department"` // e.g. "电商研发部"
+	Name        string    `json:"name"`       // mutable display name e.g. "交易核心组"
+	Lead        string    `json:"lead"`
+	Description string    `json:"description"`
+	MemberCount int       `json:"member_count"`
+	PrimaryApps int       `json:"primary_apps"`
+	CollabApps  int       `json:"collab_apps"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // OrphanServiceItem represents an app whose primary owner departed, transferred, or is unset.
@@ -99,7 +99,7 @@ func (s *KubeDockService) memberStatusLocked(displayName string) string {
 			return m.Status
 		}
 	}
-	return "active"
+	return "missing"
 }
 
 func (s *KubeDockService) computeOrphanWarningLocked(app *AppSummary) string {
@@ -109,6 +109,8 @@ func (s *KubeDockService) computeOrphanWarningLocked(app *AppSummary) string {
 	}
 	st := s.memberStatusLocked(owner)
 	switch st {
+	case "missing":
+		return fmt.Sprintf("主负责人「%s」已从成员列表移除，请尽快认领新负责人", owner)
 	case "departed":
 		return fmt.Sprintf("主负责人「%s」已离职，请尽快交接认领", owner)
 	case "transferred":

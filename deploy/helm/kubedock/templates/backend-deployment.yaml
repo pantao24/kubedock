@@ -1,11 +1,18 @@
+{{- if not .Values.backend.existingSecret }}
 apiVersion: v1
 kind: Secret
 metadata:
   name: {{ include "kubedock.backendSecret" . }}
 type: Opaque
 stringData:
-  database-url: {{ printf "postgres://%s:%s@%s:5432/%s?sslmode=disable" .Values.postgresql.username .Values.postgresql.password (include "kubedock.dbHost" .) .Values.postgresql.database | quote }}
+  {{- $user := .Values.postgresql.username | urlquery | replace "+" "%20" }}
+  {{- if not .Values.postgresql.existingSecret }}
+  {{- $password := required "Set postgresql.password or postgresql.existingSecret" .Values.postgresql.password | urlquery | replace "+" "%20" }}
+  {{- $user = printf "%s:%s" $user $password }}
+  {{- end }}
+  database-url: {{ printf "postgres://%s@%s:5432/%s?sslmode=disable" $user (include "kubedock.dbHost" .) (.Values.postgresql.database | urlquery | replace "+" "%20") | quote }}
 ---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,6 +33,12 @@ spec:
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
           ports: [{name: http, containerPort: 8080}]
           env:
+            - name: KUBEDOCK_CI_NAMESPACE
+              value: {{ .Values.ciNamespace | quote }}
+            {{- if and .Values.postgresql.existingSecret (not .Values.backend.existingSecret) }}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ .Values.postgresql.existingSecret | quote }}, key: password}}
+            {{- end }}
             - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: {{ include "kubedock.backendSecret" . }}, key: database-url}}}
           readinessProbe: {httpGet: {path: /api/v1/health, port: http}, initialDelaySeconds: 5}
           livenessProbe: {httpGet: {path: /api/v1/health, port: http}, initialDelaySeconds: 15}

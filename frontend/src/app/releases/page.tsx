@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
+import { useGovernance } from "@/components/UserContext";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ExternalLink, RotateCcw, X } from "lucide-react";
@@ -9,6 +10,7 @@ import { API_BASE, AppSummary, ReleaseRecord, STRATEGY_META } from "@/lib/types"
 function ReleasesListContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const { actorHeaders } = useGovernance();
   const urlApp = searchParams.get("app") || "all";
 
   const [releases, setReleases] = useState<ReleaseRecord[]>([]);
@@ -46,7 +48,7 @@ function ReleasesListContent() {
   const handleRollback = async (id: number) => {
     setLoadingId(id);
     try {
-      await fetch(`${API_BASE}/releases/${id}/rollback`, { method: "POST" });
+      await fetch(`${API_BASE}/releases/${id}/rollback`, { method: "POST", headers: actorHeaders() });
       await loadData();
     } finally {
       setLoadingId(null);

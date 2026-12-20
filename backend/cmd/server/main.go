@@ -66,12 +66,16 @@ func main() {
 				svc.AttachK8sDeployer(k8sDeployer, ver, nodes)
 				log.Printf("[k8s] CONNECTED real cluster via client-go (%s, %d node(s))", ver, nodes)
 			}
-			k8sCI, ciErr := ci.NewK8sJobRunnerFromKubeconfig(kubePath, "kubedock-ci")
+			ciNamespace := os.Getenv("KUBEDOCK_CI_NAMESPACE")
+			if ciNamespace == "" {
+				ciNamespace = "kubedock-ci"
+			}
+			k8sCI, ciErr := ci.NewK8sJobRunnerFromKubeconfig(kubePath, ciNamespace)
 			if ciErr != nil {
 				log.Printf("[k8s-ci] job runner init warning (%v) — CI will stay in mock mode", ciErr)
 			} else {
 				svc.AttachK8sCIRunner(k8sCI)
-				log.Printf("[k8s-ci] READY real K8s Job CI runner (namespace=kubedock-ci)")
+				log.Printf("[k8s-ci] READY real K8s Job CI runner (namespace=%s)", ciNamespace)
 			}
 		}
 	}

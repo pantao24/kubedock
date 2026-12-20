@@ -11,6 +11,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -778,5 +779,95 @@ func TestGetPodLogsAndRolloutWait(t *testing.T) {
 	}
 	if len(emitted) == 0 {
 		t.Error("expected progress log to be emitted during waitForDeploymentReady")
+	}
+}
+
+func TestExclusiveServiceSelectorsAcrossStrategies(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewSimpleClientset()
+	d := NewK8sDeployerFromClient(client, 0, true)
+	spec := DeploySpec{AppCode: "shop", Namespace: "test", WorkloadName: "shop", Image: "shop:v1", Strategy: StrategyRolling, Replicas: 1, Manifest: DefaultManifestConfig()}
+	deploy := func() {
+		t.Helper()
+		if _, err := d.Deploy(ctx, spec, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	primary := func() labels.Selector {
+		t.Helper()
+		svc, err := client.CoreV1().Services("test").Get(ctx, "shop", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if svc.Spec.Ports[0].TargetPort.IntVal != spec.Manifest.Port {
+			t.Fatalf("stale target port %v", svc.Spec.Ports)
+		}
+		return labels.SelectorFromSet(svc.Spec.Selector)
+	}
+	pods := func(name string) labels.Set {
+		t.Helper()
+		dep, err := client.AppsV1().Deployments("test").Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dep.Spec.Template.Labels
+	}
+	deploy()
+	stable := pods("shop")
+	if stable[labelTrack] != "stable" || !primary().Matches(stable) {
+		t.Fatal("rolling service not stable")
+	}
+	spec.Strategy = StrategyBlueGreen
+	spec.ActiveColor = "blue"
+	spec.Manifest.Port = 9090
+	deploy()
+	green := pods("shop-green")
+	if primary().Matches(stable) || !primary().Matches(green) {
+		t.Fatal("blue-green still matches rolling pods")
+	}
+	spec.Strategy = StrategyCanary
+	deploy()
+	var canary labels.Set
+	var preview labels.Selector
+	for _, action := range client.Actions() {
+		create, ok := action.(k8stesting.CreateAction)
+		if !ok {
+			continue
+		}
+		switch obj := create.GetObject().(type) {
+		case *appsv1.Deployment:
+			if obj.Name == "shop-canary" {
+				canary = obj.Spec.Template.Labels
+			}
+		case *corev1.Service:
+			if obj.Name == "shop-canary" {
+				preview = labels.SelectorFromSet(obj.Spec.Selector)
+			}
+		}
+	}
+	main := primary()
+	if canary[labelTrack] != "canary" || !main.Matches(stable) || main.Matches(canary) || main.Matches(green) || preview == nil || !preview.Matches(canary) || preview.Matches(stable) || preview.Matches(green) {
+		t.Fatalf("bad selectors %v %v", main, preview)
+	}
+}
+
+func TestFailedCanaryCleanup(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	d := NewK8sDeployerFromClient(client, 30*time.Millisecond, false)
+	m := DefaultManifestConfig()
+	m.EnableIngress = true
+	m.IngressHost = "shop.local"
+	_, err := d.Deploy(t.Context(), DeploySpec{AppCode: "shop", Namespace: "test", Image: "shop:v1", Strategy: StrategyCanary, Manifest: m}, nil)
+	if err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("expected timeout, got %v", err)
+	}
+	if _, err := client.AppsV1().Deployments("test").Get(t.Context(), "shop-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	if _, err := client.CoreV1().Services("test").Get(t.Context(), "shop-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	if _, err := client.NetworkingV1().Ingresses("test").Get(t.Context(), "shop-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal(err)
 	}
 }

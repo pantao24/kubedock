@@ -3,6 +3,7 @@ package cd
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -161,7 +162,12 @@ func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*D
 	}
 	selector := labels.Everything()
 	if dep.Spec.Selector != nil {
-		selector = labels.Set(dep.Spec.Selector.MatchLabels).AsSelector()
+		// A legacy Deployment can still have an immutable app-only selector.
+		match := dep.Spec.Selector.MatchLabels
+		if dep.Spec.Template.Labels[labelTrack] == "stable" {
+			match = stableSelector(dep.Spec.Template.Labels["app"])
+		}
+		selector = labels.Set(match).AsSelector()
 	}
 	pods, e := d.client.CoreV1().Pods(s.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
 	if e != nil {
@@ -171,12 +177,40 @@ func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*D
 	if e != nil && !errors.IsNotFound(e) {
 		return nil, e
 	}
-	if service != nil {
+	if errors.IsNotFound(e) {
+		service = nil
+	}
+	app := s.AppCode
+	if app == "" {
+		app = s.WorkloadName
+	}
+	want := stableSelector(app)
+	if s.Strategy == StrategyBlueGreen && s.ActiveColor != "" {
+		want = map[string]string{"app": app, "color": s.ActiveColor}
+	}
+	if service == nil {
+		add("service", "主服务", "Service 存在", "缺失", "critical", "线上主 Service 不存在")
+	} else {
+		status := "Healthy"
+		if !maps.Equal(service.Spec.Selector, want) {
+			add("service_selector", "流量选择器", labels.Set(want).String(), labels.Set(service.Spec.Selector).String(), "critical", "主 Service 未指向期望版本")
+			status = "OutOfSync"
+		}
+		if s.Manifest.Port > 0 {
+			actual := "未设置"
+			if len(service.Spec.Ports) > 0 {
+				actual = service.Spec.Ports[0].TargetPort.String()
+			}
+			if actual != fmt.Sprint(s.Manifest.Port) {
+				add("service_target_port", "服务目标端口", fmt.Sprint(s.Manifest.Port), actual, "critical", "主 Service 目标端口与平台期望不一致")
+				status = "OutOfSync"
+			}
+		}
 		detail := service.Spec.ClusterIP
 		if len(service.Spec.Ports) > 0 {
 			detail += fmt.Sprintf(":%d", service.Spec.Ports[0].Port)
 		}
-		r.Resources = append(r.Resources, ResourceNode{ID: "service/" + service.Name, Kind: "Service", Name: service.Name, Namespace: s.Namespace, Status: "Healthy", Detail: detail})
+		r.Resources = append(r.Resources, ResourceNode{ID: "service/" + service.Name, Kind: "Service", Name: service.Name, Namespace: s.Namespace, Status: status, Detail: detail})
 	}
 	parent := ""
 	if service != nil {

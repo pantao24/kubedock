@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { useGovernance } from "@/components/UserContext";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -16,6 +17,7 @@ import { API_BASE, ReleaseDetail, STRATEGY_META } from "@/lib/types";
 export default function ReleaseDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const { actorHeaders } = useGovernance();
   const id = params?.id || "";
 
   const [detail, setDetail] = useState<ReleaseDetail | null>(null);
@@ -44,6 +46,7 @@ export default function ReleaseDetailPage() {
     try {
       const res = await fetch(`${API_BASE}/releases/${detail.id}/rollback`, {
         method: "POST",
+        headers: actorHeaders(),
       });
       const rec = await res.json();
       if (res.ok && rec.id) {

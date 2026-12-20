@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -158,6 +159,7 @@ type Artifact struct {
 }
 
 type ReleaseRecord struct {
+	ExecutionMode string      `json:"execution_mode,omitempty"`
 	ID            int64       `json:"id"`
 	AppCode       string      `json:"app_code"`
 	Environment   string      `json:"environment"`
@@ -203,6 +205,9 @@ type KubeDockService struct {
 	notifier          notify.Notifier
 	notifySecrets     map[int64]string
 	store             db.Store
+	pendingSnapshot   []byte
+	savingSnapshot    bool
+	activeLanes       map[string]bool
 	postgresDSNMasked string
 	hub               *realtime.Hub
 	apps              map[string]*AppSummary
@@ -253,6 +258,7 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 		runs:            make(map[int64]*PipelineRun),
 		runApprovals:    make(map[string][]string),
 		activeEnv:       make(map[string]bool),
+		activeLanes:     make(map[string]bool),
 		nextAppID:       1,
 		nextRunID:       1,
 		nextArtID:       1,
@@ -748,6 +754,9 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 	steps := req.PipelineSteps
 	if len(steps) == 0 {
 		steps = defaultPipelineSteps(req.PipelinePreset)
+	}
+	if err := validateStepTypes(steps); err != nil {
+		return nil, err
 	}
 	if err := dag.Validate(steps); err != nil {
 		return nil, fmt.Errorf("流水线 DAG 校验失败: %w", err)
@@ -1298,6 +1307,9 @@ func (s *KubeDockService) DeleteEnvironment(appCode, envCode, actor string) erro
 	if !ok {
 		return fmt.Errorf("app %q not found", appCode)
 	}
+	if s.activeEnv[appCode+":"+envCode] {
+		return fmt.Errorf("环境 %s 正在执行发布或同步，不能删除", envCode)
+	}
 	if envCode == "prod" {
 		return errors.New("受保护环境：不能直接删除生产环境 (prod)")
 	}
@@ -1315,9 +1327,23 @@ func (s *KubeDockService) DeleteEnvironment(appCode, envCode, actor string) erro
 	return fmt.Errorf("environment %q not found", envCode)
 }
 
+func validateStepTypes(steps []dag.StepDef) error {
+	for _, step := range steps {
+		switch step.Type {
+		case dag.StepTypeContainer, dag.StepTypeKanikoBuild, dag.StepTypeApproval, dag.StepTypeK8sDeploy:
+		default:
+			return fmt.Errorf("step %q: unsupported step type %q", step.Key, step.Type)
+		}
+	}
+	return nil
+}
+
 func (s *KubeDockService) ValidatePipeline(appCode string, steps []dag.StepDef) *PipelineValidationResult {
 	yamlStr := template.RenderPipelineYAML(appCode, steps)
 	layers, err := dag.ComputeLayers(steps)
+	if err == nil {
+		err = validateStepTypes(steps)
+	}
 	if err != nil {
 		return &PipelineValidationResult{
 			Valid:        false,
@@ -1344,6 +1370,9 @@ func (s *KubeDockService) ValidatePipeline(appCode string, steps []dag.StepDef) 
 }
 
 func (s *KubeDockService) UpdateAppPipeline(appCode string, steps []dag.StepDef) (*AppSummary, error) {
+	if err := validateStepTypes(steps); err != nil {
+		return nil, err
+	}
 	if err := dag.Validate(steps); err != nil {
 		return nil, err
 	}
@@ -1466,11 +1495,17 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 	}
 	if prodStrategy == "" {
 		prodStrategy = cd.StrategyBlueGreen
-	}
-	for i := range app.Environments {
-		if app.Environments[i].Code == "prod" {
-			app.Environments[i].Strategy = prodStrategy
+		if prod := findEnv(app, "prod"); prod != nil {
+			prodStrategy = prod.Strategy
 		}
+	}
+	if !isValidStrategy(prodStrategy) {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("unsupported strategy: %s", prodStrategy)
+	}
+	port := int32(80)
+	if len(app.Environments) > 0 && app.Environments[0].Manifest.Port > 0 {
+		port = app.Environments[0].Manifest.Port
 	}
 
 	mode := "mock"
@@ -1567,10 +1602,6 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
 						return ""
 					}
-					port := int32(80)
-					if len(app.Environments) > 0 && app.Environments[0].Manifest.Port > 0 {
-						port = app.Environments[0].Manifest.Port
-					}
 					return fmt.Sprintf(
 						"FROM nginx:1.27-alpine\nCOPY index.html /usr/share/nginx/html/index.html\nCOPY default.conf /etc/nginx/conf.d/default.conf\nEXPOSE %d\n",
 						port,
@@ -1579,10 +1610,6 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 				ContextFiles: func() map[string]string {
 					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
 						return nil
-					}
-					port := int32(80)
-					if len(app.Environments) > 0 && app.Environments[0].Manifest.Port > 0 {
-						port = app.Environments[0].Manifest.Port
 					}
 					listenLines := fmt.Sprintf("    listen %d;\n", port)
 					if port != 80 {
@@ -1653,13 +1680,21 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 				s.mu.Unlock()
 				return fmt.Errorf("environment %s already has an active deployment", envCode)
 			}
-			s.activeEnv[lockKey] = true
 			env := findEnv(app, envCode)
 			if env == nil {
-				delete(s.activeEnv, lockKey)
 				s.mu.Unlock()
 				return fmt.Errorf("environment %q not found", envCode)
 			}
+			strategy := env.Strategy
+			if envCode == "prod" {
+				strategy = prodStrategy
+				if err := s.checkProductionStepLocked(app, env.RequireApprove, run.engine.Snapshot()); err != nil {
+					s.recordAuditLocked(initiator, actorRole, "deploy_prod", "app/"+appCode+"/prod", "blocked", err.Error())
+					s.mu.Unlock()
+					return err
+				}
+			}
+			s.activeEnv[lockKey] = true
 			relID := s.nextRelID
 			s.nextRelID++
 			spec := cd.DeploySpec{
@@ -1671,7 +1706,7 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 				WorkloadName:  app.Code,
 				Image:         fullImage,
 				PreviousImage: env.CurrentImage,
-				Strategy:      env.Strategy,
+				Strategy:      strategy,
 				ActiveColor:   env.ActiveColor,
 				Replicas:      env.Replicas,
 				Manifest:      env.Manifest,
@@ -1691,11 +1726,18 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 			}
 
 			s.mu.Lock()
+			env = findEnv(s.apps[appCode], envCode)
+			if env == nil {
+				s.mu.Unlock()
+				return fmt.Errorf("environment %q no longer exists", envCode)
+			}
+			env.Strategy = spec.Strategy
 			env.CurrentImage = fullImage
 			env.ActiveColor = res.NewActiveColor
 			env.LiveYAML = res.RenderedYAML
 			run.RenderedYAML = res.RenderedYAML
 			relRec := ReleaseRecord{
+				ExecutionMode: mode,
 				ID:            relID,
 				AppCode:       app.Code,
 				Environment:   envCode,
@@ -1714,7 +1756,7 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 			s.mu.Unlock()
 			return nil
 		default:
-			return nil
+			return fmt.Errorf("unsupported step type %q", step.Type)
 		}
 	}, func(st dag.StepState) {
 		s.mu.Lock()
@@ -1767,14 +1809,12 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 		switch {
 		case err == nil:
 			run.Status = "succeeded"
+		case hasRejected(run.Steps):
+			run.Status = "rejected"
 		case errors.Is(err, context.Canceled):
 			run.Status = "canceled"
 		default:
-			if hasRejected(run.Steps) {
-				run.Status = "rejected"
-			} else {
-				run.Status = "failed"
-			}
+			run.Status = "failed"
 		}
 		finalSnap := s.cloneRunLocked(run)
 		s.mu.Unlock()
@@ -1788,37 +1828,77 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 	return initialSnap, nil
 }
 
+func (s *KubeDockService) checkProductionStepLocked(app *AppSummary, requireApproval bool, steps []dag.StepState) error {
+	if s.freeze.Enabled {
+		return fmt.Errorf("全局生产封网生效中（%s）：禁止生产发布", s.freeze.Reason)
+	}
+	if warning := s.computeOrphanWarningLocked(app); warning != "" {
+		return fmt.Errorf("孤儿服务拦截：%s", warning)
+	}
+	if requireApproval && !slices.ContainsFunc(steps, func(st dag.StepState) bool {
+		return st.Type == dag.StepTypeApproval && st.Status == dag.StatusSucceeded
+	}) {
+		return errors.New("生产环境需要审批，本次运行尚无已通过的审批步骤")
+	}
+	return nil
+}
+
 func (s *KubeDockService) ApproveStep(runID int64, stepKey string, approved bool, comment string, actor ...string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	run, ok := s.runs[runID]
 	if !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("run %d not found", runID)
 	}
 	actorRaw := ""
 	if len(actor) > 0 {
 		actorRaw = actor[0]
 	}
-	actorName, actorRole := s.resolveActorLocked(actorRaw)
-	app := s.apps[run.AppCode]
-	var policy ApprovalPolicy
-	if app != nil {
-		policy = app.ApprovalPolicy
-	}
-	if err := s.validateApprovalGuardrailsLocked(actorName, actorRole, run.AppCode, run.Initiator, policy, approved); err != nil {
-		s.mu.Unlock()
+	name, role := s.resolveActorLocked(actorRaw)
+	policy := s.apps[run.AppCode].ApprovalPolicy
+	if err := s.validateApprovalGuardrailsLocked(name, role, run.AppCode, run.Initiator, policy, approved); err != nil {
 		return err
 	}
-	recKey := fmt.Sprintf("run:%d:%s", runID, stepKey)
-	if approved {
-		s.runApprovals[recKey] = append(s.runApprovals[recKey], actorName)
-		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s#run-%d/%s", run.AppCode, run.RunNumber, stepKey), "allowed", fmt.Sprintf("审批通过生产发布（%s）", comment))
-	} else {
-		s.recordAuditLocked(actorName, actorRole, "reject_step", fmt.Sprintf("app/%s#run-%d/%s", run.AppCode, run.RunNumber, stepKey), "allowed", fmt.Sprintf("拒绝生产发布（%s）", comment))
+	if !slices.ContainsFunc(run.engine.Snapshot(), func(st dag.StepState) bool {
+		return st.Key == stepKey && st.Type == dag.StepTypeApproval && st.Status == dag.StatusWaitingApproval
+	}) {
+		return fmt.Errorf("step %q is not waiting for approval", stepKey)
 	}
-	eng := run.engine
-	s.mu.Unlock()
-	return eng.Approve(stepKey, approved, comment)
+	key := fmt.Sprintf("run:%d:%s", runID, stepKey)
+	resource := fmt.Sprintf("app/%s#run-%d/%s", run.AppCode, run.RunNumber, stepKey)
+	votes := s.runApprovals[key]
+	if approved {
+		if slices.Contains(votes, name) {
+			return nil
+		}
+		votes = append(votes, name)
+		if policy.Mode == "all" && len(policy.Approvers) > 1 {
+			count := 0
+			for _, required := range policy.Approvers {
+				if slices.Contains(votes, required) {
+					count++
+				}
+			}
+			if count < len(policy.Approvers) {
+				s.runApprovals[key] = votes
+				s.recordAuditLocked(name, role, "approve_step", resource, "pending", fmt.Sprintf("会签进度 %d/%d（%s）", count, len(policy.Approvers), comment))
+				s.persistAsyncLocked()
+				return nil
+			}
+		}
+	}
+	// Approve only queues a decision. Engine callbacks run outside its mutex.
+	if err := run.engine.Approve(stepKey, approved, comment); err != nil {
+		return err
+	}
+	if approved {
+		s.runApprovals[key] = votes
+		s.recordAuditLocked(name, role, "approve_step", resource, "allowed", fmt.Sprintf("审批通过生产发布（%s）", comment))
+	} else {
+		s.recordAuditLocked(name, role, "reject_step", resource, "allowed", fmt.Sprintf("拒绝生产发布（%s）", comment))
+	}
+	s.persistAsyncLocked()
+	return nil
 }
 
 func (s *KubeDockService) CancelRun(runID int64) error {
@@ -1833,7 +1913,7 @@ func (s *KubeDockService) CancelRun(runID int64) error {
 }
 
 // RollbackRelease performs an instant rollback to a historical release record.
-func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, error) {
+func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*ReleaseRecord, error) {
 	s.mu.Lock()
 	var target *ReleaseRecord
 	for i := range s.releases {
@@ -1858,6 +1938,33 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 		return nil, fmt.Errorf("environment %q not found", target.Environment)
 	}
 
+	actorName, actorRole := s.resolveActorLocked(actor)
+	resource := fmt.Sprintf("app/%s/%s", app.Code, env.Code)
+	if actorRole == RoleViewer || (env.Code == "prod" && actorRole == RoleDeveloper) {
+		s.recordAuditLocked(actorName, actorRole, "rollback_release", resource, "blocked", "权限不足，无法回滚")
+		s.mu.Unlock()
+		return nil, errors.New("权限不足，无法回滚该环境")
+	}
+	lockKey := app.Code + ":" + env.Code
+	if s.activeEnv[lockKey] {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("环境 %s 正在发布，无法回滚", target.Environment)
+	}
+	mode := target.ExecutionMode
+	deployer := s.cdDeployer
+	if mode != "mock" && s.k8sDeployer != nil {
+		deployer = s.k8sDeployer
+		if mode == "" {
+			mode = "k8s_live"
+		}
+	} else if mode != "" && mode != "mock" {
+		s.mu.Unlock()
+		return nil, errors.New("原发布使用真实集群，当前未连接，无法回滚")
+	} else {
+		mode = "mock"
+	}
+	s.activeEnv[lockKey] = true
+	defer func() { s.mu.Lock(); delete(s.activeEnv, lockKey); s.mu.Unlock() }()
 	newRelID := s.nextRelID
 	s.nextRelID++
 	prevImage := env.CurrentImage
@@ -1878,16 +1985,23 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 	}
 	s.mu.Unlock()
 
-	res, err := s.cdDeployer.Deploy(context.Background(), spec, func(cd.LogEntry) {})
+	res, err := deployer.Deploy(context.Background(), spec, func(cd.LogEntry) {})
+	s.mu.Lock()
 	if err != nil {
+		s.recordAuditLocked(actorName, actorRole, "rollback_release", resource, "failed", fmt.Sprintf("回滚失败：%v", err))
+		s.mu.Unlock()
 		return nil, err
 	}
-
-	s.mu.Lock()
+	env = findEnv(s.apps[target.AppCode], target.Environment)
+	if env == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %q no longer exists", target.Environment)
+	}
 	env.CurrentImage = target.Image
 	env.ActiveColor = res.NewActiveColor
 	env.LiveYAML = res.RenderedYAML
 	rec := ReleaseRecord{
+		ExecutionMode: mode,
 		ID:            newRelID,
 		AppCode:       app.Code,
 		Environment:   env.Code,
@@ -1901,7 +2015,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64) (*ReleaseRecord, erro
 		CreatedAt:     time.Now(),
 	}
 	s.releases = append(s.releases, rec)
-	s.recordAuditLocked("张伟", RolePlatformAdmin, "rollback_release", fmt.Sprintf("app/%s/%s", app.Code, env.Code), "allowed", fmt.Sprintf("执行一键回滚：%s -> %s（封网期间紧急回滚保持放行）", prevImage, target.Image))
+	s.recordAuditLocked(actorName, actorRole, "rollback_release", resource, "allowed", fmt.Sprintf("执行一键回滚：%s -> %s（封网期间紧急回滚保持放行）", prevImage, target.Image))
 	s.persistReleaseAsyncLocked(rec)
 	s.persistAsyncLocked()
 	s.mu.Unlock()
@@ -1958,6 +2072,9 @@ func cloneMap(m map[string]string) map[string]string {
 }
 
 func findEnv(app *AppSummary, envCode string) *EnvState {
+	if app == nil {
+		return nil
+	}
 	for i := range app.Environments {
 		if app.Environments[i].Code == envCode {
 			return &app.Environments[i]

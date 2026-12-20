@@ -5,8 +5,13 @@ metadata:
   name: {{ include "kubedock.fullname" . }}
   annotations: {{- toYaml .Values.ingress.annotations | nindent 4 }}
 spec:
-  {{- with .Values.ingress.className }}ingressClassName: {{ . }}{{- end }}
-  {{- with .Values.ingress.tls }}tls: {{- toYaml . | nindent 4 }}{{- end }}
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   rules:
     - host: {{ .Values.ingress.host | quote }}
       http:

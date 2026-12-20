@@ -16,7 +16,10 @@ spec:
           image: "{{ .Values.frontend.image.repository }}:{{ .Values.frontend.image.tag }}"
           imagePullPolicy: {{ .Values.frontend.image.pullPolicy }}
           ports: [{name: http, containerPort: 3000}]
-          env: [{name: NEXT_PUBLIC_API_BASE, value: {{ .Values.frontend.apiBase | quote }}}]
+          env:
+            - {name: NEXT_PUBLIC_API_BASE, value: {{ .Values.frontend.apiBase | quote }}}
+            - name: KUBEDOCK_BACKEND_URL
+              value: {{ printf "http://%s-backend:%v" (include "kubedock.fullname" .) .Values.backend.service.port | quote }}
           readinessProbe: {httpGet: {path: /, port: http}, initialDelaySeconds: 5}
           livenessProbe: {httpGet: {path: /, port: http}, initialDelaySeconds: 15}
           resources: {{- toYaml .Values.frontend.resources | nindent 12 }}

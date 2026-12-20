@@ -56,6 +56,12 @@ helm install kubedock ./deploy/helm/kubedock \
 
 生产环境请配置托管 PostgreSQL 或 Secret、TLS Ingress、镜像地址、备份和资源配额。Chart 默认启用轻量 PostgreSQL StatefulSet。
 
+使用已有 Secret 时，`postgresql.existingSecret` 引用含 `password` 键的 Secret，`backend.existingSecret` 引用含 `database-url` 键的完整连接串。后者优先用于后端连接。内置数据库仍需单独配置密码或密码 Secret。通过 `ciNamespace` 设置构建命名空间。前端通过 `KUBEDOCK_BACKEND_URL` 转发同源 `/api/v1` 请求。
+
+### 回滚与发布记录
+
+发布记录的可选字段 `execution_mode` 标识执行模式。调用 `POST /api/v1/releases/{id}/rollback` 时传递 `X-KubeDock-User`。明确标为 `mock` 的记录只模拟回滚，真实记录需要连接集群。旧记录缺少该字段时，有集群连接就会实际部署。回滚使用历史镜像和当前环境配置，封网或负责人缺失时仍允许有权限的人员紧急回滚。当前身份头仅适用于可信演示环境。
+
 ## 开发验证
 
 需要 Go 1.25+、Node.js 22、pnpm；Docker、Helm 和 Kubernetes 按需安装。

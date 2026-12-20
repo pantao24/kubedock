@@ -1153,7 +1153,7 @@ func (s *Server) handleRollbackRelease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid release id")
 		return
 	}
-	rec, err := s.svc.RollbackRelease(id)
+	rec, err := s.svc.RollbackRelease(id, r.Header.Get("X-KubeDock-User"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1177,16 +1177,15 @@ func (s *Server) handleRunEventsSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	// Send current snapshot immediately on connect.
+	ch, unsub := s.hub.Subscribe(fmt.Sprintf("run:%d", id))
+	defer unsub()
+	// Subscribe first so a terminal event cannot fall into a snapshot/subscription gap.
 	if run, err := s.svc.GetRun(id); err == nil {
 		if b, err := json.Marshal(realtime.Event{Type: "run_update", Data: run}); err == nil {
 			fmt.Fprintf(w, "data: %s\n\n", b)
 			flusher.Flush()
 		}
 	}
-
-	ch, unsub := s.hub.Subscribe(fmt.Sprintf("run:%d", id))
-	defer unsub()
 
 	for {
 		select {

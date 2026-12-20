@@ -15,45 +15,42 @@ type SyncDriftResult struct {
 	SyncedAt time.Time       `json:"synced_at"`
 }
 
-func (s *KubeDockService) driftSpec(appCode, envCode string) (cd.DeploySpec, *AppSummary, *EnvState, error) {
+func (s *KubeDockService) driftSpec(appCode, envCode string) (cd.DeploySpec, *cd.K8sDeployer, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	a := s.apps[appCode]
 	if a == nil {
-		return cd.DeploySpec{}, nil, nil, fmt.Errorf("app %q not found", appCode)
+		return cd.DeploySpec{}, nil, fmt.Errorf("app %q not found", appCode)
 	}
 	e := findEnv(a, envCode)
 	if e == nil {
-		return cd.DeploySpec{}, nil, nil, fmt.Errorf("environment %q not found", envCode)
+		return cd.DeploySpec{}, nil, fmt.Errorf("environment %q not found", envCode)
 	}
 	spec := cd.DeploySpec{AppCode: a.Code, Environment: e.Code, Namespace: e.Namespace, WorkloadName: a.Code, Image: e.CurrentImage, Strategy: e.Strategy, ActiveColor: e.ActiveColor, Replicas: e.Replicas, Manifest: e.Manifest}
-	return spec, a, e, nil
+	return spec, s.k8sDeployer, nil
 }
 
 func (s *KubeDockService) GetEnvDriftReport(ctx context.Context, appCode, envCode string) (*cd.DriftReport, error) {
-	spec, _, env, e := s.driftSpec(appCode, envCode)
+	spec, d, e := s.driftSpec(appCode, envCode)
 	if e != nil {
 		return nil, e
 	}
-	s.mu.RLock()
-	d := s.k8sDeployer
-	s.mu.RUnlock()
 	if d != nil {
 		return d.InspectDriftAndTree(ctx, spec)
 	}
-	r := &cd.DriftReport{SyncStatus: "Synced", LiveK8s: false, Namespace: env.Namespace, WorkloadName: spec.WorkloadName, CheckedAt: time.Now(), Summary: "模拟模式：平台配置与期望状态一致", Drifts: []cd.DriftItem{}, Resources: []cd.ResourceNode{}}
+	r := &cd.DriftReport{SyncStatus: "Synced", LiveK8s: false, Namespace: spec.Namespace, WorkloadName: spec.WorkloadName, CheckedAt: time.Now(), Summary: "模拟模式：平台配置与期望状态一致", Drifts: []cd.DriftItem{}, Resources: []cd.ResourceNode{}}
 	parent := ""
-	if env.Manifest.EnableIngress {
+	if spec.Manifest.EnableIngress {
 		parent = "ingress/" + spec.WorkloadName
-		r.Resources = append(r.Resources, cd.ResourceNode{ID: parent, Kind: "Ingress", Name: spec.WorkloadName, Namespace: env.Namespace, Status: "Healthy", Detail: env.Manifest.IngressHost})
+		r.Resources = append(r.Resources, cd.ResourceNode{ID: parent, Kind: "Ingress", Name: spec.WorkloadName, Namespace: spec.Namespace, Status: "Healthy", Detail: spec.Manifest.IngressHost})
 	}
 	sid := "service/" + spec.WorkloadName
-	r.Resources = append(r.Resources, cd.ResourceNode{ID: sid, Kind: "Service", Name: spec.WorkloadName, Namespace: env.Namespace, Status: "Healthy", Detail: fmt.Sprintf(":%d", env.Manifest.Port), ParentID: parent})
+	r.Resources = append(r.Resources, cd.ResourceNode{ID: sid, Kind: "Service", Name: spec.WorkloadName, Namespace: spec.Namespace, Status: "Healthy", Detail: fmt.Sprintf(":%d", spec.Manifest.Port), ParentID: parent})
 	did := "deployment/" + spec.WorkloadName
-	r.Resources = append(r.Resources, cd.ResourceNode{ID: did, Kind: "Deployment", Name: spec.WorkloadName, Namespace: env.Namespace, Status: "Synced", Detail: fmt.Sprintf("%d/%d Ready", env.Replicas, env.Replicas), ParentID: sid})
-	for i := int32(0); i < env.Replicas; i++ {
+	r.Resources = append(r.Resources, cd.ResourceNode{ID: did, Kind: "Deployment", Name: spec.WorkloadName, Namespace: spec.Namespace, Status: "Synced", Detail: fmt.Sprintf("%d/%d Ready", spec.Replicas, spec.Replicas), ParentID: sid})
+	for i := int32(0); i < spec.Replicas; i++ {
 		id := fmt.Sprintf("pod/%s-%d", spec.WorkloadName, i)
-		r.Resources = append(r.Resources, cd.ResourceNode{ID: id, Kind: "Pod", Name: fmt.Sprintf("%s-%d", spec.WorkloadName, i), Namespace: env.Namespace, Status: "Healthy", Detail: "Running · mock node · 0 restarts", ParentID: did})
+		r.Resources = append(r.Resources, cd.ResourceNode{ID: id, Kind: "Pod", Name: fmt.Sprintf("%s-%d", spec.WorkloadName, i), Namespace: spec.Namespace, Status: "Healthy", Detail: "Running · mock node · 0 restarts", ParentID: did})
 	}
 	return r, nil
 }
@@ -171,6 +168,10 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 	}
 	s.mu.Lock()
 	env = findEnv(s.apps[appCode], envCode)
+	if env == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %q no longer exists", envCode)
+	}
 	if live.Replicas >= 0 {
 		env.Replicas = live.Replicas
 	}

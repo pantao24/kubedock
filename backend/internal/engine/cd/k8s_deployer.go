@@ -2,7 +2,7 @@ package cd
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,7 +18,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -200,7 +199,8 @@ func TestClusterConnection(ctx context.Context, kubeconfigPath string) (serverVe
 	}
 	nodes, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return "", 0, fmt.Errorf("list cluster nodes: %w", err)
+		// Node inventory is optional. A namespaced deployer need not list nodes.
+		return ver.GitVersion, 0, nil
 	}
 	return ver.GitVersion, len(nodes.Items), nil
 }
@@ -403,7 +403,11 @@ func (d *K8sDeployer) deployRolling(
 	}
 	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[k8s-cd] 已%s Deployment/%s（RollingUpdate maxSurge=25%%, maxUnavailable=0）", verb, name)})
 
-	svcSelector := map[string]string{"app": appLabel}
+	// Wait for stable-labelled pods before narrowing a legacy app-only Service.
+	if err := d.waitForDeploymentReady(ctx, namespace, name, emitLog); err != nil {
+		return err
+	}
+	svcSelector := stableSelector(appLabel)
 	if err := d.applyService(ctx, namespace, name, appLabel, svcSelector, spec.Manifest.Port); err != nil {
 		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-cd] 同步 Service/%s 失败: %v", name, err)})
 		return err
@@ -418,9 +422,6 @@ func (d *K8sDeployer) deployRolling(
 		emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[k8s-cd] 已同步 Ingress/%s（Host: %s）", name, strings.TrimSpace(spec.Manifest.IngressHost))})
 	}
 
-	if err := d.waitForDeploymentReady(ctx, namespace, name, emitLog); err != nil {
-		return err
-	}
 	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[k8s-cd] 滚动发布完成：Deployment/%s 全部副本健康就绪。", name)})
 	return nil
 }
@@ -469,7 +470,7 @@ func (d *K8sDeployer) deployBlueGreen(
 	}
 	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[blue-green] 已同步预览 Service/%s -> color=%s", previewSvcName, nextColor)})
 
-	// Atomically patch primary Service selector to color=nextColor (zero-downtime switch).
+	// Replace selector and port in the same resource-version checked update.
 	if err := d.switchPrimaryServiceColor(ctx, namespace, name, appLabel, nextColor, spec.Manifest.Port); err != nil {
 		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[blue-green] 切换主 Service/%s 流量至 color=%s 失败: %v", name, nextColor, err)})
 		return err
@@ -490,6 +491,46 @@ func (d *K8sDeployer) deployBlueGreen(
 	return nil
 }
 
+func stableSelector(app string) map[string]string {
+	return map[string]string{"app": app, labelTrack: "stable"}
+}
+
+// Keep the existing backend available while migrating pre-track deployments.
+// Deployment selectors are immutable, so only update the pod template.
+func (d *K8sDeployer) prepareStableService(ctx context.Context, namespace, name, app string, emitLog func(LogEntry)) error {
+	services := d.client.CoreV1().Services(namespace)
+	svc, err := services.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if svc.Spec.Selector["color"] != "" || svc.Spec.Selector[labelTrack] == "stable" {
+		return nil
+	}
+	deployments := d.client.AppsV1().Deployments(namespace)
+	dep, err := deployments.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if dep.Spec.Template.Labels[labelTrack] != "stable" {
+		if dep.Spec.Template.Labels == nil {
+			dep.Spec.Template.Labels = map[string]string{}
+		}
+		dep.Spec.Template.Labels[labelTrack] = "stable"
+		if _, err = deployments.Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
+	}
+	if err = d.waitForDeploymentReady(ctx, namespace, name, emitLog); err != nil {
+		return err
+	}
+	svc.Spec.Selector = stableSelector(app)
+	_, err = services.Update(ctx, svc, metav1.UpdateOptions{})
+	return err
+}
+
 func (d *K8sDeployer) deployCanary(
 	ctx context.Context,
 	spec DeploySpec,
@@ -503,11 +544,8 @@ func (d *K8sDeployer) deployCanary(
 		Message: fmt.Sprintf("[canary] 创建金丝雀版本 Deployment/%s（1 副本，权重=%d%%，镜像=%s）", canaryName, spec.Manifest.CanaryWeight, spec.Image),
 	})
 
-	// Ensure primary Service exists.
-	primarySelector := map[string]string{"app": appLabel}
-	if err := d.applyService(ctx, namespace, name, appLabel, primarySelector, spec.Manifest.Port); err != nil {
-		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[canary] 同步主 Service/%s 失败: %v", name, err)})
-		return err
+	if err := d.prepareStableService(ctx, namespace, name, appLabel, emitLog); err != nil {
+		return fmt.Errorf("prepare stable service: %w", err)
 	}
 
 	// Create/update canary Deployment (1 replica) and canary Service.
@@ -516,6 +554,13 @@ func (d *K8sDeployer) deployCanary(
 		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[canary] 创建金丝雀 Deployment/%s 失败: %v", canaryName, err)})
 		return err
 	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := d.deleteWorkloadResources(cleanupCtx, namespace, canaryName, appLabel); err != nil {
+			emitLog(LogEntry{Level: "warn", Message: fmt.Sprintf("[canary] 清理临时金丝雀资源出现警告: %v", err)})
+		}
+	}()
 	canarySelector := map[string]string{
 		"app":      appLabel,
 		labelTrack: "canary",
@@ -556,32 +601,59 @@ func (d *K8sDeployer) deployCanary(
 		return err
 	}
 
-	// Clean up canary resources once primary is healthy.
-	if err := d.cleanupCanaryResources(ctx, namespace, canaryName); err != nil {
-		emitLog(LogEntry{Level: "warn", Message: fmt.Sprintf("[canary] 清理临时金丝雀资源出现警告: %v", err)})
-	} else {
-		emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[canary] 已清理临时金丝雀资源 %s。", canaryName)})
+	if err := d.applyService(ctx, namespace, name, appLabel, stableSelector(appLabel), spec.Manifest.Port); err != nil {
+		return err
 	}
 
 	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[k8s-cd] 金丝雀发布完成：100%% 流量已切换至 Deployment/%s 新版本。", name)})
 	return nil
 }
 
-func (d *K8sDeployer) cleanupCanaryResources(ctx context.Context, namespace, canaryName string) error {
-	var errs []string
-	if err := d.client.AppsV1().Deployments(namespace).Delete(ctx, canaryName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		errs = append(errs, fmt.Sprintf("delete deployment %s: %v", canaryName, err))
+// DeleteWorkload removes the resources of a dedicated swimlane workload.
+// Missing resources are already clean, so a partial deletion can be retried.
+func (d *K8sDeployer) DeleteWorkload(ctx context.Context, namespace, name string) error {
+	if namespace == "" || name == "" {
+		return fmt.Errorf("namespace and workload name are required")
 	}
-	if err := d.client.CoreV1().Services(namespace).Delete(ctx, canaryName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		errs = append(errs, fmt.Sprintf("delete service %s: %v", canaryName, err))
+	return errors.Join(
+		d.deleteWorkloadResources(ctx, namespace, name, name),
+		deleteManaged(ctx, d.client.CoreV1().ConfigMaps(namespace), name+"-config", name),
+	)
+}
+
+func (d *K8sDeployer) deleteWorkloadResources(ctx context.Context, namespace, name, app string) error {
+	return errors.Join(
+		deleteManaged(ctx, d.client.NetworkingV1().Ingresses(namespace), name, app),
+		deleteManaged(ctx, d.client.CoreV1().Services(namespace), name, app),
+		deleteManaged(ctx, d.client.AppsV1().Deployments(namespace), name, app),
+	)
+}
+
+type deletableResource[T metav1.Object] interface {
+	Get(context.Context, string, metav1.GetOptions) (T, error)
+	Delete(context.Context, string, metav1.DeleteOptions) error
+}
+
+// Optional resources may share a name with an unrelated object. Check ownership
+// and use a UID precondition so a replacement cannot be deleted by a late retry.
+func deleteManaged[T metav1.Object](ctx context.Context, client deletableResource[T], name, app string) error {
+	obj, err := client.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
 	}
-	if err := d.client.NetworkingV1().Ingresses(namespace).Delete(ctx, canaryName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		errs = append(errs, fmt.Sprintf("delete ingress %s: %v", canaryName, err))
+	if err != nil {
+		return err
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	labels := obj.GetLabels()
+	if labels[labelManagedBy] != labelManagedByValue || labels["app"] != app {
+		return nil
 	}
-	return nil
+	uid := obj.GetUID()
+	err = client.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 func splitEnvVars(envVars []EnvVarSpec) (plainEnvs []EnvVarSpec, secretEnvs []EnvVarSpec) {
@@ -638,6 +710,10 @@ func buildDeploymentObject(
 		selectorLabels[labelTrack] = "canary"
 		podLabels[labelTrack] = "canary"
 		metaLabels[labelTrack] = "canary"
+	} else if color == "" {
+		selectorLabels[labelTrack] = "stable"
+		podLabels[labelTrack] = "stable"
+		metaLabels[labelTrack] = "stable"
 	}
 
 	var envList []corev1.EnvVar
@@ -853,30 +929,7 @@ func (d *K8sDeployer) applyService(ctx context.Context, namespace, svcName, appL
 }
 
 func (d *K8sDeployer) switchPrimaryServiceColor(ctx context.Context, namespace, svcName, appLabel, color string, targetPort int32) error {
-	_, err := d.client.CoreV1().Services(namespace).Get(ctx, svcName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return d.applyService(ctx, namespace, svcName, appLabel, map[string]string{
-			"app":   appLabel,
-			"color": color,
-		}, targetPort)
-	}
-	if err != nil {
-		return err
-	}
-
-	patchPayload, err := json.Marshal(map[string]any{
-		"spec": map[string]any{
-			"selector": map[string]string{
-				"app":   appLabel,
-				"color": color,
-			},
-		},
-	})
-	if err != nil {
-		return err
-	}
-	_, err = d.client.CoreV1().Services(namespace).Patch(ctx, svcName, types.MergePatchType, patchPayload, metav1.PatchOptions{})
-	return err
+	return d.applyService(ctx, namespace, svcName, appLabel, map[string]string{"app": appLabel, "color": color}, targetPort)
 }
 
 func (d *K8sDeployer) applyIngress(ctx context.Context, namespace, ingressName, serviceName, appLabel string, m ManifestConfig, isCanary bool) error {
@@ -1002,7 +1055,7 @@ func (d *K8sDeployer) waitForDeploymentReady(ctx context.Context, namespace, dep
 		if dep.Status.ObservedGeneration >= dep.Generation &&
 			dep.Status.UpdatedReplicas >= desired &&
 			dep.Status.ReadyReplicas >= desired &&
-			dep.Status.AvailableReplicas >= desired {
+			dep.Status.AvailableReplicas >= desired && dep.Status.UnavailableReplicas == 0 && dep.Status.Replicas <= desired {
 			return true, nil
 		}
 

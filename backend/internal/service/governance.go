@@ -56,27 +56,27 @@ type FreezeWindowState struct {
 }
 
 type ApprovalItem struct {
-	ID                string         `json:"id"` // "run:<runID>:<stepKey>" or "demo:<id>"
-	RunID             int64          `json:"run_id"`
-	RunNumber         int            `json:"run_number"`
-	StepKey           string         `json:"step_key"`
-	StepName          string         `json:"step_name"`
-	AppCode           string         `json:"app_code"`
-	AppName           string         `json:"app_name"`
-	ProjectCode       string         `json:"project_code"`
-	ProjectName       string         `json:"project_name"`
-	Tier              string         `json:"tier"`
-	Branch            string         `json:"branch"`
-	Commit            string         `json:"commit"`
-	Initiator         string         `json:"initiator"`
-	Policy            ApprovalPolicy `json:"policy"`
-	ApprovedBy        []string       `json:"approved_by"`
-	RejectedBy        string         `json:"rejected_by,omitempty"`
-	Comment           string         `json:"comment,omitempty"`
-	Status            string         `json:"status"` // pending / approved / rejected / canceled
-	IsDemoTicket      bool           `json:"is_demo_ticket,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ID           string         `json:"id"` // "run:<runID>:<stepKey>" or "demo:<id>"
+	RunID        int64          `json:"run_id"`
+	RunNumber    int            `json:"run_number"`
+	StepKey      string         `json:"step_key"`
+	StepName     string         `json:"step_name"`
+	AppCode      string         `json:"app_code"`
+	AppName      string         `json:"app_name"`
+	ProjectCode  string         `json:"project_code"`
+	ProjectName  string         `json:"project_name"`
+	Tier         string         `json:"tier"`
+	Branch       string         `json:"branch"`
+	Commit       string         `json:"commit"`
+	Initiator    string         `json:"initiator"`
+	Policy       ApprovalPolicy `json:"policy"`
+	ApprovedBy   []string       `json:"approved_by"`
+	RejectedBy   string         `json:"rejected_by,omitempty"`
+	Comment      string         `json:"comment,omitempty"`
+	Status       string         `json:"status"` // pending / approved / rejected / canceled
+	IsDemoTicket bool           `json:"is_demo_ticket,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
 }
 
 type AuditLog struct {
@@ -443,6 +443,7 @@ func (s *KubeDockService) DeleteMember(actor string, id int64) error {
 		if m.ID == id {
 			s.members = append(s.members[:i], s.members[i+1:]...)
 			s.recordAuditLocked(actorName, actorRole, "delete_member", "member/"+m.DisplayName, "allowed", fmt.Sprintf("移除成员「%s」的平台权限", m.DisplayName))
+			s.persistAsyncLocked()
 			return nil
 		}
 	}

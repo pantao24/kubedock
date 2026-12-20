@@ -45,8 +45,8 @@ type LaneService struct {
 // Swimlane represents an isolated parallel development/testing lane sharing the base environment.
 type Swimlane struct {
 	ID          int64         `json:"id"`
-	Code        string        `json:"code"`         // e.g. "lane-coupon"
-	Name        string        `json:"name"`         // e.g. "双11优惠券满减"
+	Code        string        `json:"code"` // e.g. "lane-coupon"
+	Name        string        `json:"name"` // e.g. "双11优惠券满减"
 	Description string        `json:"description"`
 	BaseEnv     string        `json:"base_env"`     // must be an env with AllowSwimlane=true (e.g. "dev" or "qa")
 	HeaderKey   string        `json:"header_key"`   // e.g. "X-KubeDock-Lane"
@@ -485,6 +485,27 @@ func (s *KubeDockService) CreateSwimlane(actor, code, name, desc, baseEnv string
 	return &cp, nil
 }
 
+// beginLaneOperationLocked serializes live changes without holding s.mu during I/O.
+func (s *KubeDockService) beginLaneOperationLocked(code string) (Swimlane, error) {
+	if s.activeLanes[code] {
+		return Swimlane{}, fmt.Errorf("泳道 %q 正在部署或销毁，请稍后重试", code)
+	}
+	for _, lane := range s.swimlanes {
+		if lane.Code == code {
+			s.activeLanes[code] = true
+			lane.Services = append([]LaneService(nil), lane.Services...)
+			return lane, nil
+		}
+	}
+	return Swimlane{}, fmt.Errorf("泳道 %q 不存在", code)
+}
+
+func (s *KubeDockService) endLaneOperation(code string) {
+	s.mu.Lock()
+	delete(s.activeLanes, code)
+	s.mu.Unlock()
+}
+
 // DeployToSwimlane deploys an incremental service instance (<app>-<lane>) into a swimlane.
 func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCode, branch, image, actor string, liveK8s bool) (*Swimlane, error) {
 	s.mu.Lock()
@@ -498,18 +519,22 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		s.mu.Unlock()
 		return nil, fmt.Errorf("应用 %q 不存在", appCode)
 	}
-	laneIdx := -1
-	for i := range s.swimlanes {
-		if s.swimlanes[i].Code == laneCode {
-			laneIdx = i
-			break
+	lane, err := s.beginLaneOperationLocked(laneCode)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	defer s.endLaneOperation(laneCode)
+	if liveK8s && s.k8sDeployer == nil {
+		s.mu.Unlock()
+		return nil, errors.New("当前未连接真实 K8s 集群，无法部署泳道")
+	}
+	for _, entry := range lane.Services {
+		if entry.AppCode == appCode && entry.LiveK8s && !liveK8s {
+			s.mu.Unlock()
+			return nil, errors.New("不能用模拟部署覆盖真实泳道实例")
 		}
 	}
-	if laneIdx < 0 {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("泳道 %q 不存在", laneCode)
-	}
-	lane := &s.swimlanes[laneIdx]
 	baseEnv := findEnv(app, lane.BaseEnv)
 	ns := fmt.Sprintf("%s-%s", lane.BaseEnv, app.ProjectCode)
 	manifest := cd.DefaultManifestConfig()
@@ -551,7 +576,16 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	lane = &s.swimlanes[laneIdx]
+	var current *Swimlane
+	for i := range s.swimlanes {
+		if s.swimlanes[i].Code == laneCode && s.swimlanes[i].ID == lane.ID {
+			current = &s.swimlanes[i]
+			break
+		}
+	}
+	if current == nil {
+		return nil, fmt.Errorf("泳道 %q 已变更", laneCode)
+	}
 	entry := LaneService{
 		AppCode:      app.Code,
 		AppName:      app.Name,
@@ -565,38 +599,60 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		DeployedAt:   time.Now(),
 	}
 	replaced := false
-	for i := range lane.Services {
-		if lane.Services[i].AppCode == app.Code {
-			lane.Services[i] = entry
+	for i := range current.Services {
+		if current.Services[i].AppCode == app.Code {
+			current.Services[i] = entry
 			replaced = true
 			break
 		}
 	}
 	if !replaced {
-		lane.Services = append(lane.Services, entry)
+		current.Services = append(current.Services, entry)
 	}
 	s.recordAuditLocked(actorName, actorRole, "deploy_swimlane", fmt.Sprintf("swimlane/%s/%s", laneCode, app.Code), "allowed", fmt.Sprintf("向泳道「%s」部署增量实例 %s（镜像 %s，realK8s=%v）", lane.Name, workloadName, image, deployedReal))
 	s.persistAsyncLocked()
 
-	cp := *lane
-	cp.Services = append([]LaneService(nil), lane.Services...)
+	cp := *current
+	cp.Services = append([]LaneService(nil), current.Services...)
 	return &cp, nil
 }
 
 func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	if actorRole == RoleViewer {
+		s.mu.Unlock()
 		return errors.New("权限不足：只读观察者不能销毁泳道")
 	}
+	snapshot, err := s.beginLaneOperationLocked(laneCode)
+	k8s := s.k8sDeployer
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer s.endLaneOperation(laneCode)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, svc := range snapshot.Services {
+		if !svc.LiveK8s {
+			continue
+		}
+		if k8s == nil {
+			return errors.New("未连接真实集群，无法清理泳道资源")
+		}
+		if err := k8s.DeleteWorkload(ctx, svc.Namespace, svc.WorkloadName); err != nil {
+			return fmt.Errorf("清理泳道实例 %s 失败: %w", svc.WorkloadName, err)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for i, lane := range s.swimlanes {
-		if lane.Code == laneCode {
+		if lane.Code == laneCode && lane.ID == snapshot.ID {
 			s.swimlanes = append(s.swimlanes[:i], s.swimlanes[i+1:]...)
 			s.recordAuditLocked(actorName, actorRole, "delete_swimlane", "swimlane/"+laneCode, "allowed", fmt.Sprintf("销毁特性泳道「%s (%s)」，回收 %d 个增量服务实例", lane.Name, laneCode, len(lane.Services)))
 			s.persistAsyncLocked()
 			return nil
 		}
 	}
-	return fmt.Errorf("swimlane %q not found", laneCode)
+	return fmt.Errorf("泳道 %q 已变更", laneCode)
 }

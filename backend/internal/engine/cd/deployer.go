@@ -129,11 +129,11 @@ func RenderDeploymentYAML(spec DeploySpec, targetColor string) string {
 	if namespace == "" {
 		namespace = "default"
 	}
-	colorLabel := ""
+	routingLabel := "kubedock.io/track: stable"
 	deployName := name
 	if spec.Strategy == StrategyBlueGreen && targetColor != "" {
 		deployName = fmt.Sprintf("%s-%s", name, targetColor)
-		colorLabel = fmt.Sprintf("\n        color: %s", targetColor)
+		routingLabel = "color: " + targetColor
 	}
 	replicas := spec.Replicas
 	if replicas <= 0 {
@@ -195,18 +195,20 @@ spec:
 
 	fmt.Fprintf(&b, `  selector:
     matchLabels:
-      app: %s%s
+      app: %s
+      %s
   template:
     metadata:
       labels:
-        app: %s%s
+        app: %s
+        %s
     spec:
       containers:
         - name: %s
           image: %s
           ports:
             - containerPort: %d
-`, spec.AppCode, colorLabel, spec.AppCode, colorLabel, spec.AppCode, spec.Image, m.Port)
+`, spec.AppCode, routingLabel, spec.AppCode, routingLabel, spec.AppCode, spec.Image, m.Port)
 
 	if len(plainEnvs) > 0 || len(secretEnvs) > 0 {
 		b.WriteString("          env:\n")
@@ -250,10 +252,6 @@ spec:
 `, m.HealthPath, m.Port, m.HealthPath, m.Port, m.CPURequest, m.MemoryRequest, m.CPULimit, m.MemoryLimit)
 
 	// Primary Service
-	svcSelectorColor := ""
-	if spec.Strategy == StrategyBlueGreen && targetColor != "" {
-		svcSelectorColor = fmt.Sprintf("\n    color: %s", targetColor)
-	}
 	fmt.Fprintf(&b, `---
 apiVersion: v1
 kind: Service
@@ -262,12 +260,13 @@ metadata:
   namespace: %s
 spec:
   selector:
-    app: %s%s
+    app: %s
+    %s
   ports:
     - name: http
       port: 80
       targetPort: %d
-`, name, namespace, spec.AppCode, svcSelectorColor, m.Port)
+`, name, namespace, spec.AppCode, routingLabel, m.Port)
 
 	// Blue-Green preview Service
 	if spec.Strategy == StrategyBlueGreen && targetColor != "" {

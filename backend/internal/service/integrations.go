@@ -78,155 +78,166 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		return err
 	}
 
-	s.mu.Lock()
-	s.store = store
-	s.postgresDSNMasked = maskedDSN
 	raw, found, err := store.LoadState(ctx, controlPlaneStateKey)
 	if err != nil {
-		s.mu.Unlock()
 		return err
 	}
-	if found && len(raw) > 0 {
+	if found {
 		var snap persistedSnapshot
-		if uErr := json.Unmarshal(raw, &snap); uErr == nil && len(snap.Apps) > 0 {
-			s.apps = snap.Apps
-			if snap.WebhookSecrets != nil {
-				s.webhookSecrets = snap.WebhookSecrets
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return fmt.Errorf("decode control plane snapshot: %w", err)
+		}
+		if snap.Apps == nil {
+			return errors.New("invalid control plane snapshot: missing apps")
+		}
+		for code, app := range snap.Apps {
+			if app == nil {
+				return fmt.Errorf("invalid control plane snapshot: missing app %q", code)
 			}
-			s.webhookDeliveries = snap.WebhookDeliveries
-			s.artifacts = snap.Artifacts
-			s.releases = snap.Releases
-			s.clusters = snap.Clusters
-			s.registries = snap.Registries
-			s.gitCreds = snap.GitCreds
-			s.notifications = snap.Notifications
-			s.projects = snap.Projects
-			if len(snap.Teams) > 0 {
-				s.teams = snap.Teams
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.store = store
+		s.postgresDSNMasked = maskedDSN
+		s.apps = snap.Apps
+		if snap.WebhookSecrets != nil {
+			s.webhookSecrets = snap.WebhookSecrets
+		}
+		s.webhookDeliveries = snap.WebhookDeliveries
+		s.artifacts = snap.Artifacts
+		s.releases = snap.Releases
+		s.clusters = snap.Clusters
+		s.registries = snap.Registries
+		s.gitCreds = snap.GitCreds
+		s.notifications = snap.Notifications
+		s.projects = snap.Projects
+		if snap.Teams != nil {
+			s.teams = snap.Teams
+		}
+		s.members = snap.Members
+		if len(snap.EnvCatalog) > 0 {
+			s.envCatalog = snap.EnvCatalog
+		}
+		// Backfill upgrades for older persisted snapshots seamlessly
+		for i := range s.envCatalog {
+			if strings.HasSuffix(s.envCatalog[i].NamespacePattern, "-{project}") {
+				s.envCatalog[i].NamespacePattern = s.envCatalog[i].Code
 			}
-			s.members = snap.Members
-			if len(snap.EnvCatalog) > 0 {
-				s.envCatalog = snap.EnvCatalog
+		}
+		hasWangfang := false
+		for i := range s.members {
+			if s.members[i].Status == "" {
+				s.members[i].Status = "active"
 			}
-			// Backfill upgrades for older persisted snapshots seamlessly
-			for i := range s.envCatalog {
-				if strings.HasSuffix(s.envCatalog[i].NamespacePattern, "-{project}") {
-					s.envCatalog[i].NamespacePattern = s.envCatalog[i].Code
+			if s.members[i].Username == "wangfang" {
+				hasWangfang = true
+			}
+			if s.members[i].TeamID == "" {
+				switch s.members[i].Username {
+				case "zhangwei", "auditor":
+					s.members[i].TeamID = "team-sre"
+				case "chenhao":
+					s.members[i].TeamID = "team-pay"
+				case "wangfang":
+					s.members[i].TeamID = "team-growth"
+				default:
+					s.members[i].TeamID = "team-trade"
 				}
 			}
-			hasWangfang := false
-			for i := range s.members {
-				if s.members[i].Status == "" {
-					s.members[i].Status = "active"
-				}
-				if s.members[i].Username == "wangfang" {
-					hasWangfang = true
-				}
-				if s.members[i].TeamID == "" {
-					switch s.members[i].Username {
-					case "zhangwei", "auditor":
-						s.members[i].TeamID = "team-sre"
-					case "chenhao":
-						s.members[i].TeamID = "team-pay"
-					case "wangfang":
-						s.members[i].TeamID = "team-growth"
-					default:
-						s.members[i].TeamID = "team-trade"
-					}
-				}
-				if s.members[i].Department == "" {
-					s.members[i].Department = s.teamDeptLocked(s.members[i].TeamID)
-				}
+			if s.members[i].Department == "" {
+				s.members[i].Department = s.teamDeptLocked(s.members[i].TeamID)
 			}
-			if !hasWangfang {
-				s.members = append(s.members, TeamMember{
-					ID:           s.nextMemberID,
-					Username:     "wangfang",
-					DisplayName:  "王芳",
-					Email:        "wangfang@acme.dev",
-					TeamID:       "team-growth",
-					Department:   "电商研发部",
-					Status:       "active",
-					Role:         RoleAppOwner,
-					ProjectScope: "growth-web",
-					OwnedApps:    []string{"web-portal"},
-					CreatedAt:    time.Now(),
-				})
-				s.nextMemberID++
-			}
-			for _, a := range s.apps {
-				if a.PrimaryTeamID == "" {
-					switch a.ProjectCode {
-					case "payment-core":
-						a.PrimaryTeamID = "team-pay"
-						a.CollabTeamIDs = []string{"team-trade"}
-					case "growth-web":
-						a.PrimaryTeamID = "team-growth"
-						a.CollabTeamIDs = []string{"team-trade"}
-					default:
-						a.PrimaryTeamID = "team-trade"
-						a.CollabTeamIDs = []string{"team-pay"}
-					}
-				}
-				if a.PrimaryOwner == "" {
-					if len(a.Owners) > 0 {
-						a.PrimaryOwner = a.Owners[0]
-						if len(a.Owners) > 1 {
-							a.BackupOwner = a.Owners[1]
-						}
-					} else {
-						a.PrimaryOwner = "张伟"
-					}
-				}
-			}
-			if len(snap.Swimlanes) > 0 {
-				s.swimlanes = snap.Swimlanes
-			}
-			s.freeze = snap.Freeze
-			s.demoApprovals = snap.DemoApprovals
-			s.auditLogs = snap.AuditLogs
-			if snap.NextLaneID > 0 {
-				s.nextLaneID = snap.NextLaneID
-			}
-			if snap.NextAppID > 0 {
-				s.nextAppID = snap.NextAppID
-			}
-			if snap.NextRunID > 0 {
-				s.nextRunID = snap.NextRunID
-			}
-			if snap.NextArtID > 0 {
-				s.nextArtID = snap.NextArtID
-			}
-			if snap.NextRelID > 0 {
-				s.nextRelID = snap.NextRelID
-			}
-			if snap.NextClusterID > 0 {
-				s.nextClusterID = snap.NextClusterID
-			}
-			if snap.NextRegistryID > 0 {
-				s.nextRegistryID = snap.NextRegistryID
-			}
-			if snap.NextGitID > 0 {
-				s.nextGitID = snap.NextGitID
-			}
-			if snap.NextNotifyID > 0 {
-				s.nextNotifyID = snap.NextNotifyID
-			}
-			if snap.NextProjectID > 0 {
-				s.nextProjectID = snap.NextProjectID
-			}
-			if snap.NextMemberID > 0 {
+		}
+		if !hasWangfang && snap.Teams == nil {
+			if snap.NextMemberID > s.nextMemberID {
 				s.nextMemberID = snap.NextMemberID
 			}
-			if snap.NextAuditID > 0 {
-				s.nextAuditID = snap.NextAuditID
-			}
-			s.mu.Unlock()
-			return nil
+			s.members = append(s.members, TeamMember{
+				ID:           s.nextMemberID,
+				Username:     "wangfang",
+				DisplayName:  "王芳",
+				Email:        "wangfang@acme.dev",
+				TeamID:       "team-growth",
+				Department:   "电商研发部",
+				Status:       "active",
+				Role:         RoleAppOwner,
+				ProjectScope: "growth-web",
+				OwnedApps:    []string{"web-portal"},
+				CreatedAt:    time.Now(),
+			})
+			s.nextMemberID++
 		}
+		for _, a := range s.apps {
+			if a.PrimaryTeamID == "" {
+				switch a.ProjectCode {
+				case "payment-core":
+					a.PrimaryTeamID = "team-pay"
+					a.CollabTeamIDs = []string{"team-trade"}
+				case "growth-web":
+					a.PrimaryTeamID = "team-growth"
+					a.CollabTeamIDs = []string{"team-trade"}
+				default:
+					a.PrimaryTeamID = "team-trade"
+					a.CollabTeamIDs = []string{"team-pay"}
+				}
+			}
+			if a.PrimaryOwner == "" {
+				if len(a.Owners) > 0 {
+					a.PrimaryOwner = a.Owners[0]
+					if len(a.Owners) > 1 {
+						a.BackupOwner = a.Owners[1]
+					}
+				} else {
+					a.PrimaryOwner = "张伟"
+				}
+			}
+		}
+		if snap.Swimlanes != nil {
+			s.swimlanes = snap.Swimlanes
+		}
+		s.freeze = snap.Freeze
+		s.demoApprovals = snap.DemoApprovals
+		s.auditLogs = snap.AuditLogs
+		if snap.NextLaneID > 0 {
+			s.nextLaneID = snap.NextLaneID
+		}
+		if snap.NextAppID > 0 {
+			s.nextAppID = snap.NextAppID
+		}
+		if snap.NextRunID > 0 {
+			s.nextRunID = snap.NextRunID
+		}
+		if snap.NextArtID > 0 {
+			s.nextArtID = snap.NextArtID
+		}
+		if snap.NextRelID > 0 {
+			s.nextRelID = snap.NextRelID
+		}
+		if snap.NextClusterID > 0 {
+			s.nextClusterID = snap.NextClusterID
+		}
+		if snap.NextRegistryID > 0 {
+			s.nextRegistryID = snap.NextRegistryID
+		}
+		if snap.NextGitID > 0 {
+			s.nextGitID = snap.NextGitID
+		}
+		if snap.NextNotifyID > 0 {
+			s.nextNotifyID = snap.NextNotifyID
+		}
+		if snap.NextProjectID > 0 {
+			s.nextProjectID = snap.NextProjectID
+		}
+		if snap.NextMemberID > s.nextMemberID {
+			s.nextMemberID = snap.NextMemberID
+		}
+		if snap.NextAuditID > 0 {
+			s.nextAuditID = snap.NextAuditID
+		}
+		return nil
 	}
-
-	// Fresh DB: persist seeded initial state + release snapshots + audit logs
+	// AttachStore runs at startup, before serving requests.
+	s.mu.Lock()
 	data, err := s.marshalStateLocked()
 	releasesCopy := append([]ReleaseRecord(nil), s.releases...)
 	auditsCopy := append([]AuditLog(nil), s.auditLogs...)
@@ -237,6 +248,10 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 	if err := store.SaveState(ctx, controlPlaneStateKey, data); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.store = store
+	s.postgresDSNMasked = maskedDSN
+	s.mu.Unlock()
 	for _, rel := range releasesCopy {
 		_ = store.UpsertReleaseSnapshot(ctx, toReleaseRow(rel))
 	}
@@ -330,18 +345,39 @@ func (s *KubeDockService) persistAsyncLocked() {
 	if s.store == nil {
 		return
 	}
-	store := s.store
 	data, err := s.marshalStateLocked()
 	if err != nil {
+		log.Printf("[postgres] encode state warning: %v", err)
 		return
 	}
-	go func() {
+	// All producers hold s.mu. Keep only the latest complete snapshot while
+	// the previous one is in flight, with at most one writer per service.
+	s.pendingSnapshot = data
+	if !s.savingSnapshot {
+		s.savingSnapshot = true
+		go s.saveSnapshots(s.store)
+	}
+}
+
+func (s *KubeDockService) saveSnapshots(store db.Store) {
+	for {
+		s.mu.Lock()
+		data := s.pendingSnapshot
+		if data == nil {
+			s.savingSnapshot = false
+			s.mu.Unlock()
+			return
+		}
+		s.pendingSnapshot = nil
+		s.mu.Unlock()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := store.SaveState(ctx, controlPlaneStateKey, data); err != nil {
+		err := store.SaveState(ctx, controlPlaneStateKey, data)
+		cancel()
+		if err != nil {
 			log.Printf("[postgres] save state warning: %v", err)
 		}
-	}()
+	}
 }
 
 func (s *KubeDockService) persistAuditAsyncLocked(rec AuditLog) {
@@ -561,8 +597,9 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		}
 		if s.freeze.Enabled {
 			s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/prod", appCode), "blocked", "全局生产封网拦截常规生产发布")
+			reason := s.freeze.Reason
 			s.mu.Unlock()
-			return nil, fmt.Errorf("全局生产封网生效中（%s）：禁止常规生产发布", s.freeze.Reason)
+			return nil, fmt.Errorf("全局生产封网生效中（%s）：禁止常规生产发布", reason)
 		}
 		if app := s.apps[appCode]; app != nil {
 			if orphanMsg := s.computeOrphanWarningLocked(app); orphanMsg != "" {
@@ -586,7 +623,7 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 	lockKey := fmt.Sprintf("%s:%s", app.Code, env.Code)
 	if s.activeEnv[lockKey] {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("环境 %s 当前已有进行中的发布任务，请稍候", env.Code)
+		return nil, fmt.Errorf("环境 %s 当前已有进行中的发布任务，请稍候", envCode)
 	}
 	s.activeEnv[lockKey] = true
 
@@ -641,17 +678,27 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 	})
 	if err != nil {
 		s.mu.Lock()
-		s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", app.Code, env.Code), "blocked", fmt.Sprintf("K8s 发布失败：%v", err))
+		s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", fmt.Sprintf("K8s 发布失败：%v", err))
 		s.mu.Unlock()
 		return nil, err
 	}
 
 	s.mu.Lock()
+	env = findEnv(s.apps[appCode], envCode)
+	if env == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %q no longer exists", envCode)
+	}
 	env.Strategy = strat
 	env.CurrentImage = targetImage
 	env.ActiveColor = res.NewActiveColor
 	env.LiveYAML = res.RenderedYAML
+	executionMode := "mock"
+	if liveMode {
+		executionMode = "k8s_live"
+	}
 	rec := ReleaseRecord{
+		ExecutionMode: executionMode,
 		ID:            relID,
 		AppCode:       app.Code,
 		Environment:   env.Code,

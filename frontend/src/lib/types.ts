@@ -173,6 +173,7 @@ export interface Artifact {
 }
 
 export interface ReleaseRecord {
+  execution_mode?: string;
   id: number;
   app_code: string;
   environment: string;
