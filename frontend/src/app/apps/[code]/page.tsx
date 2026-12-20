@@ -31,6 +31,7 @@ import {
 import {
   API_BASE,
   AppSummary,
+  DriftReport,
   AppWebhookInfo,
   Artifact,
   PipelineRun,
@@ -87,6 +88,9 @@ export default function AppWorkbenchPage() {
 
   // Live K8s Pod status & logs for the focused environment
   const [workload, setWorkload] = useState<WorkloadStatus | null>(null);
+  const [driftReport,setDriftReport]=useState<DriftReport|null>(null);
+  const [syncFeedback,setSyncFeedback]=useState("");
+  const [syncingDrift,setSyncingDrift]=useState(false);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [podLogs, setPodLogs] = useState<{ pod: string; text: string } | null>(null);
 
@@ -150,16 +154,16 @@ export default function AppWorkbenchPage() {
     if (!code || !selectedEnvCode) return;
     setLoadingStatus(true);
     try {
-      const res = await fetch(
-        `${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}/status`
-      );
-      if (res.ok) {
-        setWorkload(await res.json());
-      }
+      const base=`${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}`;
+      const [res,driftRes]=await Promise.all([fetch(`${base}/status`),fetch(`${base}/drift`)]);
+      if (res.ok) setWorkload(await res.json());
+      if (driftRes.ok) setDriftReport(await driftRes.json());
     } finally {
       setLoadingStatus(false);
     }
   }, [code, selectedEnvCode]);
+
+  const syncEnvDrift=async()=>{setSyncingDrift(true);setSyncFeedback("");try{const base=`${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}`;const res=await fetch(`${base}/sync`,{method:"POST",headers:actorHeaders()});const data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(data.error||"同步纠偏失败");setSyncFeedback("同步纠偏已完成，正在显示最新集群状态。");await loadWorkloadStatus();}catch(e){setSyncFeedback(e instanceof Error?e.message:"同步纠偏失败");}finally{setSyncingDrift(false);}};
 
   useEffect(() => {
     loadApp();
@@ -657,6 +661,20 @@ export default function AppWorkbenchPage() {
               </div>
             </div>
           </div>
+
+          <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h3 className="text-sm font-semibold text-white">配置一致性巡检（Drift Detection）</h3><p className="mt-1 text-xs text-slate-400">{driftReport?.summary||"正在读取集群配置…"}</p></div>
+              <div className="flex items-center gap-2"><span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${driftReport?.sync_status==="Synced"?"bg-emerald-500/15 text-emerald-300":driftReport?.sync_status==="Missing"?"bg-rose-500/15 text-rose-300":"bg-amber-500/15 text-amber-300"}`}>{driftReport?.sync_status==="Synced"?"● Synced · 平台与线上一致":driftReport?.sync_status==="Missing"?"● Missing · 集群未部署":`⚠ OutOfSync · 发现 ${driftReport?.drifts?.length||0} 项线上漂移`}</span><button onClick={loadWorkloadStatus} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300">重新巡检</button>{driftReport&&driftReport.sync_status!=="Synced"&&<button disabled={syncingDrift} onClick={syncEnvDrift} className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">{syncingDrift?"同步中…":"一键同步纠偏（以平台为准）"}</button>}</div>
+            </div>
+            {syncFeedback&&<div className="mt-3 rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-xs text-slate-200">{syncFeedback}</div>}
+            {!!driftReport?.drifts?.length&&<div className="mt-4 overflow-x-auto rounded-xl border border-slate-800"><table className="w-full text-left text-xs"><thead className="bg-slate-900/60 text-slate-400"><tr><th className="px-4 py-3">配置项</th><th className="px-4 py-3">平台期望配置</th><th className="px-4 py-3">线上集群实际值</th></tr></thead><tbody>{driftReport.drifts.map((d,i)=><tr key={`${d.field}-${i}`} className="border-t border-slate-800"><td className="px-4 py-3 font-medium text-white">{d.label}<div className="mt-1 font-normal text-slate-400">{d.summary}</div></td><td className="px-4 py-3 font-mono text-emerald-300">{d.desired}</td><td className="px-4 py-3 font-mono text-amber-300">{d.actual}</td></tr>)}</tbody></table></div>}
+          </section>
+
+          <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
+            <div className="mb-4"><h3 className="text-sm font-semibold text-white">实时 K8s 资源拓扑图</h3><p className="mt-1 text-xs text-slate-400">Ingress → Service → Deployment → Pod</p></div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">{["Ingress","Service","Deployment","Pod"].map((kind,index)=>{const nodes=driftReport?.resources?.filter(n=>n.kind===kind)||[];return <div key={kind} className="relative min-h-28 rounded-xl border border-slate-800 bg-slate-900/40 p-3"><div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">{kind}</div>{nodes.length?nodes.map(n=>{const color=n.status==="Healthy"||n.status==="Synced"?"bg-emerald-400":n.status==="OutOfSync"?"bg-amber-400":"bg-rose-400";return <button key={n.id} onClick={()=>{if(n.kind==="Pod")handleViewPodLogs(n.name)}} className={`mb-2 block w-full rounded-lg border border-slate-800 bg-[#0f1629] p-3 text-left ${kind==="Pod"?"cursor-pointer hover:border-sky-500":"cursor-default"}`}><div className="flex items-center justify-between gap-2"><span className="flex min-w-0 items-center gap-2 truncate text-xs font-semibold text-white"><i className={`h-2 w-2 shrink-0 rounded-full ${color}`}/>{n.name}</span><span className="text-[10px] text-slate-400">{n.status}</span></div><div className="mt-2 break-all text-[11px] text-slate-300">{n.detail}</div>{kind==="Pod"&&<div className="mt-2 text-[10px] text-sky-300">点此查看容器日志</div>}</button>}):<div className="rounded-lg border border-dashed border-slate-800 p-3 text-xs text-slate-500">未发现资源</div>}{index<3&&<span className="absolute -right-3 top-1/2 z-10 hidden text-slate-500 md:block">→</span>}</div>})}</div>
+          </section>
 
           {/* Live K8s Pods Card */}
           <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">

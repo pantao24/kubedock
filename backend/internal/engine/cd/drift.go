@@ -1,0 +1,177 @@
+package cd
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+)
+
+type DriftItem struct {
+	Field    string `json:"field"`
+	Label    string `json:"label"`
+	Desired  string `json:"desired"`
+	Actual   string `json:"actual"`
+	Severity string `json:"severity"`
+	Summary  string `json:"summary"`
+}
+type ResourceNode struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Status    string `json:"status"`
+	Detail    string `json:"detail"`
+	ParentID  string `json:"parent_id,omitempty"`
+}
+type DriftReport struct {
+	SyncStatus   string         `json:"sync_status"`
+	LiveK8s      bool           `json:"live_k8s"`
+	Namespace    string         `json:"namespace"`
+	WorkloadName string         `json:"workload_name"`
+	CheckedAt    time.Time      `json:"checked_at"`
+	Summary      string         `json:"summary"`
+	Drifts       []DriftItem    `json:"drifts"`
+	Resources    []ResourceNode `json:"resources"`
+}
+
+func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*DriftReport, error) {
+	r := &DriftReport{SyncStatus: "Synced", LiveK8s: true, Namespace: s.Namespace, WorkloadName: s.WorkloadName, CheckedAt: time.Now(), Drifts: []DriftItem{}, Resources: []ResourceNode{}}
+	name := s.WorkloadName
+	var dep *appsv1.Deployment
+	if s.Strategy == StrategyBlueGreen && s.ActiveColor != "" {
+		if x, e := d.client.AppsV1().Deployments(s.Namespace).Get(ctx, name+"-"+s.ActiveColor, metav1.GetOptions{}); e == nil {
+			dep = x
+			name = x.Name
+		} else if !errors.IsNotFound(e) {
+			return nil, e
+		}
+	}
+	if dep == nil {
+		x, e := d.client.AppsV1().Deployments(s.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if errors.IsNotFound(e) {
+			x = nil
+		} else if e != nil {
+			return nil, e
+		}
+		dep = x
+	}
+	add := func(f, l, w, a, sev, sum string) { r.Drifts = append(r.Drifts, DriftItem{f, l, w, a, sev, sum}) }
+	if dep == nil {
+		r.SyncStatus = "Missing"
+		add("workload", "工作负载", "Deployment 存在", "缺失", "critical", "线上集群中未找到目标 Deployment，需要同步部署")
+		r.Summary = "未找到目标 Deployment"
+		return r, nil
+	}
+	r.WorkloadName = name
+	actualRep := int32(0)
+	if dep.Spec.Replicas != nil {
+		actualRep = *dep.Spec.Replicas
+	}
+	if actualRep != s.Replicas {
+		add("replicas", "副本数 (Replicas)", fmt.Sprint(s.Replicas), fmt.Sprint(actualRep), "critical", "线上副本数与平台期望不一致")
+	}
+	if len(dep.Spec.Template.Spec.Containers) > 0 {
+		c := dep.Spec.Template.Spec.Containers[0]
+		if c.Image != s.Image {
+			add("image", "容器镜像 (Image)", s.Image, c.Image, "critical", "线上镜像与平台期望不一致")
+		}
+		if s.Manifest.Port > 0 && len(c.Ports) > 0 && c.Ports[0].ContainerPort != s.Manifest.Port {
+			add("container_port", "容器端口", fmt.Sprint(s.Manifest.Port), fmt.Sprint(c.Ports[0].ContainerPort), "warning", "线上容器端口与平台期望不一致")
+		}
+		for _, x := range []struct{ k, want, label string }{{"cpu", s.Manifest.CPULimit, "CPU 上限"}, {"memory", s.Manifest.MemoryLimit, "内存上限"}} {
+			if x.want == "" {
+				continue
+			}
+			want, e1 := resource.ParseQuantity(x.want)
+			got, ok := c.Resources.Limits[resourceName(x.k)]
+			if e1 == nil && (!ok || want.Cmp(got) != 0) {
+				a := "未设置"
+				if ok {
+					a = got.String()
+				}
+				add(x.k+"_limit", x.label, x.want, a, "warning", "线上资源上限与平台期望不一致")
+			}
+		}
+	}
+	selector := labels.Everything()
+	if dep.Spec.Selector != nil {
+		selector = labels.Set(dep.Spec.Selector.MatchLabels).AsSelector()
+	}
+	pods, e := d.client.CoreV1().Pods(s.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+	if e != nil {
+		return nil, e
+	}
+	service, e := d.client.CoreV1().Services(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
+	if e != nil && !errors.IsNotFound(e) {
+		return nil, e
+	}
+	if service != nil {
+		detail := service.Spec.ClusterIP
+		if len(service.Spec.Ports) > 0 {
+			detail += fmt.Sprintf(":%d", service.Spec.Ports[0].Port)
+		}
+		r.Resources = append(r.Resources, ResourceNode{ID: "service/" + service.Name, Kind: "Service", Name: service.Name, Namespace: s.Namespace, Status: "Healthy", Detail: detail})
+	}
+	parent := ""
+	if service != nil {
+		parent = "service/" + service.Name
+	}
+	ready := dep.Status.ReadyReplicas
+	dstatus := "Synced"
+	if len(r.Drifts) > 0 {
+		dstatus = "OutOfSync"
+	}
+	detail := fmt.Sprintf("%d/%d Ready", ready, actualRep)
+	r.Resources = append(r.Resources, ResourceNode{ID: "deployment/" + dep.Name, Kind: "Deployment", Name: dep.Name, Namespace: s.Namespace, Status: dstatus, Detail: detail, ParentID: parent})
+	for _, p := range pods.Items {
+		sum, all := int32(0), true
+		for _, cs := range p.Status.ContainerStatuses {
+			sum += cs.RestartCount
+			if !cs.Ready {
+				all = false
+			}
+		}
+		status := "Degraded"
+		if all && p.Status.Phase == "Running" {
+			status = "Healthy"
+		}
+		r.Resources = append(r.Resources, ResourceNode{ID: "pod/" + p.Name, Kind: "Pod", Name: p.Name, Namespace: s.Namespace, Status: status, Detail: fmt.Sprintf("%s · %s · %d restarts", p.Status.Phase, p.Spec.NodeName, sum), ParentID: "deployment/" + dep.Name})
+	}
+	if s.Manifest.EnableIngress && s.Manifest.IngressHost != "" {
+		ing, e := d.client.NetworkingV1().Ingresses(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
+		if errors.IsNotFound(e) {
+			add("ingress_host", "Ingress 域名", s.Manifest.IngressHost, "Ingress 缺失", "warning", "线上 Ingress 不存在")
+		} else if e != nil {
+			return nil, e
+		} else {
+			host := ""
+			if len(ing.Spec.Rules) > 0 {
+				host = ing.Spec.Rules[0].Host
+			}
+			if host != s.Manifest.IngressHost {
+				add("ingress_host", "Ingress 域名", s.Manifest.IngressHost, host, "warning", "线上 Ingress 域名与平台期望不一致")
+			}
+			r.Resources = append([]ResourceNode{{ID: "ingress/" + ing.Name, Kind: "Ingress", Name: ing.Name, Namespace: s.Namespace, Status: "Healthy", Detail: host}}, r.Resources...)
+		}
+	}
+	if len(r.Drifts) > 0 {
+		r.SyncStatus = "OutOfSync"
+		r.Summary = fmt.Sprintf("发现 %d 项配置漂移", len(r.Drifts))
+	} else {
+		r.Summary = "平台配置与线上集群一致"
+	}
+	return r, nil
+}
+func resourceName(s string) corev1.ResourceName {
+	if s == "cpu" {
+		return corev1.ResourceCPU
+	}
+	return corev1.ResourceMemory
+}

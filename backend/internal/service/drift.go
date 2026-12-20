@@ -1,0 +1,127 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/kubedock/kubedock/internal/engine/cd"
+)
+
+type SyncDriftResult struct {
+	Report   *cd.DriftReport `json:"report"`
+	Logs     []cd.LogEntry   `json:"logs"`
+	LiveMode bool            `json:"live_mode"`
+	SyncedAt time.Time       `json:"synced_at"`
+}
+
+func (s *KubeDockService) driftSpec(appCode, envCode string) (cd.DeploySpec, *AppSummary, *EnvState, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	a := s.apps[appCode]
+	if a == nil {
+		return cd.DeploySpec{}, nil, nil, fmt.Errorf("app %q not found", appCode)
+	}
+	e := findEnv(a, envCode)
+	if e == nil {
+		return cd.DeploySpec{}, nil, nil, fmt.Errorf("environment %q not found", envCode)
+	}
+	spec := cd.DeploySpec{AppCode: a.Code, Environment: e.Code, Namespace: e.Namespace, WorkloadName: a.Code, Image: e.CurrentImage, Strategy: e.Strategy, ActiveColor: e.ActiveColor, Replicas: e.Replicas, Manifest: e.Manifest}
+	return spec, a, e, nil
+}
+
+func (s *KubeDockService) GetEnvDriftReport(ctx context.Context, appCode, envCode string) (*cd.DriftReport, error) {
+	spec, _, env, e := s.driftSpec(appCode, envCode)
+	if e != nil {
+		return nil, e
+	}
+	s.mu.RLock()
+	d := s.k8sDeployer
+	s.mu.RUnlock()
+	if d != nil {
+		return d.InspectDriftAndTree(ctx, spec)
+	}
+	r := &cd.DriftReport{SyncStatus: "Synced", LiveK8s: false, Namespace: env.Namespace, WorkloadName: spec.WorkloadName, CheckedAt: time.Now(), Summary: "模拟模式：平台配置与期望状态一致", Drifts: []cd.DriftItem{}, Resources: []cd.ResourceNode{}}
+	parent := ""
+	if env.Manifest.EnableIngress {
+		parent = "ingress/" + spec.WorkloadName
+		r.Resources = append(r.Resources, cd.ResourceNode{ID: parent, Kind: "Ingress", Name: spec.WorkloadName, Namespace: env.Namespace, Status: "Healthy", Detail: env.Manifest.IngressHost})
+	}
+	sid := "service/" + spec.WorkloadName
+	r.Resources = append(r.Resources, cd.ResourceNode{ID: sid, Kind: "Service", Name: spec.WorkloadName, Namespace: env.Namespace, Status: "Healthy", Detail: fmt.Sprintf(":%d", env.Manifest.Port), ParentID: parent})
+	did := "deployment/" + spec.WorkloadName
+	r.Resources = append(r.Resources, cd.ResourceNode{ID: did, Kind: "Deployment", Name: spec.WorkloadName, Namespace: env.Namespace, Status: "Synced", Detail: fmt.Sprintf("%d/%d Ready", env.Replicas, env.Replicas), ParentID: sid})
+	for i := int32(0); i < env.Replicas; i++ {
+		id := fmt.Sprintf("pod/%s-%d", spec.WorkloadName, i)
+		r.Resources = append(r.Resources, cd.ResourceNode{ID: id, Kind: "Pod", Name: fmt.Sprintf("%s-%d", spec.WorkloadName, i), Namespace: env.Namespace, Status: "Healthy", Detail: "Running · mock node · 0 restarts", ParentID: did})
+	}
+	return r, nil
+}
+
+func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode, actor string) (*SyncDriftResult, error) {
+	s.mu.Lock()
+	name, role := s.resolveActorLocked(actor)
+	app := s.apps[appCode]
+	if app == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	env := findEnv(app, envCode)
+	if env == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %q not found", envCode)
+	}
+	blocked := ""
+	if role == RoleViewer {
+		blocked = "只读观察者无权同步配置"
+	} else if envCode == "prod" && role == RoleDeveloper {
+		blocked = "Developer 无权同步生产环境"
+	} else if envCode == "prod" && s.freeze.Enabled {
+		blocked = "全局生产封网生效中：禁止同步纠偏"
+	} else if envCode == "prod" && s.computeOrphanWarningLocked(app) != "" {
+		blocked = "孤儿服务拦截：" + s.computeOrphanWarningLocked(app)
+	}
+	if blocked != "" {
+		s.recordAuditLocked(name, role, "sync_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", blocked)
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%s", blocked)
+	}
+	key := appCode + ":" + envCode
+	if s.activeEnv[key] {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %s already has an active operation", envCode)
+	}
+	s.activeEnv[key] = true
+	spec := cd.DeploySpec{AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, PreviousImage: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
+	deployer := s.cdDeployer
+	live := s.k8sDeployer != nil
+	if live {
+		deployer = s.k8sDeployer
+	}
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.activeEnv, key); s.mu.Unlock() }()
+	if spec.Strategy == cd.StrategyBlueGreen && spec.ActiveColor != "" {
+		if spec.ActiveColor == "green" {
+			spec.ActiveColor = "blue"
+		} else {
+			spec.ActiveColor = "green"
+		}
+	}
+	logs := []cd.LogEntry{}
+	res, err := deployer.Deploy(ctx, spec, func(l cd.LogEntry) { logs = append(logs, l) })
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if current := findEnv(s.apps[appCode], envCode); current != nil {
+		current.LiveYAML = res.RenderedYAML
+	}
+	s.recordAuditLocked(name, role, "sync_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "allowed", "按平台期望配置执行一键同步纠偏")
+	s.persistAsyncLocked()
+	s.mu.Unlock()
+	report, err := s.GetEnvDriftReport(ctx, appCode, envCode)
+	if err != nil {
+		return nil, err
+	}
+	return &SyncDriftResult{Report: report, Logs: logs, LiveMode: live, SyncedAt: time.Now()}, nil
+}

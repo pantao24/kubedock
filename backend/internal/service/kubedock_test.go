@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
@@ -39,6 +40,43 @@ func TestWebhookService(t *testing.T) {
 	info, err = svc.GetAppWebhookInfo("order-api")
 	if err != nil || len(info.Deliveries) < 4 {
 		t.Fatalf("history missing: %+v %v", info, err)
+	}
+}
+
+func TestDriftServiceAndSyncGuardrails(t *testing.T) {
+	svc := newTestService()
+	report, err := svc.GetEnvDriftReport(context.Background(), "order-api", "dev")
+	if err != nil || report.SyncStatus != "Synced" || report.LiveK8s || len(report.Resources) < 3 {
+		t.Fatalf("mock drift report: %+v %v", report, err)
+	}
+	if _, err = svc.SyncEnvToDesired(context.Background(), "order-api", "dev", "auditor"); err == nil {
+		t.Fatal("viewer sync should be denied")
+	}
+	if _, err = svc.SyncEnvToDesired(context.Background(), "order-api", "prod", "xiaoming"); err == nil {
+		t.Fatal("developer prod sync should be denied")
+	}
+	if _, err = svc.SetFreezeWindow("zhangwei", true, "test freeze"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SyncEnvToDesired(context.Background(), "order-api", "prod", "zhangwei"); err == nil {
+		t.Fatal("freeze should deny prod sync")
+	}
+	_, _ = svc.SetFreezeWindow("zhangwei", false, "")
+	res, err := svc.SyncEnvToDesired(context.Background(), "order-api", "dev", "zhangwei")
+	if err != nil || res.Report == nil || res.LiveMode {
+		t.Fatalf("mock sync: %+v %v", res, err)
+	}
+	svc.mu.RLock()
+	defer svc.mu.RUnlock()
+	found := false
+	for _, a := range svc.auditLogs {
+		if a.Action == "sync_drift" && a.Status == "allowed" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("allowed sync audit record missing")
 	}
 }
 

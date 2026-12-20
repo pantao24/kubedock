@@ -3,6 +3,11 @@ export type Strategy = "rolling" | "blue_green" | "canary";
 export interface WebhookDelivery { id:number; app_code:string; provider:string; event_type:string; branch:string; commit:string; pusher:string; signature_valid:boolean; status:string; run_id?:number; run_number?:number; message:string; created_at:string }
 export interface AppWebhookInfo { webhook_url:string; secret_masked:string; secret_hint:string; supported_providers:string[]; deliveries:WebhookDelivery[] }
 
+export interface DriftItem { field:string; label:string; desired:string; actual:string; severity:string; summary:string }
+export interface ResourceNode { id:string; kind:string; name:string; namespace:string; status:string; detail:string; parent_id?:string }
+export interface DriftReport { sync_status:string; live_k8s:boolean; namespace:string; workload_name:string; checked_at:string; summary:string; drifts:DriftItem[]; resources:ResourceNode[] }
+export interface SyncDriftResult { report:DriftReport; logs:{level:string;message:string}[]; live_mode:boolean; synced_at:string }
+
 export type StepType = "container" | "kaniko_build" | "approval" | "k8s_deploy";
 
 export type StepStatus =

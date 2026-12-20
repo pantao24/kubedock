@@ -88,6 +88,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/preview-yaml", s.handlePreviewEnvYAML)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/deploy-live", s.handleDeployLive)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/status", s.handleEnvWorkloadStatus)
+	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/drift", s.handleEnvDrift)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/sync", s.handleEnvSync)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/pods/{podName}/logs", s.handleEnvPodLogs)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/artifacts", s.handleListArtifacts)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/releases", s.handleListReleases)
@@ -432,6 +434,23 @@ func (s *Server) handleEnvWorkloadStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleEnvDrift(w http.ResponseWriter, r *http.Request) {
+	v, e := s.svc.GetEnvDriftReport(r.Context(), r.PathValue("code"), r.PathValue("envCode"))
+	if e != nil {
+		writeError(w, http.StatusNotFound, e.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+func (s *Server) handleEnvSync(w http.ResponseWriter, r *http.Request) {
+	v, e := s.svc.SyncEnvToDesired(r.Context(), r.PathValue("code"), r.PathValue("envCode"), r.Header.Get("X-KubeDock-User"))
+	if e != nil {
+		writeError(w, http.StatusForbidden, e.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (s *Server) handleEnvPodLogs(w http.ResponseWriter, r *http.Request) {
