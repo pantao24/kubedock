@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -86,7 +88,7 @@ export default function RunDetailPage() {
 
   useEffect(() => {
     if (!runId) return;
-    fetch(`${API_BASE}/runs/${runId}`)
+    apiFetch(`${API_BASE}/runs/${runId}`)
       .then((r) => {
         if (!r.ok) {
           setNotFound(true);
@@ -104,7 +106,7 @@ export default function RunDetailPage() {
 
   useEffect(() => {
     if (!runId || notFound) return;
-    const es = new EventSource(`${API_BASE}/runs/${runId}/events/stream`);
+    const es = new EventSource(`${API_BASE}/runs/${runId}/events/stream`, { withCredentials: true });
     es.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
@@ -124,7 +126,7 @@ export default function RunDetailPage() {
     if (!runId || !selectedStep) return;
     setLogs([]);
     const es = new EventSource(
-      `${API_BASE}/runs/${runId}/steps/${selectedStep}/logs/stream`
+      `${API_BASE}/runs/${runId}/steps/${selectedStep}/logs/stream`, { withCredentials: true }
     );
     es.onmessage = (ev) => {
       try {
@@ -146,7 +148,7 @@ export default function RunDetailPage() {
 
   const handleApprove = async (stepKey: string, approved: boolean) => {
     setActionError("");
-    const res = await fetch(`${API_BASE}/runs/${runId}/steps/${stepKey}/approve`, {
+    const res = await apiFetch(`${API_BASE}/runs/${runId}/steps/${stepKey}/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -162,7 +164,7 @@ export default function RunDetailPage() {
   };
 
   const handleCancel = async () => {
-    await fetch(`${API_BASE}/runs/${runId}/cancel`, { method: "POST" });
+    await apiFetch(`${API_BASE}/runs/${runId}/cancel`, { method: "POST" });
   };
 
   const handleShare = async () => {

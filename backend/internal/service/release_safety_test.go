@@ -54,6 +54,14 @@ func startProductionRun(t *testing.T, svc *KubeDockService, withApproval bool) i
 	if _, err := svc.UpdateAppPipeline("pay-gateway", append(steps, deploy)); err != nil {
 		t.Fatal(err)
 	}
+	// Use an initiator scoped to the payment project, separate from both approvers.
+	svc.mu.Lock()
+	for i := range svc.members {
+		if svc.members[i].Username == "xiaoming" {
+			svc.members[i].ProjectScope = "payment-core"
+		}
+	}
+	svc.mu.Unlock()
 	run, err := svc.TriggerRun("pay-gateway", "main", cd.StrategyRolling, "xiaoming")
 	if err != nil {
 		t.Fatal(err)

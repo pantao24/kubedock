@@ -93,6 +93,9 @@ func ParseAndVerify(provider string, h http.Header, body []byte, secret string) 
 	if err := json.Unmarshal(body, &v); err != nil {
 		return e, fmt.Errorf("decode webhook payload: %w", err)
 	}
+	if !strings.HasPrefix(v.Ref, "refs/heads/") {
+		return e, ErrEvent
+	}
 	e.Branch = strings.TrimPrefix(v.Ref, "refs/heads/")
 	e.Commit = v.After
 	if v.HeadCommit.ID != "" {
@@ -117,4 +120,27 @@ func digest(secret string, body []byte) string {
 	m := hmac.New(sha256.New, []byte(secret))
 	_, _ = m.Write(body)
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+// DeliveryID returns the provider's retry identifier when available.
+func DeliveryID(provider string, h http.Header) string {
+	return h.Get(map[string]string{"github": "X-GitHub-Delivery", "gitea": "X-Gitea-Delivery", "gitlab": "X-Gitlab-Event-UUID"}[provider])
+}
+
+// SignedPushHeaders constructs the same provider-specific headers used by real push events.
+func SignedPushHeaders(provider, secret string, body []byte) http.Header {
+	provider = strings.ToLower(provider)
+	h := http.Header{}
+	switch provider {
+	case "github":
+		h.Set("X-GitHub-Event", "push")
+	case "gitlab":
+		h.Set("X-Gitlab-Event", "Push Hook")
+	case "gitea":
+		h.Set("X-Gitea-Event", "push")
+	default:
+		return h
+	}
+	h.Set(SignPayload(provider, secret, body))
+	return h
 }

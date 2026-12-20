@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, CheckCircle2, GitFork, Layers, Plus, X } from "lucide-react";
@@ -32,7 +34,7 @@ export default function EnableEnvModal({ open, app, onClose, onEnabled }: Props)
   useEffect(() => {
     if (!open) return;
     setError("");
-    fetch(`${API_BASE}/environments/catalog`)
+    apiFetch(`${API_BASE}/environments/catalog`)
       .then((r) => r.json())
       .then((d) => setCatalog(d.environments || []))
       .catch(() => {});
@@ -46,7 +48,7 @@ export default function EnableEnvModal({ open, app, onClose, onEnabled }: Props)
     setBusyCode(envCode);
     setError("");
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_BASE}/apps/${encodeURIComponent(app.code)}/environments/enable`,
         {
           method: "POST",

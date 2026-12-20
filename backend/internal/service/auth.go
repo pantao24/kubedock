@@ -1,0 +1,197 @@
+package service
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+const SessionTTL = 8 * time.Hour
+
+type session struct {
+	memberID int64
+	expires  time.Time
+}
+
+// Sessions are process-local. Restarting invalidates every outstanding cookie.
+// Never derive a signing key from the predictable demo encryption fallback.
+type authState struct {
+	demo       bool
+	signingKey [32]byte
+	hashes     map[string]string
+	sessions   map[string]session
+}
+
+func newAuthState() authState {
+	mode, configured := os.LookupEnv("KUBEDOCK_DEMO_AUTH")
+	a := authState{demo: !configured || strings.EqualFold(mode, "true"), sessions: make(map[string]session)}
+	rand.Read(a.signingKey[:])
+	if !a.demo {
+		if err := json.Unmarshal([]byte(os.Getenv("KUBEDOCK_PASSWORD_HASHES")), &a.hashes); err != nil {
+			a.hashes = nil
+		}
+	}
+	return a
+}
+
+func (s *KubeDockService) DemoAuthEnabled() bool { return s.auth.demo }
+
+func (s *KubeDockService) ValidateSecurityConfig() error {
+	if s.auth.demo {
+		return nil
+	}
+	if len(os.Getenv("KUBEDOCK_SECRET_KEY")) < 32 {
+		return errors.New("strict mode requires KUBEDOCK_SECRET_KEY of at least 32 bytes")
+	}
+	if len(s.auth.hashes) == 0 {
+		return errors.New("strict mode requires KUBEDOCK_PASSWORD_HASHES (JSON username to bcrypt hash)")
+	}
+	for _, hash := range s.auth.hashes {
+		if _, err := bcrypt.Cost([]byte(hash)); err != nil {
+			return errors.New("invalid bcrypt hash in KUBEDOCK_PASSWORD_HASHES")
+		}
+	}
+	return nil
+}
+
+func (a *authState) sign(id string) string {
+	mac := hmac.New(sha256.New, a.signingKey[:])
+	mac.Write([]byte(id))
+	return id + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *KubeDockService) Login(username, password string) (TeamMember, string, bool) {
+	if !s.auth.demo && (password == "" || len(password) > 72 || bcrypt.CompareHashAndPassword([]byte(s.auth.hashes[username]), []byte(password)) != nil) {
+		return TeamMember{}, "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.activeMemberLocked(username)
+	if !ok || m.Username != username {
+		return TeamMember{}, "", false
+	}
+	now := time.Now()
+	for id, v := range s.auth.sessions {
+		if !now.Before(v.expires) {
+			delete(s.auth.sessions, id)
+		}
+	}
+	if len(s.auth.sessions) >= 10000 {
+		return TeamMember{}, "", false
+	}
+	id := rand.Text()
+	s.auth.sessions[id] = session{memberID: m.ID, expires: now.Add(SessionTTL)}
+	return m, s.auth.sign(id), true
+}
+
+func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.auth.demo && demoUsername != "" {
+		m, ok := s.activeMemberLocked(demoUsername)
+		return m, ok && m.Username == demoUsername
+	}
+	id, _, ok := strings.Cut(cookie, ".")
+	v, found := s.auth.sessions[id]
+	if !ok || !found || !time.Now().Before(v.expires) || !hmac.Equal([]byte(cookie), []byte(s.auth.sign(id))) {
+		return TeamMember{}, false
+	}
+	for _, m := range s.members {
+		if m.ID == v.memberID && m.Status == "active" {
+			return m, true
+		}
+	}
+	return TeamMember{}, false
+}
+
+func (s *KubeDockService) Logout(cookie string) {
+	id, _, ok := strings.Cut(cookie, ".")
+	if ok && hmac.Equal([]byte(cookie), []byte(s.auth.sign(id))) {
+		s.mu.Lock()
+		delete(s.auth.sessions, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *KubeDockService) revokeSessionsLocked(memberID int64) {
+	for id, v := range s.auth.sessions {
+		if v.memberID == memberID {
+			delete(s.auth.sessions, id)
+		}
+	}
+}
+
+func (s *KubeDockService) activeMemberLocked(actor string) (TeamMember, bool) {
+	actor = strings.TrimSpace(actor)
+	var member TeamMember
+	found := false
+	for _, m := range s.members {
+		if actor != "" && (m.Username == actor || m.DisplayName == actor) {
+			if found || m.Status != "active" {
+				return TeamMember{}, false
+			}
+			member, found = m, true
+		}
+	}
+	return member, found
+}
+
+func (s *KubeDockService) resolveActorLocked(actor string) (string, Role) {
+	if m, ok := s.activeMemberLocked(actor); ok {
+		return m.DisplayName, m.Role
+	}
+	return actor, RoleViewer
+}
+
+func ownsApp(m TeamMember, app *AppSummary) bool {
+	return m.Role == RolePlatformAdmin || (app != nil && m.Role == RoleAppOwner &&
+		(m.DisplayName == app.PrimaryOwner || m.DisplayName == app.BackupOwner || slices.Contains(app.Owners, m.DisplayName)))
+}
+
+func inProject(m TeamMember, code string) bool {
+	return m.ProjectScope == "*" || m.ProjectScope == code
+}
+
+func (s *KubeDockService) canWriteAppLocked(actor, code string) bool {
+	m, ok := s.activeMemberLocked(actor)
+	app := s.apps[code]
+	return ok && app != nil && (ownsApp(m, app) || m.Role == RoleDeveloper && inProject(m, app.ProjectCode))
+}
+
+func (s *KubeDockService) CanAccessApp(m TeamMember, code string, write bool) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	app := s.apps[code]
+	if app == nil {
+		return false
+	}
+	if write {
+		return s.canWriteAppLocked(m.Username, code)
+	}
+	if ownsApp(m, app) || inProject(m, app.ProjectCode) {
+		return true
+	}
+	if m.Role != RoleAppOwner {
+		return false
+	}
+	if slices.Contains(app.ApprovalPolicy.Approvers, m.DisplayName) {
+		return true
+	}
+	if s.computeOrphanWarningLocked(app) != "" {
+		for _, team := range s.teams {
+			if team.ID == app.PrimaryTeamID && team.Lead == m.DisplayName {
+				return true
+			}
+		}
+	}
+	return false
+}

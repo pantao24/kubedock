@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -16,7 +18,7 @@ import { API_BASE, ApprovalItem, ROLE_META } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
 
 export default function ApprovalsCenterPage() {
-  const { currentUser, actorHeaders, refreshGovernance } = useGovernance();
+  const { currentUser, demoAuthEnabled, actorHeaders, refreshGovernance } = useGovernance();
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [filter, setFilter] = useState<"pending" | "all">("pending");
   const [comments, setComments] = useState<Record<string, string>>({});
@@ -25,10 +27,12 @@ export default function ApprovalsCenterPage() {
 
   const loadApprovals = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/approvals`).then((r) => r.json());
+      const response = await apiFetch(`${API_BASE}/approvals`);
+      if (!response.ok) throw new Error();
+      const res = await response.json();
       setApprovals(res.approvals || []);
     } catch {
-      // ignore
+      setFeedback({ type: "err", text: "审批列表加载失败，请刷新重试。" });
     }
   }, []);
 
@@ -47,7 +51,7 @@ export default function ApprovalsCenterPage() {
         ? `${API_BASE}/approvals/demo/${item.id.replace("demo:", "")}/decide`
         : `${API_BASE}/runs/${item.run_id}/steps/${item.step_key}/approve`;
 
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...actorHeaders() },
         body: JSON.stringify({ approved, comment }),
@@ -64,6 +68,8 @@ export default function ApprovalsCenterPage() {
         });
       }
       await Promise.all([loadApprovals(), refreshGovernance()]);
+    } catch {
+      setFeedback({ type: "err", text: "未能确认审批结果，请刷新列表核对。" });
     } finally {
       setBusyId("");
     }
@@ -97,12 +103,11 @@ export default function ApprovalsCenterPage() {
         )}
       </div>
 
-      {/* Interactive Demo Hint */}
-      <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs leading-5 text-sky-200">
-        💡 <strong>互动演练提示</strong>：你可以随时在左下角切换「模拟登录身份」再点下方审批按钮——
-        切换到 <strong>小明（普通研发）</strong> 会触发越权拦截；切换到 <strong>李敏（交易中心负责人）</strong> 审批支付网关会触发跨团队隔离拦截；
-        在「封网与审计日志」开启全局封网后，连 <strong>张伟（平台管理员）</strong> 也会被拦截，且所有拦截均自动记入审计日志！
-      </div>
+      {demoAuthEnabled && (
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs leading-5 text-sky-200">
+          可通过左下角的「演示身份切换」查看不同成员负责的审批。会签需要所有指定审批人通过。
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -273,15 +278,15 @@ export default function ApprovalsCenterPage() {
                   />
                   <button
                     onClick={() => handleDecide(item, true)}
-                    disabled={busyId === item.id}
+                    disabled={!!busyId || (item.approved_by || []).includes(currentUser?.display_name || "")}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    审批通过并放行
+                    {(item.approved_by || []).includes(currentUser?.display_name || "") ? "已签署" : item.policy.mode === "all" ? "提交会签" : "审批通过"}
                   </button>
                   <button
                     onClick={() => handleDecide(item, false)}
-                    disabled={busyId === item.id}
+                    disabled={!!busyId}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/80 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                   >
                     <XCircle className="h-3.5 w-3.5" />

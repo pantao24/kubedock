@@ -7,6 +7,10 @@ backend:
   service: { type: ClusterIP, port: 8080 }
   resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 1, memory: 512Mi } }
   env: []
+  demoAuth: false
+  authSecret: kubedock-auth # Existing Secret with secret-key and password-hashes
+  allowedOrigins: "" # Defaults to https://<ingress.host>
+  cookieSecure: true
   existingSecret: "" # Secret key database-url (full PostgreSQL DSN)
 frontend:
   replicaCount: 1

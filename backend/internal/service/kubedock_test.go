@@ -19,13 +19,13 @@ func TestWebhookService(t *testing.T) {
 		t.Fatalf("webhook info: %+v %v", info, err)
 	}
 	for _, p := range []string{"github", "gitlab", "gitea"} {
-		d, _, e := svc.SimulateAppWebhook("order-api", p, "main", "test push", "mock")
+		d, _, e := svc.SimulateAppWebhook("order-api", p, "main", "test push", "mock", "zhangwei")
 		if e != nil || d.Status != "triggered" || !d.SignatureValid {
 			t.Fatalf("%s simulation: %+v %v", p, d, e)
 		}
 	}
 	old := svc.webhookSecrets["order-api"]
-	fresh, err := svc.RotateAppWebhookSecret("order-api", "admin")
+	fresh, err := svc.RotateAppWebhookSecret("order-api", "zhangwei")
 	if err != nil || fresh == old {
 		t.Fatal("secret did not rotate")
 	}
@@ -139,7 +139,7 @@ func TestCreateAppAndYAMLPreviewDiff(t *testing.T) {
 		EnableIngress:  true,
 		IngressHost:    "users.acme.dev",
 		IngressTLS:     true,
-	})
+	}, "zhangwei")
 	if err != nil {
 		t.Fatalf("CreateApp failed: %v", err)
 	}

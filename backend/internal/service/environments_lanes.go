@@ -315,9 +315,9 @@ func (s *KubeDockService) EnableAppEnvironment(appCode, envCode, actor string) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole == RoleViewer {
+	if !s.canWriteAppLocked(actor, appCode) || (envCode == "prod" && actorRole == RoleDeveloper) {
 		s.recordAuditLocked(actorName, actorRole, "enable_env", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "只读观察者无权启用环境")
-		return nil, errors.New("权限不足：只读观察者（Viewer）不能启用部署环境")
+		return nil, errors.New("权限不足：无法启用此部署环境")
 	}
 	app, ok := s.apps[appCode]
 	if !ok {
@@ -510,9 +510,9 @@ func (s *KubeDockService) endLaneOperation(code string) {
 func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCode, branch, image, actor string, liveK8s bool) (*Swimlane, error) {
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole == RoleViewer {
+	if !s.canWriteAppLocked(actor, appCode) {
 		s.mu.Unlock()
-		return nil, errors.New("权限不足：只读观察者不能部署到泳道")
+		return nil, errors.New("权限不足：无法部署该应用到泳道")
 	}
 	app, ok := s.apps[appCode]
 	if !ok {
@@ -525,6 +525,10 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		return nil, err
 	}
 	defer s.endLaneOperation(laneCode)
+	if actorRole != RolePlatformAdmin && lane.Owner != actorName {
+		s.mu.Unlock()
+		return nil, errors.New("权限不足，仅泳道负责人或管理员可以部署")
+	}
 	if liveK8s && s.k8sDeployer == nil {
 		s.mu.Unlock()
 		return nil, errors.New("当前未连接真实 K8s 集群，无法部署泳道")
@@ -625,6 +629,11 @@ func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 		return errors.New("权限不足：只读观察者不能销毁泳道")
 	}
 	snapshot, err := s.beginLaneOperationLocked(laneCode)
+	if err == nil && actorRole != RolePlatformAdmin && snapshot.Owner != actorName {
+		delete(s.activeLanes, laneCode)
+		s.mu.Unlock()
+		return errors.New("权限不足，仅泳道负责人或管理员可以删除")
+	}
 	k8s := s.k8sDeployer
 	s.mu.Unlock()
 	if err != nil {

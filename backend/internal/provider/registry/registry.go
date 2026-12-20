@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,30 +148,28 @@ func parseEndpoint(cfg Config) (parsedEndpoint, error) {
 		}
 	}
 
-	var scheme, host string
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return parsedEndpoint{}, fmt.Errorf("invalid registry endpoint: %w", err)
-		}
-		scheme = strings.ToLower(u.Scheme)
-		host = strings.TrimSpace(u.Host)
-		if scheme != "http" && scheme != "https" {
-			return parsedEndpoint{}, fmt.Errorf("unsupported registry scheme %q", u.Scheme)
-		}
-	} else {
-		trimmed := strings.TrimRight(raw, "/")
-		if idx := strings.Index(trimmed, "/"); idx != -1 {
-			host = trimmed[:idx]
-		} else {
-			host = trimmed
+	explicit := strings.Contains(raw, "://")
+	if !explicit {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.HasSuffix(u.Host, ":") || strings.Contains(u.Host, "%") {
+		return parsedEndpoint{}, errors.New("invalid registry endpoint: expected host[:port] with optional http(s) scheme")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return parsedEndpoint{}, errors.New("invalid registry port")
 		}
 	}
-
-	if host == "" {
-		return parsedEndpoint{}, errors.New("registry endpoint host is empty")
+	host := strings.ToLower(u.Host)
+	scheme := u.Scheme
+	if !explicit {
+		scheme = ""
 	}
-
+	if scheme == "http" && !cfg.Insecure && !isLocalHost(host) {
+		return parsedEndpoint{}, errors.New("insecure HTTP registry requires explicit opt-in")
+	}
 	if strings.EqualFold(host, "hub.docker.com") || strings.EqualFold(host, "docker.io") {
 		host = "index.docker.io"
 	}
@@ -234,7 +233,31 @@ func (p *OCIProvider) authenticator(cfg Config) authn.Authenticator {
 	return authn.Anonymous
 }
 
+func ValidateEndpoint(cfg Config) error {
+	_, err := parseEndpoint(cfg)
+	return err
+}
+
+type registryTransport struct {
+	base http.RoundTripper
+	ep   parsedEndpoint
+}
+
+func (t registryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	// go-containerregistry may try HTTP for private addresses independently of cfg.Insecure.
+	if r.URL.Scheme != "https" && !(t.ep.plainHTTP && r.URL.Host == t.ep.host) {
+		return nil, errors.New("registry transport refused insecure request")
+	}
+	if r.Header.Get("Authorization") != "" && r.URL.Host != t.ep.host && !(isDockerHubHost(t.ep.host) && r.URL.Host == "auth.docker.io") {
+		return nil, errors.New("registry credential host mismatch")
+	}
+	return t.base.RoundTrip(r)
+}
+
 func (p *OCIProvider) roundTripper(ep parsedEndpoint) http.RoundTripper {
+	return registryTransport{base: p.baseTransport(ep), ep: ep}
+}
+func (p *OCIProvider) baseTransport(ep parsedEndpoint) http.RoundTripper {
 	if p.BaseTransport != nil {
 		return p.BaseTransport
 	}
@@ -821,60 +844,40 @@ func looksLikeRegistryHost(segment string) bool {
 }
 
 func (p *OCIProvider) resolveRepository(cfg Config, repository string) (name.Repository, parsedEndpoint, error) {
-	rawRepo := strings.Trim(strings.TrimSpace(repository), "/")
-	if rawRepo == "" {
-		return name.Repository{}, parsedEndpoint{}, errors.New("repository is required")
-	}
-
-	// Allow callers to pass a fully-qualified repository even if cfg.Endpoint is empty.
-	firstSeg, rest, hasSlash := strings.Cut(rawRepo, "/")
-	if hasSlash && looksLikeRegistryHost(firstSeg) {
-		epCfg := cfg
-		if strings.TrimSpace(epCfg.Endpoint) == "" {
-			epCfg.Endpoint = firstSeg
-		}
-		ep, err := parseEndpoint(epCfg)
-		if err != nil {
-			return name.Repository{}, parsedEndpoint{}, err
-		}
-		// If the repository host differs from cfg.Endpoint host, respect the explicit host in repository.
-		if !strings.EqualFold(firstSeg, ep.host) {
-			epCfg.Endpoint = firstSeg
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.Endpoint)), "http://") {
-				epCfg.Endpoint = "http://" + firstSeg
-			}
-			ep, err = parseEndpoint(epCfg)
-			if err != nil {
-				return name.Repository{}, parsedEndpoint{}, err
-			}
-		}
-		full := fmt.Sprintf("%s/%s", ep.host, strings.Trim(rest, "/"))
-		repoRef, err := name.NewRepository(full, p.nameOptions(ep)...)
-		if err != nil {
-			return name.Repository{}, parsedEndpoint{}, sanitizeError(err, cfg)
-		}
-		return repoRef, ep, nil
-	}
-
 	ep, err := parseEndpoint(cfg)
 	if err != nil {
 		return name.Repository{}, parsedEndpoint{}, err
 	}
-
-	repoPath := rawRepo
-	ns := strings.Trim(strings.TrimSpace(cfg.Namespace), "/")
-	if !strings.Contains(repoPath, "/") {
-		if ns != "" {
+	repoPath := strings.TrimSpace(repository)
+	if repoPath == "" || strings.HasPrefix(repoPath, "/") || strings.ContainsAny(repoPath, "@?#\\") || strings.Contains(repoPath, "//") {
+		return name.Repository{}, parsedEndpoint{}, errors.New("invalid repository path")
+	}
+	first, rest, slash := strings.Cut(repoPath, "/")
+	if slash && (looksLikeRegistryHost(first) || strings.EqualFold(first, ep.host)) {
+		candidate, err := parseEndpoint(Config{Endpoint: first})
+		if err != nil || candidate.host != ep.host {
+			return name.Repository{}, parsedEndpoint{}, errors.New("repository host must match registry endpoint")
+		}
+		repoPath = rest
+	} else if !slash {
+		if ns := strings.Trim(strings.TrimSpace(cfg.Namespace), "/"); ns != "" {
 			repoPath = ns + "/" + repoPath
 		} else if isDockerHubHost(ep.host) {
 			repoPath = "library/" + repoPath
 		}
 	}
-
+	for _, segment := range strings.Split(repoPath, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return name.Repository{}, parsedEndpoint{}, errors.New("invalid repository path")
+		}
+	}
 	full := fmt.Sprintf("%s/%s", ep.host, repoPath)
 	repoRef, err := name.NewRepository(full, p.nameOptions(ep)...)
 	if err != nil {
 		return name.Repository{}, parsedEndpoint{}, sanitizeError(err, cfg)
+	}
+	if repoRef.RegistryStr() != ep.host {
+		return name.Repository{}, parsedEndpoint{}, errors.New("registry host mismatch")
 	}
 	return repoRef, ep, nil
 }
@@ -908,6 +911,9 @@ func (p *OCIProvider) resolveImageReference(cfg Config, imageRef string) (name.R
 	parsed, err := name.ParseReference(fullRef, p.nameOptions(ep)...)
 	if err != nil {
 		return nil, parsedEndpoint{}, sanitizeError(err, cfg)
+	}
+	if parsed.Context().RegistryStr() != ep.host {
+		return nil, parsedEndpoint{}, errors.New("registry host mismatch")
 	}
 	return parsed, ep, nil
 }

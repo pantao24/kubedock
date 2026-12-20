@@ -58,7 +58,12 @@ func TestSanitizeDSN(t *testing.T) {
 		wantPart  string
 	}{
 		{
-			name:      "url format redacts password",
+			name: "query password", in: "postgres://user@db/one?password=first%20secret&password=secondsecret&sslmode=require", forbidden: "secret", wantPart: "password=REDACTED",
+		},
+		{name: "quoted password", in: `host=db password='secret with spaces' user=alice`, forbidden: "spaces", wantPart: "password=REDACTED user=alice"},
+		{name: "escaped quotes", in: `password = 'foo\' bar quux' dbname=db`, forbidden: "quux", wantPart: "password=REDACTED"},
+		{name: "double quotes", in: `password="foo bar"`, forbidden: "bar", wantPart: "password=REDACTED"},
+		{name: "url format redacts password",
 			in:        "postgres://kubedock:super_secret_pw@localhost:5432/kubedock?sslmode=disable",
 			forbidden: "super_secret_pw",
 			wantPart:  "REDACTED",

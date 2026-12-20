@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch, rollbackRelease } from "@/lib/api";
+
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useGovernance } from "@/components/UserContext";
 import Link from "next/link";
@@ -25,8 +27,8 @@ function ReleasesListContent() {
 
   const loadData = useCallback(async () => {
     const [relRes, appsRes] = await Promise.all([
-      fetch(`${API_BASE}/releases`).then((r) => r.json()),
-      fetch(`${API_BASE}/apps`).then((r) => r.json()).catch(() => ({ apps: [] })),
+      apiFetch(`${API_BASE}/releases`).then((r) => r.json()),
+      apiFetch(`${API_BASE}/apps`).then((r) => r.json()).catch(() => ({ apps: [] })),
     ]);
     setReleases(relRes.releases || []);
     setApps(appsRes.apps || []);
@@ -45,11 +47,15 @@ function ReleasesListContent() {
     }
   };
 
+  const [rollbackError, setRollbackError] = useState("");
   const handleRollback = async (id: number) => {
     setLoadingId(id);
+    setRollbackError("");
     try {
-      await fetch(`${API_BASE}/releases/${id}/rollback`, { method: "POST", headers: actorHeaders() });
-      await loadData();
+      await rollbackRelease(id, actorHeaders());
+      await loadData().catch(() => setRollbackError("回滚已完成，发布列表刷新失败，请手动刷新。"));
+    } catch (err) {
+      setRollbackError(err instanceof Error ? err.message : "回滚请求失败，请核对发布记录。");
     } finally {
       setLoadingId(null);
     }
@@ -66,6 +72,7 @@ function ReleasesListContent() {
 
   return (
     <div className="space-y-5">
+      {rollbackError && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-300">{rollbackError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           {appFilter !== "all" && (
@@ -193,7 +200,7 @@ function ReleasesListContent() {
                   </Link>
                   <button
                     onClick={() => handleRollback(rel.id)}
-                    disabled={loadingId === rel.id}
+                    disabled={loadingId !== null}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />

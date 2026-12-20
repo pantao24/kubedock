@@ -287,19 +287,6 @@ func (s *KubeDockService) seedGovernanceData() {
 	s.nextAuditID = 5
 }
 
-func (s *KubeDockService) resolveActorLocked(actor string) (string, Role) {
-	trimmed := strings.TrimSpace(actor)
-	if trimmed == "" {
-		return "张伟", RolePlatformAdmin
-	}
-	for _, m := range s.members {
-		if m.DisplayName == trimmed || m.Username == trimmed {
-			return m.DisplayName, m.Role
-		}
-	}
-	return trimmed, RoleDeveloper
-}
-
 func (s *KubeDockService) recordAuditLocked(actor string, role Role, action, resource, status, detail string) {
 	item := AuditLog{
 		ID:        s.nextAuditID,
@@ -397,6 +384,12 @@ func (s *KubeDockService) AddMember(actor, username, displayName, email string, 
 		s.recordAuditLocked(actorName, actorRole, "add_member", "member/"+username, "blocked", "越权拦截：非平台管理员尝试分配成员角色")
 		return nil, errors.New("权限不足：仅平台管理员（Platform Admin）可管理成员与角色权限")
 	}
+	username, displayName = strings.TrimSpace(username), strings.TrimSpace(displayName)
+	for _, m := range s.members {
+		if m.Username == username || m.DisplayName == displayName || m.Username == displayName || m.DisplayName == username {
+			return nil, errors.New("账号或姓名已存在")
+		}
+	}
 	if strings.TrimSpace(scope) == "" {
 		scope = "*"
 	}
@@ -441,6 +434,7 @@ func (s *KubeDockService) DeleteMember(actor string, id int64) error {
 	}
 	for i, m := range s.members {
 		if m.ID == id {
+			s.revokeSessionsLocked(id)
 			s.members = append(s.members[:i], s.members[i+1:]...)
 			s.recordAuditLocked(actorName, actorRole, "delete_member", "member/"+m.DisplayName, "allowed", fmt.Sprintf("移除成员「%s」的平台权限", m.DisplayName))
 			s.persistAsyncLocked()
@@ -546,6 +540,9 @@ func (s *KubeDockService) ListApprovals() []ApprovalItem {
 		}
 	}
 
+	if !s.auth.demo {
+		return out
+	}
 	// Demo approval tickets
 	for _, d := range s.demoApprovals {
 		cp := d
@@ -560,6 +557,9 @@ func (s *KubeDockService) DecideDemoApproval(id, actor string, approved bool, co
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 
+	if !s.auth.demo {
+		return nil, errors.New("严格模式已关闭演示审批")
+	}
 	for i := range s.demoApprovals {
 		item := &s.demoApprovals[i]
 		if item.ID != id {

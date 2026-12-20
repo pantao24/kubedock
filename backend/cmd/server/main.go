@@ -28,6 +28,12 @@ func main() {
 	cdDeployer := cd.NewMockDeployer()
 	svc := service.NewKubeDockService(ciRunner, cdDeployer, hub)
 
+	if err := svc.ValidateSecurityConfig(); err != nil {
+		log.Fatal(err)
+	}
+	if svc.DemoAuthEnabled() {
+		log.Print("[security] demo login and identity headers enabled. Use only in a trusted local environment")
+	}
 	// 1. Auto-connect PostgreSQL if DATABASE_URL or local dev Postgres is reachable
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" && os.Getenv("KUBEDOCK_DISABLE_DB") != "1" {
@@ -37,11 +43,14 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		store, err := db.NewPostgresStore(ctx, dsn)
 		if err != nil {
+			if !svc.DemoAuthEnabled() {
+				log.Fatal("[postgres] connection failed in strict mode")
+			}
 			log.Printf("[postgres] unavailable (%v) — falling back to in-memory mode", err)
 		} else {
 			if mErr := svc.AttachStore(ctx, store, db.SanitizeDSN(dsn)); mErr != nil {
-				log.Printf("[postgres] migration/load warning (%v) — falling back to in-memory mode", mErr)
 				store.Close()
+				log.Fatalf("[postgres] cannot load state: %v", mErr)
 			} else {
 				defer store.Close()
 				log.Printf("[postgres] CONNECTED & migrated (%s)", db.SanitizeDSN(dsn))

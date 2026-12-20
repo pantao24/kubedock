@@ -36,7 +36,7 @@ flowchart LR
 make dev
 ```
 
-Open http://localhost:3000. The backend uses local mock engines unless configured for live infrastructure.
+Open http://localhost:3000. The backend attempts to discover local PostgreSQL and Kubernetes. Local and Compose setups default to demo login. Anyone with access can impersonate an active member through a username or `X-KubeDock-User`. Use isolated development infrastructure only. Set `KUBEDOCK_DISABLE_K8S=1` to disable cluster discovery.
 
 ### Full-stack Docker Compose
 
@@ -49,6 +49,10 @@ POSTGRES_PASSWORD=change-me docker compose up --build
 Open http://localhost:3000. The API listens on :8080 and the local registry on :5001.
 
 ### Kubernetes with Helm
+
+Helm defaults to strict authentication. Before installing, create the namespace and an existing Secret named `kubedock-auth` (or set `backend.authSecret`). Its `secret-key` must be a stable high-entropy value of at least 32 bytes. Its `password-hashes` must be a JSON object mapping active member usernames to bcrypt hashes. Bootstrap the initial administrator using the username `zhangwei`. Back up the key separately and reuse it on upgrades. Configure TLS and `backend.allowedOrigins` (default `https://<ingress.host>`). See the [setup example](README_ZH.md#kubernetes-helm-部署).
+
+Outside Helm, set `KUBEDOCK_DEMO_AUTH=false`, `KUBEDOCK_SECRET_KEY`, `KUBEDOCK_PASSWORD_HASHES` and `KUBEDOCK_ALLOWED_ORIGINS`. The built-in demo encryption key is public and suitable only for fictitious credentials. The API uses `POST /api/v1/auth/login` with JSON fields `username` and `password`, `GET /api/v1/auth/me` and `POST /api/v1/auth/logout`. Use a single backend replica. Sessions expire after eight hours or a restart.
 
 ```sh
 helm install kubedock ./deploy/helm/kubedock \

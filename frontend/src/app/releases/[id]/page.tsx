@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch, rollbackRelease } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import { useGovernance } from "@/components/UserContext";
 import Link from "next/link";
@@ -26,7 +28,7 @@ export default function ReleaseDetailPage() {
 
   useEffect(() => {
     if (!id) return;
-    fetch(`${API_BASE}/releases/${id}`)
+    apiFetch(`${API_BASE}/releases/${id}`)
       .then((r) => {
         if (!r.ok) {
           setNotFound(true);
@@ -40,18 +42,16 @@ export default function ReleaseDetailPage() {
       .catch(() => setNotFound(true));
   }, [id]);
 
+  const [rollbackError, setRollbackError] = useState("");
   const handleRollback = async () => {
     if (!detail) return;
     setRollingBack(true);
+    setRollbackError("");
     try {
-      const res = await fetch(`${API_BASE}/releases/${detail.id}/rollback`, {
-        method: "POST",
-        headers: actorHeaders(),
-      });
-      const rec = await res.json();
-      if (res.ok && rec.id) {
-        router.push(`/releases/${rec.id}`);
-      }
+      const rec = await rollbackRelease(detail.id, actorHeaders());
+      router.push(`/releases/${rec.id}`);
+    } catch (err) {
+      setRollbackError(err instanceof Error ? err.message : "回滚请求失败，请核对发布记录。");
     } finally {
       setRollingBack(false);
     }
@@ -81,6 +81,7 @@ export default function ReleaseDetailPage() {
 
   return (
     <div className="space-y-6">
+      {rollbackError && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-300">{rollbackError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-400">
           <Link href="/releases" className="inline-flex items-center gap-1 hover:text-sky-300">

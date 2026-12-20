@@ -5,18 +5,20 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/kubedock/kubedock/internal/provider/registry"
 )
 
 type ClusterConfig struct {
-	ID             int64     `json:"id"`
-	Name           string    `json:"name"`
-	Environment    string    `json:"environment"` // dev / prod / staging
-	APIServer      string    `json:"api_server"`
-	K8sVersion     string    `json:"k8s_version"`
-	NodeCount      int       `json:"node_count"`
-	Status         string    `json:"status"` // connected / warning
-	AuthMasked     string    `json:"auth_masked"`
-	LastCheckedAt  time.Time `json:"last_checked_at"`
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	Environment   string    `json:"environment"` // dev / prod / staging
+	APIServer     string    `json:"api_server"`
+	K8sVersion    string    `json:"k8s_version"`
+	NodeCount     int       `json:"node_count"`
+	Status        string    `json:"status"` // connected / warning
+	AuthMasked    string    `json:"auth_masked"`
+	LastCheckedAt time.Time `json:"last_checked_at"`
 }
 
 type RegistryConfig struct {
@@ -73,13 +75,7 @@ type ReleaseDetail struct {
 	Diagnostic ReleaseDiagnostic `json:"diagnostic"`
 }
 
-func maskSecret(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) <= 6 {
-		return "••••••••"
-	}
-	return trimmed[:3] + "••••••" + trimmed[len(trimmed)-3:]
-}
+func maskSecret(_ string) string { return "••••••••" }
 
 func (s *KubeDockService) seedPlatformResources() {
 	now := time.Now()
@@ -220,6 +216,7 @@ func (s *KubeDockService) DeleteCluster(id int64) error {
 	for i, c := range s.clusters {
 		if c.ID == id {
 			s.clusters = append(s.clusters[:i], s.clusters[i+1:]...)
+			s.persistAsyncLocked()
 			return nil
 		}
 	}
@@ -263,6 +260,9 @@ func (s *KubeDockService) AddRegistry(name, vendor, endpoint, namespace, usernam
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(endpoint) == "" {
 		return nil, errors.New("仓库名称和地址不能为空")
 	}
+	if err := registry.ValidateEndpoint(registry.Config{Endpoint: endpoint, Vendor: vendor}); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(vendor) == "" {
 		vendor = "generic"
 	}
@@ -295,6 +295,8 @@ func (s *KubeDockService) DeleteRegistry(id int64) error {
 	for i, r := range s.registries {
 		if r.ID == id {
 			s.registries = append(s.registries[:i], s.registries[i+1:]...)
+			delete(s.registrySecrets, id)
+			s.persistAsyncLocked()
 			return nil
 		}
 	}
@@ -362,6 +364,7 @@ func (s *KubeDockService) DeleteGitCredential(id int64) error {
 	for i, g := range s.gitCreds {
 		if g.ID == id {
 			s.gitCreds = append(s.gitCreds[:i], s.gitCreds[i+1:]...)
+			s.persistAsyncLocked()
 			return nil
 		}
 	}
@@ -412,6 +415,8 @@ func (s *KubeDockService) DeleteNotification(id int64) error {
 	for i, n := range s.notifications {
 		if n.ID == id {
 			s.notifications = append(s.notifications[:i], s.notifications[i+1:]...)
+			delete(s.notifySecrets, id)
+			s.persistAsyncLocked()
 			return nil
 		}
 	}

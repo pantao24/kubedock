@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -43,7 +45,7 @@ const TABS = [
 export default function SettingsSectionPage() {
   const params = useParams<{ section: string }>();
   const section = params?.section || "environments";
-  const { actorHeaders } = useGovernance();
+  const { actorHeaders, currentUser, demoAuthEnabled } = useGovernance();
 
   const [envCatalog, setEnvCatalog] = useState<EnvironmentTemplate[]>([]);
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
@@ -104,11 +106,11 @@ export default function SettingsSectionPage() {
   const loadAll = useCallback(async () => {
     try {
       const [eRes, cRes, rRes, gRes, nRes] = await Promise.all([
-        fetch(`${API_BASE}/environments/catalog`).then((r) => r.json()),
-        fetch(`${API_BASE}/clusters`).then((r) => r.json()),
-        fetch(`${API_BASE}/registries`).then((r) => r.json()),
-        fetch(`${API_BASE}/git-credentials`).then((r) => r.json()),
-        fetch(`${API_BASE}/notifications`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/environments/catalog`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/clusters`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/registries`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/git-credentials`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/notifications`).then((r) => r.json()),
       ]);
       setEnvCatalog(eRes.environments || []);
       setClusters(cRes.clusters || []);
@@ -129,10 +131,10 @@ export default function SettingsSectionPage() {
 
   const handleTest = async (url: string) => {
     setTestBanner(null);
-    const res = await fetch(url, { method: "POST" });
-    if (res.ok) {
-      setTestBanner(await res.json());
-    }
+    const res = await apiFetch(url, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) setTestBanner(data);
+    else setErrorBanner(data.error || "测试失败，请核对权限。");
   };
 
   const handleBrowseTags = async (regId: number, repoName: string) => {
@@ -140,7 +142,7 @@ export default function SettingsSectionPage() {
     setBrowseError("");
     setBrowseTags([]);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_BASE}/registries/${regId}/tags?repo=${encodeURIComponent(repoName)}&limit=10`
       );
       const data = await res.json().catch(() => ({}));
@@ -156,7 +158,7 @@ export default function SettingsSectionPage() {
 
   const handleDelete = async (url: string) => {
     setErrorBanner("");
-    const res = await fetch(url, { method: "DELETE", headers: actorHeaders() });
+    const res = await apiFetch(url, { method: "DELETE", headers: actorHeaders() });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       setErrorBanner(data.error || "删除操作被拒绝");
@@ -168,7 +170,7 @@ export default function SettingsSectionPage() {
   const handleCreateEnvTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorBanner("");
-    const res = await fetch(`${API_BASE}/environments/catalog`, {
+    const res = await apiFetch(`${API_BASE}/environments/catalog`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -196,26 +198,29 @@ export default function SettingsSectionPage() {
 
   const handleCreateCluster = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`${API_BASE}/clusters`, {
+    const res = await apiFetch(`${API_BASE}/clusters`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         name: cName,
         environment: cEnv,
         api_server: cServer,
-        kubeconfig: cKubeconfig || "demo-kubeconfig-content",
+        kubeconfig: cKubeconfig || (demoAuthEnabled ? "demo-kubeconfig-content" : ""),
       }),
     });
-    if (res.ok) {
-      setShowForm(false);
-      setCKubeconfig("");
-      await loadAll();
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErrorBanner(data.error || "保存失败，请核对配置和权限。");
+      return;
     }
+    setShowForm(false);
+    setCKubeconfig("");
+    await loadAll();
   };
 
   const handleCreateRegistry = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`${API_BASE}/registries`, {
+    const res = await apiFetch(`${API_BASE}/registries`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -224,19 +229,22 @@ export default function SettingsSectionPage() {
         endpoint: rEndpoint,
         namespace: rNamespace,
         username: rUser,
-        password: rPass || "demo-secret-password",
+        password: rPass || (demoAuthEnabled ? "demo-secret-password" : ""),
       }),
     });
-    if (res.ok) {
-      setShowForm(false);
-      setRPass("");
-      await loadAll();
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErrorBanner(data.error || "保存失败，请核对配置和权限。");
+      return;
     }
+    setShowForm(false);
+    setRPass("");
+    await loadAll();
   };
 
   const handleCreateGit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`${API_BASE}/git-credentials`, {
+    const res = await apiFetch(`${API_BASE}/git-credentials`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -244,19 +252,22 @@ export default function SettingsSectionPage() {
         provider: gProvider,
         base_url: gBaseURL,
         username: gUser,
-        token: gToken || "demo-pat-token",
+        token: gToken || (demoAuthEnabled ? "demo-pat-token" : ""),
       }),
     });
-    if (res.ok) {
-      setShowForm(false);
-      setGToken("");
-      await loadAll();
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErrorBanner(data.error || "保存失败，请核对配置和权限。");
+      return;
     }
+    setShowForm(false);
+    setGToken("");
+    await loadAll();
   };
 
   const handleCreateNotify = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`${API_BASE}/notifications`, {
+    const res = await apiFetch(`${API_BASE}/notifications`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -266,11 +277,18 @@ export default function SettingsSectionPage() {
         events: ["approval_required", "deploy_succeeded", "deploy_failed"],
       }),
     });
-    if (res.ok) {
-      setShowForm(false);
-      await loadAll();
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErrorBanner(data.error || "保存失败，请核对配置和权限。");
+      return;
     }
+    setShowForm(false);
+    await loadAll();
   };
+
+  if (!demoAuthEnabled && currentUser?.role !== "platform_admin" && section !== "environments") {
+    return <p role="alert" className="p-4 text-sm text-amber-300">仅平台管理员可以查看此配置。</p>;
+  }
 
   return (
     <div className="space-y-6">
@@ -279,7 +297,7 @@ export default function SettingsSectionPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-white">基础设施与平台设置</h1>
           <p className="mt-1 text-xs text-slate-400">
-            全局一次接入 K8s 集群、镜像仓库、Git 凭据与告警机器人，所有应用均可直接复用（凭据全程加密脱敏）。
+            平台管理员可维护集群、镜像仓库、Git 凭据与通知渠道。仓库密码与通知地址以密文保存到数据库快照。
           </p>
         </div>
         <button

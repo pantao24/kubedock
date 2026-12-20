@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -58,11 +60,11 @@ export default function AppsOverviewPage() {
   const loadData = async () => {
     try {
       const [appsRes, projRes, teamsRes, runsRes, relRes] = await Promise.all([
-        fetch(`${API_BASE}/apps`).then((r) => r.json()),
-        fetch(`${API_BASE}/projects`).then((r) => r.json()),
-        fetch(`${API_BASE}/teams`).then((r) => r.json()).catch(() => ({ teams: [] })),
-        fetch(`${API_BASE}/runs`).then((r) => r.json()),
-        fetch(`${API_BASE}/releases`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/apps`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/projects`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/teams`).then((r) => r.json()).catch(() => ({ teams: [] })),
+        apiFetch(`${API_BASE}/runs`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/releases`).then((r) => r.json()),
       ]);
       setApps(appsRes.apps || []);
       setProjects(projRes.projects || []);

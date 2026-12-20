@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -89,7 +91,7 @@ export default function TriggerRunModal({
     setError("");
     try {
       const effectiveMode = execMode !== "mock" && runtimeStatus?.k8s_connected ? execMode : "mock";
-      const res = await fetch(`${API_BASE}/apps/${encodeURIComponent(app.code)}/runs`, {
+      const res = await apiFetch(`${API_BASE}/apps/${encodeURIComponent(app.code)}/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...actorHeaders() },
         body: JSON.stringify({
@@ -120,7 +122,7 @@ export default function TriggerRunModal({
     setError("");
     setDirectLogs([]);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_BASE}/apps/${encodeURIComponent(app.code)}/environments/${encodeURIComponent(envCode)}/deploy-live`,
         {
           method: "POST",

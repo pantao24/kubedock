@@ -38,35 +38,39 @@ type LiveDeployResult struct {
 }
 
 type persistedSnapshot struct {
-	Apps              map[string]*AppSummary `json:"apps"`
-	Artifacts         []Artifact             `json:"artifacts"`
-	Releases          []ReleaseRecord        `json:"releases"`
-	Clusters          []ClusterConfig        `json:"clusters"`
-	Registries        []RegistryConfig       `json:"registries"`
-	GitCreds          []GitCredential        `json:"git_creds"`
-	Notifications     []NotificationChannel  `json:"notifications"`
-	Projects          []Project              `json:"projects"`
-	Teams             []Team                 `json:"teams"`
-	Members           []TeamMember           `json:"members"`
-	EnvCatalog        []EnvironmentTemplate  `json:"env_catalog"`
-	Swimlanes         []Swimlane             `json:"swimlanes"`
-	Freeze            FreezeWindowState      `json:"freeze"`
-	DemoApprovals     []ApprovalItem         `json:"demo_approvals"`
-	AuditLogs         []AuditLog             `json:"audit_logs"`
-	WebhookSecrets    map[string]string      `json:"webhook_secrets,omitempty"`
-	WebhookDeliveries []WebhookDelivery      `json:"webhook_deliveries,omitempty"`
-	NextAppID         int64                  `json:"next_app_id"`
-	NextRunID         int64                  `json:"next_run_id"`
-	NextArtID         int64                  `json:"next_art_id"`
-	NextRelID         int64                  `json:"next_rel_id"`
-	NextClusterID     int64                  `json:"next_cluster_id"`
-	NextRegistryID    int64                  `json:"next_registry_id"`
-	NextGitID         int64                  `json:"next_git_id"`
-	NextNotifyID      int64                  `json:"next_notify_id"`
-	NextProjectID     int64                  `json:"next_project_id"`
-	NextMemberID      int64                  `json:"next_member_id"`
-	NextAuditID       int64                  `json:"next_audit_id"`
-	NextLaneID        int64                  `json:"next_lane_id"`
+	Apps             map[string]*AppSummary `json:"apps"`
+	Artifacts        []Artifact             `json:"artifacts"`
+	Releases         []ReleaseRecord        `json:"releases"`
+	Clusters         []ClusterConfig        `json:"clusters"`
+	Registries       []RegistryConfig       `json:"registries"`
+	GitCreds         []GitCredential        `json:"git_creds"`
+	Notifications    []NotificationChannel  `json:"notifications"`
+	Projects         []Project              `json:"projects"`
+	Teams            []Team                 `json:"teams"`
+	Members          []TeamMember           `json:"members"`
+	EnvCatalog       []EnvironmentTemplate  `json:"env_catalog"`
+	Swimlanes        []Swimlane             `json:"swimlanes"`
+	Freeze           FreezeWindowState      `json:"freeze"`
+	DemoApprovals    []ApprovalItem         `json:"demo_approvals"`
+	AuditLogs        []AuditLog             `json:"audit_logs"`
+	EncryptedSecrets string                 `json:"encrypted_secrets,omitempty"`
+	NextDeliveryID   int64                  `json:"next_delivery_id"`
+	DeliveryKeys     []deliveryKey          `json:"delivery_keys,omitempty"`
+	// Legacy input only. Never populated when encoding state.
+	WebhookSecrets    map[string]string `json:"webhook_secrets,omitempty"`
+	WebhookDeliveries []WebhookDelivery `json:"webhook_deliveries,omitempty"`
+	NextAppID         int64             `json:"next_app_id"`
+	NextRunID         int64             `json:"next_run_id"`
+	NextArtID         int64             `json:"next_art_id"`
+	NextRelID         int64             `json:"next_rel_id"`
+	NextClusterID     int64             `json:"next_cluster_id"`
+	NextRegistryID    int64             `json:"next_registry_id"`
+	NextGitID         int64             `json:"next_git_id"`
+	NextNotifyID      int64             `json:"next_notify_id"`
+	NextProjectID     int64             `json:"next_project_id"`
+	NextMemberID      int64             `json:"next_member_id"`
+	NextAuditID       int64             `json:"next_audit_id"`
+	NextLaneID        int64             `json:"next_lane_id"`
 }
 
 // AttachStore connects a real PostgreSQL store, runs migrations, and loads existing state (or persists initial seed).
@@ -90,9 +94,55 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		if snap.Apps == nil {
 			return errors.New("invalid control plane snapshot: missing apps")
 		}
+		secrets := snapshotSecrets{map[string]string{}, map[int64]string{}, map[int64]string{}}
+		migrate := len(snap.WebhookSecrets) > 0
+		if snap.EncryptedSecrets != "" {
+			secrets, err = s.openSecrets(snap.EncryptedSecrets)
+			if err != nil {
+				return err
+			}
+		} else if snap.WebhookSecrets != nil {
+			secrets.Webhooks = snap.WebhookSecrets
+		}
 		for code, app := range snap.Apps {
 			if app == nil {
 				return fmt.Errorf("invalid control plane snapshot: missing app %q", code)
+			}
+			clean := ci.SanitizeRepository(app.RepoURL)
+			if clean != app.RepoURL {
+				app.RepoURL = clean
+				migrate = true
+			}
+			for i := range app.Environments {
+				env := &app.Environments[i]
+				for _, v := range env.Manifest.EnvVars {
+					if v.IsSecret && v.Value != "" {
+						migrate = true
+					}
+				}
+				env.Manifest.EnvVars = sanitizeEnvVars(env.Manifest.EnvVars)
+			}
+		}
+		for i := range snap.Notifications {
+			ch := &snap.Notifications[i]
+			if ch.WebhookURL != "" && !notify.IsPlaceholderWebhook(ch.WebhookURL) {
+				secrets.Notifications[ch.ID] = ch.WebhookURL
+				ch.WebhookURL = maskSecret(ch.WebhookURL)
+				migrate = true
+			}
+		}
+		if migrate {
+			snap.WebhookSecrets = nil
+			snap.EncryptedSecrets, err = s.sealSecrets(secrets)
+			if err != nil {
+				return err
+			}
+			raw, err = json.Marshal(snap)
+			if err != nil {
+				return err
+			}
+			if err = store.SaveState(ctx, controlPlaneStateKey, raw); err != nil {
+				return fmt.Errorf("migrate snapshot secrets: %w", err)
 			}
 		}
 		s.mu.Lock()
@@ -100,9 +150,12 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		s.store = store
 		s.postgresDSNMasked = maskedDSN
 		s.apps = snap.Apps
-		if snap.WebhookSecrets != nil {
-			s.webhookSecrets = snap.WebhookSecrets
+		s.webhookSecrets, s.registrySecrets, s.notifySecrets = secrets.Webhooks, secrets.Registries, secrets.Notifications
+		s.nextDeliveryID = max(1, snap.NextDeliveryID)
+		for _, d := range snap.WebhookDeliveries {
+			s.nextDeliveryID = max(s.nextDeliveryID, d.ID+1)
 		}
+		s.deliveryKeys = snap.DeliveryKeys
 		s.webhookDeliveries = snap.WebhookDeliveries
 		s.artifacts = snap.Artifacts
 		s.releases = snap.Releases
@@ -126,7 +179,7 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		}
 		hasWangfang := false
 		for i := range s.members {
-			if s.members[i].Status == "" {
+			if s.members[i].Status == "" && snap.Teams == nil {
 				s.members[i].Status = "active"
 			}
 			if s.members[i].Username == "wangfang" {
@@ -307,6 +360,10 @@ func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
 }
 
 func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
+	encoded, err := s.sealSecrets(snapshotSecrets{s.webhookSecrets, s.registrySecrets, s.notifySecrets})
+	if err != nil {
+		return nil, err
+	}
 	snap := persistedSnapshot{
 		Apps:              s.apps,
 		Artifacts:         s.artifacts,
@@ -323,7 +380,9 @@ func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
 		Freeze:            s.freeze,
 		DemoApprovals:     s.demoApprovals,
 		AuditLogs:         s.auditLogs,
-		WebhookSecrets:    s.webhookSecrets,
+		EncryptedSecrets:  encoded,
+		NextDeliveryID:    s.nextDeliveryID,
+		DeliveryKeys:      s.deliveryKeys,
 		WebhookDeliveries: s.webhookDeliveries,
 		NextAppID:         s.nextAppID,
 		NextRunID:         s.nextRunID,
@@ -444,17 +503,16 @@ func toReleaseRow(r ReleaseRecord) db.ReleaseSnapshotRow {
 func (s *KubeDockService) buildRegistryProviderConfigLocked(id int64) (registry.Config, *RegistryConfig, error) {
 	for i := range s.registries {
 		if s.registries[i].ID == id {
-			r := &s.registries[i]
+			r := s.registries[i]
 			pw := s.registrySecrets[id]
-			insecure := strings.HasPrefix(r.Endpoint, "http://") || strings.Contains(r.Endpoint, "localhost") || strings.Contains(r.Endpoint, "127.0.0.1")
+
 			return registry.Config{
 				Vendor:    r.Vendor,
 				Endpoint:  r.Endpoint,
 				Namespace: r.Namespace,
 				Username:  r.Username,
 				Password:  pw,
-				Insecure:  insecure,
-			}, r, nil
+			}, &r, nil
 		}
 	}
 	return registry.Config{}, nil, fmt.Errorf("registry %d not found", id)
@@ -584,10 +642,10 @@ func (s *KubeDockService) TestClusterLive(ctx context.Context, id int64) (*TestR
 func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode, image, actor string, strategyOverride cd.Strategy) (*LiveDeployResult, error) {
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole == RoleViewer {
-		s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "只读观察者无权执行发布")
+	if !s.canWriteAppLocked(actor, appCode) {
+		s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "无权执行该应用发布")
 		s.mu.Unlock()
-		return nil, errors.New("权限不足：只读观察者（Viewer）不能执行环境发布")
+		return nil, errors.New("权限不足：不能执行该应用的环境发布")
 	}
 	if envCode == "prod" {
 		if actorRole == RoleDeveloper {
@@ -787,7 +845,7 @@ func (s *KubeDockService) GetEnvPodLogs(ctx context.Context, appCode, envCode, p
 	if k8s == nil {
 		return "", errors.New("当前未连接真实 K8s 集群，无法读取实时 Pod 日志")
 	}
-	return k8s.GetPodLogs(ctx, ns, podName, tailLines)
+	return k8s.GetPodLogs(ctx, ns, appCode, podName, tailLines)
 }
 
 // --- Real Webhook Notifications ---

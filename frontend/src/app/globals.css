@@ -109,13 +109,16 @@ html[data-theme="light"] .hover\:text-slate-200:hover {
 /* Semantic accent colors for crisp contrast on white */
 html[data-theme="light"] .text-sky-200,
 html[data-theme="light"] .text-sky-300,
-html[data-theme="light"] .text-sky-400 {
-  color: #0284c7;
+html[data-theme="light"] .text-sky-400,
+html[data-theme="light"] .text-sky-500 {
+  color: #075985;
 }
 
 html[data-theme="light"] .text-emerald-300,
-html[data-theme="light"] .text-emerald-400 {
-  color: #059669;
+html[data-theme="light"] .text-emerald-400,
+html[data-theme="light"] .text-emerald-200,
+html[data-theme="light"] .text-emerald-500 {
+  color: #065f46;
 }
 
 html[data-theme="light"] .text-indigo-200,

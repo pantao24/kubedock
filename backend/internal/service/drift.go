@@ -69,8 +69,8 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
 	blocked := ""
-	if role == RoleViewer {
-		blocked = "只读观察者无权同步配置"
+	if !s.canWriteAppLocked(actor, appCode) {
+		blocked = "当前用户无权同步配置"
 	} else if envCode == "prod" && role == RoleDeveloper {
 		blocked = "Developer 无权同步生产环境"
 	} else if envCode == "prod" && s.freeze.Enabled {
@@ -136,8 +136,8 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
-	if role == RoleViewer || envCode == "prod" && role == RoleDeveloper {
-		reason := "只读观察者无权吸收线上配置"
+	if !s.canWriteAppLocked(actor, appCode) || envCode == "prod" && role == RoleDeveloper {
+		reason := "当前用户无权吸收线上配置"
 		if role == RoleDeveloper {
 			reason = "Developer 无权修改生产环境配置"
 		}

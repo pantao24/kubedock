@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -125,12 +127,12 @@ export default function GovernanceSectionPage() {
   const loadData = useCallback(async () => {
     try {
       const [tRes, appsRes, pRes, mRes, oRes, aRes] = await Promise.all([
-        fetch(`${API_BASE}/teams`).then((r) => r.json()),
-        fetch(`${API_BASE}/apps`).then((r) => r.json()),
-        fetch(`${API_BASE}/projects`).then((r) => r.json()),
-        fetch(`${API_BASE}/members`).then((r) => r.json()),
-        fetch(`${API_BASE}/governance/orphans`).then((r) => r.json()),
-        fetch(`${API_BASE}/audit-logs`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/teams`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/apps`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/projects`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/members`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/governance/orphans`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/audit-logs`).then((r) => r.json()),
       ]);
       const loadedTeams: Team[] = tRes.teams || [];
       const loadedApps: AppSummary[] = appsRes.apps || [];
@@ -253,7 +255,7 @@ export default function GovernanceSectionPage() {
     e.preventDefault();
     if (!splitSourceTeam) return;
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/teams/split`, {
+    const res = await apiFetch(`${API_BASE}/teams/split`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -293,7 +295,7 @@ export default function GovernanceSectionPage() {
   const handleCreateTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/teams`, {
+    const res = await apiFetch(`${API_BASE}/teams`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -319,7 +321,7 @@ export default function GovernanceSectionPage() {
 
   const handleSaveTeamEdit = async (teamId: string) => {
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/teams/${teamId}`, {
+    const res = await apiFetch(`${API_BASE}/teams/${teamId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -344,7 +346,7 @@ export default function GovernanceSectionPage() {
   const handleMergeTeams = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/teams/merge`, {
+    const res = await apiFetch(`${API_BASE}/teams/merge`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -370,7 +372,7 @@ export default function GovernanceSectionPage() {
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/projects`, {
+    const res = await apiFetch(`${API_BASE}/projects`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -395,7 +397,7 @@ export default function GovernanceSectionPage() {
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/members`, {
+    const res = await apiFetch(`${API_BASE}/members`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -420,7 +422,7 @@ export default function GovernanceSectionPage() {
 
   const handleSetMemberStatus = async (m: TeamMember, nextStatus: string) => {
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/members/${m.id}/status`, {
+    const res = await apiFetch(`${API_BASE}/members/${m.id}/status`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({ status: nextStatus }),
@@ -444,7 +446,7 @@ export default function GovernanceSectionPage() {
   const handleHandover = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/members/handover`, {
+    const res = await apiFetch(`${API_BASE}/members/handover`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -467,7 +469,7 @@ export default function GovernanceSectionPage() {
 
   const handleDeleteMember = async (id: number) => {
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/members/${id}`, {
+    const res = await apiFetch(`${API_BASE}/members/${id}`, {
       method: "DELETE",
       headers: actorHeaders(),
     });
@@ -484,7 +486,7 @@ export default function GovernanceSectionPage() {
     const newOwner = claimTargets[item.app_code];
     if (!newOwner) return;
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/apps/${item.app_code}/ownership`, {
+    const res = await apiFetch(`${API_BASE}/apps/${item.app_code}/ownership`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -499,7 +501,7 @@ export default function GovernanceSectionPage() {
     } else {
       setFeedback({
         type: "ok",
-        text: `已将孤儿服务「${item.app_name} (${item.app_code})」主负责人变更为「${newOwner}」，生产审批与发布已恢复正常！`,
+        text: `已将孤儿服务「${item.app_name} (${item.app_code})」主负责人变更为「${newOwner}」。${freeze?.enabled ? "全局封网仍生效，常规生产审批和发布暂停。" : "请按当前审批策略发布。"}`,
       });
       await loadData();
     }
@@ -507,7 +509,7 @@ export default function GovernanceSectionPage() {
 
   const handleToggleFreeze = async (enable: boolean) => {
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/governance/freeze`, {
+    const res = await apiFetch(`${API_BASE}/governance/freeze`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -1483,7 +1485,7 @@ export default function GovernanceSectionPage() {
                         </span>
                         {currentUser?.username === m.username && (
                           <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
-                            当前模拟身份
+                            当前账号
                           </span>
                         )}
                       </div>

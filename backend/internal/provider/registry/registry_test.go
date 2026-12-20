@@ -473,3 +473,31 @@ func TestOCIProvider_DockerConfigJSON(t *testing.T) {
 		}
 	})
 }
+
+func TestRegistryHostBinding(t *testing.T) {
+	p := NewOCIProvider()
+	cfg := Config{Endpoint: "https://Registry.Example:5443", Username: "test", Password: "secret"}
+	for _, ref := range []string{"other.example/team/app", "registry.example:1234/team/app", "localhost:5001/nginx", "https://registry.example:5443/x", "//other.example/app", "a/../other"} {
+		if _, _, err := p.resolveRepository(cfg, ref); err == nil {
+			t.Fatal("accepted repository", ref)
+		}
+		if _, _, err := p.resolveImageReference(cfg, ref+":latest"); err == nil {
+			t.Fatal("accepted image", ref)
+		}
+	}
+	for _, ref := range []string{"registry.example:5443/team/app", "library/nginx", "order-api"} {
+		got, _, err := p.resolveRepository(cfg, ref)
+		if err != nil || got.RegistryStr() != "registry.example:5443" {
+			t.Fatal(ref, err)
+		}
+	}
+	for _, raw := range []string{"http://localhost.example:5001", "http://localhost@evil.test", "https://example.test/path", "file://localhost", "localhost:99999"} {
+		if _, err := parseEndpoint(Config{Endpoint: raw}); err == nil {
+			t.Fatal("invalid endpoint", raw)
+		}
+	}
+	ep, err := parseEndpoint(Config{Endpoint: "localhost:5001"})
+	if err != nil || !ep.plainHTTP {
+		t.Fatal(err)
+	}
+}

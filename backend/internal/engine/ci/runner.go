@@ -3,6 +3,8 @@ package ci
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -47,7 +49,7 @@ func (m *MockRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(Lo
 		lines = []LogEntry{
 			{Level: "info", Message: fmt.Sprintf("[k8s-job] Scheduling pod kubedock-run-%d-clone in namespace cicd-builds...", spec.RunID)},
 			{Level: "info", Message: "[git-init] Using alpine/git:2.47 (rootless)"},
-			{Level: "info", Message: fmt.Sprintf("$ git clone --depth=1 --branch %s %s /workspace", spec.Branch, spec.Repository)},
+			{Level: "info", Message: fmt.Sprintf("$ git clone --depth=1 --branch %s %s /workspace", spec.Branch, SanitizeRepository(spec.Repository))},
 			{Level: "info", Message: fmt.Sprintf("Checked out commit %s cleanly in 0.8s", spec.Commit)},
 		}
 	case "unit-test":
@@ -91,4 +93,21 @@ func (m *MockRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(Lo
 		}
 	}
 	return nil
+}
+
+// SanitizeRepository removes embedded credentials before storing or logging a Git URL.
+func SanitizeRepository(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "git@") && !strings.ContainsAny(raw, "?#") {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return u.String()
 }

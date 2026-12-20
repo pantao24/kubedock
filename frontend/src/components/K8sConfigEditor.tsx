@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import {
   Check,
@@ -117,7 +119,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   useEffect(() => {
     if (!currentEnv) return;
     const timer = setTimeout(() => {
-      fetch(`${API_BASE}/apps/${app.code}/environments/${currentEnv.code}/preview-yaml`, {
+      apiFetch(`${API_BASE}/apps/${app.code}/environments/${currentEnv.code}/preview-yaml`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -164,7 +166,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
     setSaving(true);
     setToast("");
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_BASE}/apps/${app.code}/environments/${currentEnv.code}/config`,
         {
           method: "PUT",

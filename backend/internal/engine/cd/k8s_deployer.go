@@ -1360,7 +1360,7 @@ func summarizePod(pod *corev1.Pod) PodSummary {
 }
 
 // GetPodLogs fetches the last tailLines lines of logs from a live Kubernetes Pod.
-func (d *K8sDeployer) GetPodLogs(ctx context.Context, namespace, podName string, tailLines int64) (string, error) {
+func (d *K8sDeployer) GetPodLogs(ctx context.Context, namespace, appCode, podName string, tailLines int64) (string, error) {
 	if d.client == nil {
 		return "", fmt.Errorf("kubernetes client is not initialized")
 	}
@@ -1376,6 +1376,13 @@ func (d *K8sDeployer) GetPodLogs(ctx context.Context, namespace, podName string,
 		tailLines = 200
 	}
 
+	pod, err := d.client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("verify pod ownership: %w", err)
+	}
+	if appCode == "" || (pod.Labels["app"] != appCode && pod.Labels["app.kubernetes.io/name"] != appCode) {
+		return "", fmt.Errorf("pod does not belong to this application")
+	}
 	req := d.client.CoreV1().Pods(ns).GetLogs(name, &corev1.PodLogOptions{
 		TailLines: &tailLines,
 	})

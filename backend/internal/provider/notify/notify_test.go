@@ -81,6 +81,7 @@ func TestWebhookNotifierFeishu(t *testing.T) {
 			}))
 			defer srv.Close()
 
+			t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "true")
 			notifier := NewWebhookNotifier(srv.Client())
 			err := notifier.Send(context.Background(), Target{
 				Name:       "ops-feishu",
@@ -174,6 +175,7 @@ func TestWebhookNotifierDingTalk(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "true")
 	notifier := NewWebhookNotifier(srv.Client())
 	err := notifier.Send(context.Background(), Target{
 		Name:       "ops-dingtalk",
@@ -233,6 +235,7 @@ func TestWebhookNotifierWeCom(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "true")
 	notifier := NewWebhookNotifier(srv.Client())
 	err := notifier.Send(context.Background(), Target{
 		Name:       "ops-wecom",
@@ -288,6 +291,7 @@ func TestWebhookNotifierSlack(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "true")
 	notifier := NewWebhookNotifier(srv.Client())
 	err := notifier.Send(context.Background(), Target{
 		Name:       "ops-slack",
@@ -410,6 +414,7 @@ func TestWebhookNotifierProviderErrors(t *testing.T) {
 			}))
 			defer srv.Close()
 
+			t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "true")
 			notifier := NewWebhookNotifier(srv.Client())
 			err := notifier.Send(context.Background(), Target{
 				Name:       "test-target",
@@ -443,6 +448,7 @@ func TestWebhookNotifierTransportErrorDoesNotLeakSecret(t *testing.T) {
 	const pathSecret = "SECRET_PATH_999"
 	const querySecret = "SECRET_QUERY_888"
 
+	t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "true")
 	notifier := NewWebhookNotifier(srv.Client())
 	err := notifier.Send(context.Background(), Target{
 		Name:       "closed-target",
@@ -619,5 +625,28 @@ func TestIsPlaceholderWebhook(t *testing.T) {
 				t.Fatalf("IsPlaceholderWebhook(%q) = %v, want %v", tc.url, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPrivateNetworksAndRedirects(t *testing.T) {
+	t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "false")
+	n := NewWebhookNotifier(nil)
+	for _, host := range []string{"127.0.0.1", "localhost", "169.254.169.254", "10.10.10.10", "172.16.0.1", "192.168.1.1", "[::1]", "[::ffff:127.0.0.1]", "[fd00::1]", "[fe80::1]"} {
+		err := n.Send(t.Context(), Target{Channel: ChannelSlack, WebhookURL: "http://" + host + "/services/secret"}, Message{})
+		if err == nil || !strings.Contains(err.Error(), "non-public") || strings.Contains(err.Error(), "secret") {
+			t.Fatal(host, err)
+		}
+	}
+	t.Setenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS", "true")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/start" {
+			t.Error("followed redirect")
+			return
+		}
+		http.Redirect(w, r, "/stop", 307)
+	}))
+	defer srv.Close()
+	if err := NewWebhookNotifier(nil).Send(t.Context(), Target{Channel: ChannelSlack, WebhookURL: srv.URL + "/start"}, Message{}); err == nil {
+		t.Fatal("redirect accepted")
 	}
 }

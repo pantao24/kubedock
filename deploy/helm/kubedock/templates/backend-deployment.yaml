@@ -33,6 +33,21 @@ spec:
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
           ports: [{name: http, containerPort: 8080}]
           env:
+            - name: KUBEDOCK_DEMO_AUTH
+              value: {{ .Values.backend.demoAuth | quote }}
+            - name: KUBEDOCK_ALLOWED_ORIGINS
+              value: {{ default (printf "https://%s" .Values.ingress.host) .Values.backend.allowedOrigins | quote }}
+            - name: KUBEDOCK_COOKIE_SECURE
+              value: {{ .Values.backend.cookieSecure | quote }}
+            {{- if not .Values.backend.demoAuth }}
+            - name: KUBEDOCK_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: {{ .Values.backend.authSecret | quote }}, key: secret-key}}
+            - name: KUBEDOCK_PASSWORD_HASHES
+              valueFrom: {secretKeyRef: {name: {{ .Values.backend.authSecret | quote }}, key: password-hashes}}
+            {{- end }}
+            {{- with .Values.backend.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
             - name: KUBEDOCK_CI_NAMESPACE
               value: {{ .Values.ciNamespace | quote }}
             {{- if and .Values.postgresql.existingSecret (not .Values.backend.existingSecret) }}

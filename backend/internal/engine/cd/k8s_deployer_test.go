@@ -765,7 +765,10 @@ func TestGetPodLogsAndRolloutWait(t *testing.T) {
 
 	deployer := NewK8sDeployerFromClient(client, 2*time.Second, false)
 
-	logs, err := deployer.GetPodLogs(ctx, "default", "demo-pod-1", 50)
+	if _, err := deployer.GetPodLogs(ctx, "default", "unrelated", "demo-pod-1", 50); err == nil {
+		t.Fatal("read another app pod")
+	}
+	logs, err := deployer.GetPodLogs(ctx, "default", "demo", "demo-pod-1", 50)
 	if err != nil {
 		t.Fatalf("GetPodLogs failed: %v", err)
 	}

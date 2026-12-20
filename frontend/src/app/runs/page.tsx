@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -53,7 +55,7 @@ export default function RunsListPage() {
   const [runs, setRuns] = useState<PipelineRun[]>([]);
 
   useEffect(() => {
-    fetch(`${API_BASE}/runs`)
+    apiFetch(`${API_BASE}/runs`)
       .then((r) => r.json())
       .then((d) => setRuns(d.runs || []))
       .catch(() => {});

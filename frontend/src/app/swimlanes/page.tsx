@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -53,9 +55,9 @@ export default function SwimlanesPage() {
   const loadAll = useCallback(async () => {
     try {
       const [lRes, aRes, eRes] = await Promise.all([
-        fetch(`${API_BASE}/swimlanes`).then((r) => r.json()),
-        fetch(`${API_BASE}/apps`).then((r) => r.json()),
-        fetch(`${API_BASE}/environments/catalog`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/swimlanes`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/apps`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/environments/catalog`).then((r) => r.json()),
       ]);
       const lanes: Swimlane[] = lRes.swimlanes || [];
       setSwimlanes(lanes);
@@ -89,7 +91,7 @@ export default function SwimlanesPage() {
   const handleCreateLane = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/swimlanes`, {
+    const res = await apiFetch(`${API_BASE}/swimlanes`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify({
@@ -117,7 +119,7 @@ export default function SwimlanesPage() {
     setDeploying(true);
     setFeedback(null);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `${API_BASE}/swimlanes/${encodeURIComponent(activeLane.code)}/deploy`,
         {
           method: "POST",
@@ -147,7 +149,7 @@ export default function SwimlanesPage() {
 
   const handleDeleteLane = async (laneCode: string) => {
     setFeedback(null);
-    const res = await fetch(`${API_BASE}/swimlanes/${encodeURIComponent(laneCode)}`, {
+    const res = await apiFetch(`${API_BASE}/swimlanes/${encodeURIComponent(laneCode)}`, {
       method: "DELETE",
       headers: actorHeaders(),
     });

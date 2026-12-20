@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -79,7 +82,21 @@ func NewWebhookNotifier(httpClient *http.Client) *WebhookNotifier {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
-	return &WebhookNotifier{httpClient: httpClient}
+	client := *httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if !strings.EqualFold(os.Getenv("KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS"), "true") {
+		tr, ok := client.Transport.(*http.Transport)
+		if !ok {
+			tr = http.DefaultTransport.(*http.Transport)
+		}
+		tr = tr.Clone()
+		tr.Proxy = nil
+		tr.DialTLS = nil
+		tr.DialTLSContext = nil
+		tr.DialContext = dialPublic
+		client.Transport = tr
+	}
+	return &WebhookNotifier{httpClient: &client}
 }
 
 // IsPlaceholderWebhook reports whether rawURL is a masked/placeholder webhook URL
@@ -180,7 +197,7 @@ func (w *WebhookNotifier) Send(ctx context.Context, target Target, msg Message) 
 	}
 
 	parsedURL, err := url.Parse(rawURL)
-	if err != nil || parsedURL.Host == "" || (strings.ToLower(parsedURL.Scheme) != "http" && strings.ToLower(parsedURL.Scheme) != "https") {
+	if err != nil || parsedURL.Hostname() == "" || parsedURL.User != nil || (strings.ToLower(parsedURL.Scheme) != "http" && strings.ToLower(parsedURL.Scheme) != "https") {
 		return errors.New("invalid webhook URL: must use http:// or https:// with a valid host")
 	}
 
@@ -204,7 +221,7 @@ func (w *WebhookNotifier) Send(ctx context.Context, target Target, msg Message) 
 
 	client := w.httpClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		client = NewWebhookNotifier(nil).httpClient
 	}
 
 	resp, err := client.Do(req)
@@ -600,8 +617,8 @@ type slackPayload struct {
 }
 
 type slackBlock struct {
-	Type string         `json:"type"`
-	Text *slackTextObj  `json:"text,omitempty"`
+	Type string        `json:"type"`
+	Text *slackTextObj `json:"text,omitempty"`
 }
 
 type slackTextObj struct {
@@ -649,4 +666,31 @@ func buildSlackPayload(msg Message) slackPayload {
 			},
 		},
 	}
+}
+
+// Check the actual addresses used for dialing. Never resolve a validated name a
+// second time, or delegate DNS resolution to an environment-controlled proxy.
+func dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return nil, errors.New("cannot resolve webhook host")
+	}
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.Zone() != "" || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || netip.MustParsePrefix("0.0.0.0/8").Contains(ip) || netip.MustParsePrefix("64:ff9b::/96").Contains(ip) {
+			return nil, errors.New("private or non-public webhook address denied")
+		}
+	}
+	var dialer net.Dialer
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+	}
+	return nil, errors.New("cannot connect to webhook host")
 }

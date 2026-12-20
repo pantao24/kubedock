@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import {
   Check,
@@ -36,7 +38,7 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
   }, [app.code, app.dockerfile]);
 
   useEffect(() => {
-    fetch(`${API_BASE}/templates/dockerfile`)
+    apiFetch(`${API_BASE}/templates/dockerfile`)
       .then((r) => r.json())
       .then((d) => setStacks(d.stacks || []))
       .catch(() => {});
@@ -45,7 +47,7 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
   useEffect(() => {
     if (cfg.mode !== "template") return;
     const timer = setTimeout(() => {
-      fetch(`${API_BASE}/templates/dockerfile/render`, {
+      apiFetch(`${API_BASE}/templates/dockerfile/render`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(cfg),
@@ -85,7 +87,7 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
     setSaving(true);
     setToast("");
     try {
-      const res = await fetch(`${API_BASE}/apps/${app.code}/dockerfile`, {
+      const res = await apiFetch(`${API_BASE}/apps/${app.code}/dockerfile`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(cfg),

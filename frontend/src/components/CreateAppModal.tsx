@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import {
   X,
@@ -153,25 +155,25 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
 
   useEffect(() => {
     if (!open) return;
-    fetch(`${API_BASE}/templates/dockerfile`)
+    apiFetch(`${API_BASE}/templates/dockerfile`)
       .then((r) => r.json())
       .then((d) => {
         if (d.stacks?.length) setStacks(d.stacks);
       })
       .catch(() => {});
-    fetch(`${API_BASE}/projects`)
+    apiFetch(`${API_BASE}/projects`)
       .then((r) => r.json())
       .then((d) => {
         if (d.projects?.length) setProjects(d.projects);
       })
       .catch(() => {});
-    fetch(`${API_BASE}/environments/catalog`)
+    apiFetch(`${API_BASE}/environments/catalog`)
       .then((r) => r.json())
       .then((d) => {
         if (d.environments?.length) setEnvCatalog(d.environments);
       })
       .catch(() => {});
-    fetch(`${API_BASE}/teams`)
+    apiFetch(`${API_BASE}/teams`)
       .then((r) => r.json())
       .then((d) => {
         if (d.teams?.length) {
@@ -180,7 +182,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
         }
       })
       .catch(() => {});
-    fetch(`${API_BASE}/members`)
+    apiFetch(`${API_BASE}/members`)
       .then((r) => r.json())
       .then((d) => {
         if (d.members?.length) setMembers(d.members);
@@ -191,7 +193,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   useEffect(() => {
     if (!open || dfConfig.mode !== "template") return;
     const timer = setTimeout(() => {
-      fetch(`${API_BASE}/templates/dockerfile/render`, {
+      apiFetch(`${API_BASE}/templates/dockerfile/render`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(dfConfig),
@@ -249,7 +251,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
       const owners = [primaryOwner, backupOwner].filter(
         (v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx
       );
-      const res = await fetch(`${API_BASE}/apps`, {
+      const res = await apiFetch(`${API_BASE}/apps`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

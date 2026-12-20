@@ -182,7 +182,7 @@ func BuildKanikoArgs(spec StepSpec) []string {
 	}
 
 	buildContext := "dir:///workspace"
-	repo := strings.TrimSpace(spec.Repository)
+	repo := SanitizeRepository(spec.Repository)
 	branch := strings.TrimSpace(spec.Branch)
 	if !spec.UseRealKaniko {
 		switch {
@@ -346,7 +346,7 @@ func buildStepEnvVars(spec StepSpec) []corev1.EnvVar {
 		{Name: "KUBEDOCK_STEP_TYPE", Value: spec.StepType},
 		{Name: "KUBEDOCK_BRANCH", Value: spec.Branch},
 		{Name: "KUBEDOCK_COMMIT", Value: spec.Commit},
-		{Name: "KUBEDOCK_REPOSITORY", Value: spec.Repository},
+		{Name: "KUBEDOCK_REPOSITORY", Value: SanitizeRepository(spec.Repository)},
 		{Name: "KUBEDOCK_DOCKERFILE", Value: spec.Dockerfile},
 		{Name: "KUBEDOCK_TARGET_TAG", Value: spec.TargetTag},
 	}

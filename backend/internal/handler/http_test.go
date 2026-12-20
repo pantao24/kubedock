@@ -58,6 +58,7 @@ func TestRunStreamSubscribesBeforeSnapshotFlush(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("/api/v1/runs/%d/events/stream", run.ID), nil)
+	req.Header.Set("X-KubeDock-User", "xiaoming")
 	recorder := httptest.NewRecorder()
 	first := true
 	w := streamRecorder{recorder, func() {

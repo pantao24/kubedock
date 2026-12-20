@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -99,7 +100,7 @@ func SanitizeDSN(dsn string) string {
 		return ""
 	}
 
-	if strings.HasPrefix(trimmed, "postgres://") || strings.HasPrefix(trimmed, "postgresql://") {
+	if strings.HasPrefix(strings.ToLower(trimmed), "postgres://") || strings.HasPrefix(strings.ToLower(trimmed), "postgresql://") {
 		parsed, err := url.Parse(trimmed)
 		if err != nil {
 			return "<redacted-dsn>"
@@ -110,20 +111,46 @@ func SanitizeDSN(dsn string) string {
 				parsed.User = url.UserPassword(username, "REDACTED")
 			}
 		}
+		query, err := url.ParseQuery(parsed.RawQuery)
+		if err != nil {
+			return "<redacted-dsn>"
+		}
+		for key := range query {
+			if sensitiveDSNKey(key) {
+				query.Set(key, "REDACTED")
+			}
+		}
+		parsed.RawQuery = query.Encode()
+		parsed.Fragment = ""
 		return parsed.String()
 	}
 
-	// Keyword/value DSN format: redact password=... tokens.
-	parts := strings.Fields(trimmed)
-	for i, part := range parts {
-		if idx := strings.IndexByte(part, '='); idx > 0 {
-			key := strings.ToLower(part[:idx])
-			if key == "password" || key == "passfile" {
-				parts[i] = part[:idx+1] + "REDACTED"
-			}
+	// Parse complete values (including escaped quotes and spaces) or redact
+	// the entire malformed DSN instead of printing an unparsed suffix.
+	var fields []string
+	for trimmed != "" {
+		match := dsnField.FindStringSubmatch(trimmed)
+		if match == nil {
+			return "<redacted-dsn>"
 		}
+		value := match[2]
+		if sensitiveDSNKey(match[1]) {
+			value = "REDACTED"
+		}
+		fields = append(fields, match[1]+"="+value)
+		trimmed = strings.TrimSpace(trimmed[len(match[0]):])
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(fields, " ")
+}
+
+var dsnField = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z_0-9]*)\s*=\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(?:\\.|[^\s'"\\])+)(?:\s+|$)`)
+
+func sensitiveDSNKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "password", "passfile", "sslpassword":
+		return true
+	}
+	return false
 }
 
 // Migrate applies the self-contained 000002 governance and state schema idempotently.

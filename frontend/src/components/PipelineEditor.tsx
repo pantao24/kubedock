@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -92,7 +94,7 @@ export default function PipelineEditor({ app, onSaved }: Props) {
   // Live DAG validation (cycle detection + topological layering + .pipeline.yaml sync)
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetch(`${API_BASE}/pipelines/validate`, {
+      apiFetch(`${API_BASE}/pipelines/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ app_code: app.code, steps }),
@@ -163,7 +165,7 @@ export default function PipelineEditor({ app, onSaved }: Props) {
     setSaving(true);
     setToast("");
     try {
-      const res = await fetch(`${API_BASE}/apps/${app.code}/pipeline`, {
+      const res = await apiFetch(`${API_BASE}/apps/${app.code}/pipeline`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ steps }),

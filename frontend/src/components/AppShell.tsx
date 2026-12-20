@@ -60,7 +60,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const { theme, setTheme, toggleTheme } = useTheme();
-  const { members, currentUser, setCurrentUsername, freeze, runtimeStatus, pendingApprovalCount } =
+  const { members, currentUser, demoAuthEnabled, logout, setCurrentUsername, freeze, runtimeStatus, pendingApprovalCount } =
     useGovernance();
 
   const handleCreated = (app: AppSummary) => {
@@ -182,7 +182,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               基础设施与设置
             </div>
             <div className="space-y-0.5">
-              {SETTINGS_NAV.map((item) => {
+              {SETTINGS_NAV.filter((item) => demoAuthEnabled || currentUser?.role === "platform_admin" || item.href === "/settings/environments").map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;
                 return (
@@ -225,23 +225,29 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        {members.length > 0 && (
+        {currentUser && (
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
             <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               <UserCheck className="h-3 w-3 text-sky-400" />
-              模拟登录身份（体验 RBAC）
+              {demoAuthEnabled ? "演示身份切换" : "已登录账号"}
             </div>
-            <select
-              value={currentUser?.username || "zhangwei"}
+            {demoAuthEnabled ? <select
+              aria-label="演示身份切换"
+              value={currentUser.username}
               onChange={(e) => setCurrentUsername(e.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
             >
-              {members.map((m) => (
+              {members.filter((m) => m.status === "active").map((m) => (
                 <option key={m.username} value={m.username}>
                   {m.display_name}（{ROLE_META[m.role]?.label || m.role}）
                 </option>
               ))}
-            </select>
+            </select> : (
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-200">
+                <span>{currentUser.display_name}（{ROLE_META[currentUser.role]?.label}）</span>
+                <button className="text-sky-300" onClick={logout}>退出</button>
+              </div>
+            )}
           </div>
         )}
 

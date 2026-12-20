@@ -193,6 +193,10 @@ type PipelineRun struct {
 }
 
 type KubeDockService struct {
+	auth              authState
+	secretKey         [32]byte
+	deliveryKeys      []deliveryKey
+	nextDeliveryID    int64
 	mu                sync.RWMutex
 	ciRunner          ci.StepRunner
 	k8sCIRunner       ci.StepRunner
@@ -246,6 +250,8 @@ type KubeDockService struct {
 
 func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *realtime.Hub) *KubeDockService {
 	svc := &KubeDockService{
+		auth:            newAuthState(),
+		nextDeliveryID:  1,
 		ciRunner:        ciRunner,
 		cdDeployer:      cdDeployer,
 		regProvider:     registry.NewOCIProvider(),
@@ -264,6 +270,7 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 		nextArtID:       1,
 		nextRelID:       1,
 	}
+	svc.secretKey = encryptionKey(svc.auth.demo)
 	svc.seedTeamsData()
 	svc.seedGovernanceData()
 	svc.seedEnvCatalogAndSwimlanes()
@@ -708,7 +715,7 @@ func (s *KubeDockService) ListApps() []AppSummary {
 	return out
 }
 
-func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
+func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSummary, error) {
 	code := strings.ToLower(strings.TrimSpace(req.Code))
 	if !validAppCodeRe.MatchString(code) {
 		return nil, errors.New("应用英文标识必须以小写字母开头，仅含小写字母、数字和中划线（长度 2-41）")
@@ -718,7 +725,10 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		return nil, errors.New("应用名称不能为空")
 	}
 
-	repoURL := strings.TrimSpace(req.RepoURL)
+	repoURL := ci.SanitizeRepository(req.RepoURL)
+	if strings.TrimSpace(req.RepoURL) != "" && repoIdentity(repoURL) == "" {
+		return nil, errors.New("无效的 Git 仓库地址")
+	}
 	if repoURL == "" {
 		repoURL = fmt.Sprintf("https://github.com/acme/%s.git", code)
 	}
@@ -880,6 +890,11 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 	if projectCode == "" {
 		projectCode = "trade-center"
 	}
+	member, ok := s.activeMemberLocked(actor)
+	canCreate := (member.Role == RoleAppOwner || member.Role == RoleDeveloper) && inProject(member, projectCode)
+	if !ok || (member.Role != RolePlatformAdmin && !canCreate) {
+		return nil, errors.New("权限不足，不能在该项目创建应用")
+	}
 	projectName := projectCode
 	for _, p := range s.projects {
 		if p.Code == projectCode {
@@ -1019,6 +1034,9 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		}
 	}
 
+	for i := range envStates {
+		envStates[i].Manifest.EnvVars = sanitizeEnvVars(envStates[i].Manifest.EnvVars)
+	}
 	appID := s.nextAppID
 	s.nextAppID++
 	app := &AppSummary{
@@ -1049,7 +1067,7 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		Environments:    envStates,
 	}
 	s.apps[code] = app
-	s.recordAuditLocked("张伟", RolePlatformAdmin, "create_app", "app/"+code, "allowed", fmt.Sprintf("在「%s」(%s) 下创建 %s 应用「%s」（主负责人：%s）", s.teamNameLocked(primaryTeamID), projectName, tier, name, primaryOwner))
+	s.recordAuditLocked(member.DisplayName, member.Role, "create_app", "app/"+code, "allowed", fmt.Sprintf("在「%s」(%s) 下创建 %s 应用「%s」（主负责人：%s）", s.teamNameLocked(primaryTeamID), projectName, tier, name, primaryOwner))
 	s.persistAsyncLocked()
 	cp := cloneApp(app)
 	s.hydrateAppOwnershipLocked(&cp)
@@ -1126,7 +1144,7 @@ func (s *KubeDockService) PreviewEnvironmentYAML(appCode, envCode string, req Up
 	}, nil
 }
 
-func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req UpdateEnvConfigRequest) (*EnvState, error) {
+func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req UpdateEnvConfigRequest, actor string) (*EnvState, error) {
 	if req.Strategy != "" && !isValidStrategy(req.Strategy) {
 		return nil, fmt.Errorf("unsupported strategy: %s", req.Strategy)
 	}
@@ -1141,11 +1159,20 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
 
-	if strings.TrimSpace(req.Cluster) != "" {
-		env.Cluster = strings.TrimSpace(req.Cluster)
+	_, role := s.resolveActorLocked(actor)
+	if !s.canWriteAppLocked(actor, appCode) || (envCode == "prod" && role == RoleDeveloper) {
+		return nil, errors.New("权限不足，无法修改该应用环境")
 	}
-	if strings.TrimSpace(req.Namespace) != "" {
-		env.Namespace = strings.TrimSpace(req.Namespace)
+	namespace, cluster := strings.TrimSpace(req.Namespace), strings.TrimSpace(req.Cluster)
+	changesScope := (namespace != "" && namespace != env.Namespace) || (cluster != "" && cluster != env.Cluster)
+	if role != RolePlatformAdmin && (changesScope || req.RequireApprove != env.RequireApprove) {
+		return nil, errors.New("权限不足，仅平台管理员可以更改集群、命名空间和审批要求")
+	}
+	if cluster != "" {
+		env.Cluster = cluster
+	}
+	if namespace != "" {
+		env.Namespace = namespace
 	}
 	if req.Strategy != "" {
 		env.Strategy = req.Strategy
@@ -1154,26 +1181,28 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 		env.Replicas = req.Replicas
 	}
 	env.RequireApprove = req.RequireApprove
-	// Never retain plaintext values for secret env vars in memory logs/YAML.
-	sanitizedEnvs := make([]cd.EnvVarSpec, 0, len(req.Manifest.EnvVars))
-	for _, ev := range req.Manifest.EnvVars {
-		k := strings.TrimSpace(ev.Key)
-		if k == "" {
-			continue
-		}
-		if ev.IsSecret {
-			sanitizedEnvs = append(sanitizedEnvs, cd.EnvVarSpec{Key: k, Value: "", IsSecret: true})
-		} else {
-			sanitizedEnvs = append(sanitizedEnvs, cd.EnvVarSpec{Key: k, Value: ev.Value, IsSecret: false})
-		}
-	}
-	req.Manifest.EnvVars = sanitizedEnvs
+	req.Manifest.EnvVars = sanitizeEnvVars(req.Manifest.EnvVars)
 	env.Manifest = req.Manifest
 	s.persistAsyncLocked()
 
 	cp := *env
 	cp.Manifest.EnvVars = append([]cd.EnvVarSpec(nil), env.Manifest.EnvVars...)
 	return &cp, nil
+}
+
+func sanitizeEnvVars(vars []cd.EnvVarSpec) []cd.EnvVarSpec {
+	clean := make([]cd.EnvVarSpec, 0, len(vars))
+	for _, v := range vars {
+		v.Key = strings.TrimSpace(v.Key)
+		if v.Key == "" {
+			continue
+		}
+		if v.IsSecret {
+			v.Value = ""
+		}
+		clean = append(clean, v)
+	}
+	return clean
 }
 
 func (s *KubeDockService) CreateEnvironment(appCode string, req CreateEnvRequest, actor string) (*EnvState, error) {
@@ -1203,9 +1232,8 @@ func (s *KubeDockService) CreateEnvironment(appCode string, req CreateEnvRequest
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole == RoleViewer {
-		s.recordAuditLocked(actorName, actorRole, "create_env", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "只读观察者无权新建环境")
-		return nil, errors.New("权限不足：只读观察者（Viewer）不能新建环境")
+	if !s.canWriteAppLocked(actor, appCode) || (actorRole != RolePlatformAdmin && (envCode == "prod" || strings.TrimSpace(req.Namespace) != "" || strings.TrimSpace(req.Cluster) != "")) {
+		return nil, errors.New("权限不足，自定义集群、命名空间或生产环境需要平台管理员")
 	}
 	app, ok := s.apps[appCode]
 	if !ok {
@@ -1225,6 +1253,7 @@ func (s *KubeDockService) CreateEnvironment(appCode string, req CreateEnvRequest
 	}
 
 	manifest := req.Manifest
+	manifest.EnvVars = sanitizeEnvVars(manifest.EnvVars)
 	def := cd.DefaultManifestConfig()
 	if manifest.Port <= 0 {
 		if len(app.Environments) > 0 && app.Environments[0].Manifest.Port > 0 {
@@ -1299,7 +1328,7 @@ func (s *KubeDockService) DeleteEnvironment(appCode, envCode, actor string) erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole == RoleViewer || actorRole == RoleDeveloper {
+	if !s.canWriteAppLocked(actor, appCode) || actorRole == RoleDeveloper {
 		s.recordAuditLocked(actorName, actorRole, "delete_env", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "越权拦截：仅应用负责人或平台管理员可删除环境")
 		return errors.New("权限不足：仅应用负责人或平台管理员可删除环境")
 	}
@@ -1478,12 +1507,18 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 }
 
 func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string) (*PipelineRun, error) {
+	return s.triggerRun(appCode, branch, prodStrategy, executionMode, targetImage, actorRaw, false)
+}
+
+func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string, verifiedWebhook bool) (*PipelineRun, error) {
 	s.mu.Lock()
 	initiator, actorRole := s.resolveActorLocked(actorRaw)
-	if actorRole == RoleViewer {
-		s.recordAuditLocked(initiator, actorRole, "trigger_run", "app/"+appCode, "blocked", "越权拦截：只读观察者（Viewer）无权触发流水线")
+	if verifiedWebhook {
+		initiator, actorRole = "webhook", RoleDeveloper
+	} else if !s.canWriteAppLocked(actorRaw, appCode) {
+		s.recordAuditLocked(initiator, actorRole, "trigger_run", "app/"+appCode, "blocked", "无权触发此应用的流水线")
 		s.mu.Unlock()
-		return nil, errors.New("权限不足：只读观察者（Viewer）不能触发 CI/CD 流水线")
+		return nil, errors.New("权限不足，无法触发该应用的流水线")
 	}
 	app, ok := s.apps[appCode]
 	if !ok {
@@ -1676,6 +1711,10 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 			}
 			lockKey := fmt.Sprintf("%s:%s", app.Code, envCode)
 			s.mu.Lock()
+			if !verifiedWebhook && !s.canWriteAppLocked(actorRaw, appCode) {
+				s.mu.Unlock()
+				return errors.New("发起人已失去应用发布权限")
+			}
 			if s.activeEnv[lockKey] {
 				s.mu.Unlock()
 				return fmt.Errorf("environment %s already has an active deployment", envCode)
@@ -1940,7 +1979,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 
 	actorName, actorRole := s.resolveActorLocked(actor)
 	resource := fmt.Sprintf("app/%s/%s", app.Code, env.Code)
-	if actorRole == RoleViewer || (env.Code == "prod" && actorRole == RoleDeveloper) {
+	if !s.canWriteAppLocked(actor, app.Code) || (env.Code == "prod" && actorRole == RoleDeveloper) {
 		s.recordAuditLocked(actorName, actorRole, "rollback_release", resource, "blocked", "权限不足，无法回滚")
 		s.mu.Unlock()
 		return nil, errors.New("权限不足，无法回滚该环境")

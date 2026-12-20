@@ -94,7 +94,7 @@ func (s *KubeDockService) memberStatusLocked(displayName string) string {
 	for _, m := range s.members {
 		if m.DisplayName == displayName || m.Username == displayName {
 			if m.Status == "" {
-				return "active"
+				return "missing"
 			}
 			return m.Status
 		}
@@ -517,6 +517,9 @@ func (s *KubeDockService) SetMemberStatus(actor string, memberID int64, status s
 	for i := range s.members {
 		if s.members[i].ID == memberID {
 			s.members[i].Status = status
+			if status != "active" {
+				s.revokeSessionsLocked(memberID)
+			}
 			statusCN := map[string]string{"active": "在职", "departed": "已离职", "transferred": "已转组"}[status]
 			s.recordAuditLocked(actorName, actorRole, "member_status", "member/"+s.members[i].DisplayName, "allowed",
 				fmt.Sprintf("成员「%s」状态变更为【%s】，已自动触发名下服务孤儿巡检", s.members[i].DisplayName, statusCN))
@@ -538,7 +541,7 @@ func (s *KubeDockService) HandoverMemberApps(actor, fromMember, toMember string)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole == RoleViewer || actorRole == RoleDeveloper {
+	if actorRole != RolePlatformAdmin && (actorRole != RoleAppOwner || actorName != fromMember) {
 		s.recordAuditLocked(actorName, actorRole, "handover_apps", fromMember+"->"+toMember, "blocked", "越权拦截：仅应用负责人或平台管理员可执行交接")
 		return 0, errors.New("权限不足：仅应用负责人或平台管理员可执行批量交接")
 	}
@@ -579,12 +582,21 @@ func (s *KubeDockService) UpdateAppOwnership(actor, appCode, primaryTeamID strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole == RoleViewer {
-		return nil, errors.New("权限不足：只读观察者不能修改应用归属")
-	}
-	app, ok := s.apps[appCode]
-	if !ok {
+	app := s.apps[appCode]
+	if app == nil {
 		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	m, ok := s.activeMemberLocked(actor)
+	canClaim := false
+	if actorRole == RoleAppOwner && s.computeOrphanWarningLocked(app) != "" && s.memberStatusLocked(strings.TrimSpace(primaryOwner)) == "active" {
+		for _, team := range s.teams {
+			if team.ID == app.PrimaryTeamID && team.Lead == actorName {
+				canClaim = true
+			}
+		}
+	}
+	if !ok || !(ownsApp(m, app) || canClaim) {
+		return nil, errors.New("权限不足：仅当前应用负责人、平台管理员或认领孤儿服务的原团队负责人可修改归属")
 	}
 	if strings.TrimSpace(primaryTeamID) != "" {
 		app.PrimaryTeamID = strings.TrimSpace(primaryTeamID)

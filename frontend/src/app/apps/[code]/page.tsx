@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import { apiFetch, rollbackRelease } from "@/lib/api";
+
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -107,7 +109,7 @@ export default function AppWorkbenchPage() {
   const loadApp = useCallback(async () => {
     if (!code) return;
     try {
-      const appRes = await fetch(`${API_BASE}/apps/${encodeURIComponent(code)}`);
+      const appRes = await apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}`);
       if (!appRes.ok) {
         setNotFound(true);
         return;
@@ -121,12 +123,12 @@ export default function AppWorkbenchPage() {
       );
 
       const [runsRes, artRes, relRes, laneRes, teamsRes, membersRes] = await Promise.all([
-        fetch(`${API_BASE}/runs?app=${encodeURIComponent(code)}`).then((r) => r.json()),
-        fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/artifacts`).then((r) => r.json()),
-        fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/releases`).then((r) => r.json()),
-        fetch(`${API_BASE}/swimlanes?app=${encodeURIComponent(code)}`).then((r) => r.json()).catch(() => ({ swimlanes: [] })),
-        fetch(`${API_BASE}/teams`).then((r) => r.json()).catch(() => ({ teams: [] })),
-        fetch(`${API_BASE}/members`).then((r) => r.json()).catch(() => ({ members: [] })),
+        apiFetch(`${API_BASE}/runs?app=${encodeURIComponent(code)}`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/artifacts`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/releases`).then((r) => r.json()),
+        apiFetch(`${API_BASE}/swimlanes?app=${encodeURIComponent(code)}`).then((r) => r.json()).catch(() => ({ swimlanes: [] })),
+        apiFetch(`${API_BASE}/teams`).then((r) => r.json()).catch(() => ({ teams: [] })),
+        apiFetch(`${API_BASE}/members`).then((r) => r.json()).catch(() => ({ members: [] })),
       ]);
       setRuns(runsRes.runs || []);
       setArtifacts(artRes.artifacts || []);
@@ -145,59 +147,114 @@ export default function AppWorkbenchPage() {
     }
   }, [code]);
 
-  useEffect(()=>{if(!code||ciSubTab!=="webhook")return;setWebhookBranch(app?.default_branch||"main");fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks`).then(r=>r.json()).then(setWebhookInfo).catch(()=>setWebhookInfo(null));},[code,ciSubTab,app?.default_branch]);
+  useEffect(()=>{if(!code||ciSubTab!=="webhook")return;setWebhookBranch(app?.default_branch||"main");apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks`).then(r=>r.json()).then(setWebhookInfo).catch(()=>setWebhookInfo(null));},[code,ciSubTab,app?.default_branch]);
   const copyWebhook=async(text:string)=>{await navigator.clipboard.writeText(text);setWebhookResult({message:"已复制到剪贴板"});};
-  const rotateWebhook=async()=>{setWebhookBusy(true);try{const r=await fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks/rotate-secret`,{method:"POST",headers:actorHeaders()});const d=await r.json();if(!r.ok)throw new Error(d.error||"重置失败");setWebhookResult({message:"签名密钥已重置，请立即保存。此密钥仅显示一次。",secret:d.secret});const info=await fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks`).then(x=>x.json());setWebhookInfo(info);}catch(e){setWebhookResult({message:e instanceof Error?e.message:"重置失败"});}finally{setWebhookBusy(false);}};
-  const simulateWebhook=async()=>{setWebhookBusy(true);setWebhookResult(null);try{const r=await fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks/simulate`,{method:"POST",headers:{"Content-Type":"application/json",...actorHeaders()},body:JSON.stringify({provider:webhookProvider,branch:webhookBranch,commit_message:webhookMessage,mode:webhookMode})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Webhook 模拟失败");setWebhookResult({message:`验签${d.delivery?.signature_valid?"通过":"失败"} · ${d.delivery?.message||d.delivery?.status}`,runId:d.run?.id});const info=await fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks`).then(x=>x.json());setWebhookInfo(info);}catch(e){setWebhookResult({message:e instanceof Error?e.message:"请求失败"});}finally{setWebhookBusy(false);}};
+  const rotateWebhook=async()=>{setWebhookBusy(true);try{const r=await apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks/rotate-secret`,{method:"POST",headers:actorHeaders()});const d=await r.json();if(!r.ok)throw new Error(d.error||"重置失败");setWebhookResult({message:"签名密钥已重置，请立即保存。此密钥仅显示一次。",secret:d.secret});const info=await apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks`).then(x=>x.json());setWebhookInfo(info);}catch(e){setWebhookResult({message:e instanceof Error?e.message:"重置失败"});}finally{setWebhookBusy(false);}};
+  const simulateWebhook=async()=>{setWebhookBusy(true);setWebhookResult(null);try{const r=await apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks/simulate`,{method:"POST",headers:{"Content-Type":"application/json",...actorHeaders()},body:JSON.stringify({provider:webhookProvider,branch:webhookBranch,commit_message:webhookMessage,mode:webhookMode})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Webhook 模拟失败");setWebhookResult({message:`验签${d.delivery?.signature_valid?"通过":"失败"} · ${d.delivery?.message||d.delivery?.status}`,runId:d.run?.id});const info=await apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/webhooks`).then(x=>x.json());setWebhookInfo(info);}catch(e){setWebhookResult({message:e instanceof Error?e.message:"请求失败"});}finally{setWebhookBusy(false);}};
+
+  // A new selection gets its own identity even for dev → prod → dev.
+  const selection = useMemo(() => ({
+    base: `${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}`,
+  }), [code, selectedEnvCode]);
+  const current = useRef<typeof selection | null>(null);
+  const statusRequest = useRef<AbortController | null>(null);
+  const logRequest = useRef(0);
+  const [statusError, setStatusError] = useState("");
+
+  useLayoutEffect(() => {
+    current.current = selection;
+    setWorkload(null);
+    setDriftReport(null);
+    setStatusError("");
+    setPodLogs(null);
+    setSyncFeedback("");
+    setSyncingDrift(false);
+    return () => {
+      current.current = null;
+      statusRequest.current?.abort();
+      logRequest.current++;
+    };
+  }, [selection]);
 
   const loadWorkloadStatus = useCallback(async () => {
-    if (!code || !selectedEnvCode) return;
+    if (!code || !selectedEnvCode || current.current !== selection) return;
+    statusRequest.current?.abort();
+    const controller = new AbortController();
+    statusRequest.current = controller;
+    const { signal } = controller;
     setLoadingStatus(true);
+    setStatusError("");
     try {
-      const base=`${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}`;
-      const [res,driftRes]=await Promise.all([fetch(`${base}/status`),fetch(`${base}/drift`)]);
-      if (res.ok) setWorkload(await res.json());
-      if (driftRes.ok) setDriftReport(await driftRes.json());
+      const [status, drift] = await Promise.all(["status", "drift"].map(async (path) => {
+        const response = await apiFetch(`${selection.base}/${path}`, { signal });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "获取环境状态失败");
+        return data;
+      }));
+      if (signal.aborted) return;
+      setWorkload(status);
+      setDriftReport(drift);
+    } catch (err) {
+      if (signal.aborted) return;
+      setWorkload(null);
+      setDriftReport(null);
+      setStatusError(err instanceof Error ? err.message : "巡检失败，请重试。");
     } finally {
-      setLoadingStatus(false);
+      if (!signal.aborted) setLoadingStatus(false);
     }
-  }, [code, selectedEnvCode]);
+  }, [code, selectedEnvCode, selection]);
 
-  const syncEnvDrift=async()=>{setSyncingDrift(true);setSyncFeedback("");try{const base=`${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}`;const res=await fetch(`${base}/sync`,{method:"POST",headers:actorHeaders()});const data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(data.error||"同步纠偏失败");setSyncFeedback("同步纠偏已完成，正在显示最新集群状态。");await loadWorkloadStatus();}catch(e){setSyncFeedback(e instanceof Error?e.message:"同步纠偏失败");}finally{setSyncingDrift(false);}};
-  const adoptLiveDrift=async()=>{setSyncingDrift(true);setSyncFeedback("");try{const base=`${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}`;const res=await fetch(`${base}/adopt`,{method:"POST",headers:actorHeaders()});const data=await res.json().catch(()=>({}));if(!res.ok)throw new Error(data.error||"吸收线上配置失败");setSyncFeedback("已吸收线上实际运行配置至平台（零重启），当前状态已恢复一致！");await Promise.all([loadApp(),loadWorkloadStatus()]);}catch(e){setSyncFeedback(e instanceof Error?e.message:"吸收线上配置失败");}finally{setSyncingDrift(false);}};
-
-  useEffect(() => {
-    loadApp();
-  }, [loadApp]);
-
-  useEffect(() => {
-    if (tab === "environments") {
-      setPodLogs(null);
-      loadWorkloadStatus();
+  const reconcileDrift = async (action: "sync" | "adopt") => {
+    setSyncingDrift(true);
+    setSyncFeedback("");
+    try {
+      const res = await apiFetch(`${selection.base}/${action}`, { method: "POST", headers: actorHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "操作失败，请重新巡检。");
+      if (current.current !== selection) return;
+      const verb = action === "adopt" ? "吸收线上配置" : "同步纠偏";
+      setSyncFeedback(data.live_mode === false
+        ? "当前为模拟模式，没有修改真实集群。"
+        : data.report?.sync_status === "Synced"
+          ? `${verb}已完成，巡检确认平台与线上一致。`
+          : `${verb}请求已处理，尚未确认一致，请查看最新巡检结果。`);
+      await Promise.all([loadApp(), loadWorkloadStatus()]);
+    } catch (err) {
+      if (current.current === selection) setSyncFeedback(err instanceof Error ? err.message : "操作失败");
+    } finally {
+      if (current.current === selection) setSyncingDrift(false);
     }
+  };
+
+  useEffect(() => { void loadApp(); }, [loadApp]);
+  useEffect(() => {
+    if (tab === "environments") void loadWorkloadStatus();
   }, [tab, loadWorkloadStatus]);
 
   const handleViewPodLogs = async (podName: string) => {
-    const res = await fetch(
-      `${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(selectedEnvCode)}/pods/${encodeURIComponent(podName)}/logs?tail=80`
-    );
-    const data = await res.json().catch(() => ({}));
-    setPodLogs({
-      pod: podName,
-      text: res.ok ? data.logs || "(容器暂无日志输出)" : data.error || "读取日志失败",
-    });
+    const id = ++logRequest.current;
+    try {
+      const res = await apiFetch(`${selection.base}/pods/${encodeURIComponent(podName)}/logs?tail=80`);
+      const data = await res.json().catch(() => ({}));
+      if (id !== logRequest.current) return;
+      setPodLogs({
+        pod: podName,
+        text: res.ok ? data.logs || "(容器暂无日志输出)" : data.error || "读取日志失败",
+      });
+    } catch {
+      if (id === logRequest.current) setPodLogs({ pod: podName, text: "读取日志失败，请重试。" });
+    }
   };
 
+  const [rollbackError, setRollbackError] = useState("");
   const handleRollback = async (releaseId: number) => {
     setRollingBackId(releaseId);
+    setRollbackError("");
     try {
-      const res = await fetch(`${API_BASE}/releases/${releaseId}/rollback`, {
-        method: "POST",
-        headers: actorHeaders(),
-      });
-      if (res.ok) {
-        await Promise.all([loadApp(), loadWorkloadStatus()]);
-      }
+      await rollbackRelease(releaseId, actorHeaders());
+      await Promise.all([loadApp(), loadWorkloadStatus()]);
+    } catch (err) {
+      setRollbackError(err instanceof Error ? err.message : "回滚请求失败，请核对发布记录。");
     } finally {
       setRollingBackId(null);
     }
@@ -211,7 +268,7 @@ export default function AppWorkbenchPage() {
 
   const handleDeleteEnv = async (envCode: string) => {
     setEnvErr("");
-    const res = await fetch(
+    const res = await apiFetch(
       `${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(envCode)}`,
       { method: "DELETE", headers: actorHeaders() }
     );
@@ -230,7 +287,7 @@ export default function AppWorkbenchPage() {
     backup_owner: string;
   }) => {
     setOwnerMsg("");
-    const res = await fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/ownership`, {
+    const res = await apiFetch(`${API_BASE}/apps/${encodeURIComponent(code)}/ownership`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", ...actorHeaders() },
       body: JSON.stringify(payload),
@@ -666,8 +723,8 @@ export default function AppWorkbenchPage() {
 
           <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h3 className="text-sm font-semibold text-white">配置一致性巡检（Drift Detection）</h3><p className="mt-1 text-xs text-slate-400">{driftReport?.summary||"正在读取集群配置…"}</p></div>
-              <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${driftReport?.sync_status==="Synced"?"bg-emerald-500/15 text-emerald-300":driftReport?.sync_status==="Missing"?"bg-rose-500/15 text-rose-300":"bg-amber-500/15 text-amber-300"}`}>{driftReport?.sync_status==="Synced"?"● Synced · 平台与线上一致":driftReport?.sync_status==="Missing"?"● Missing · 集群未部署":`⚠ OutOfSync · 发现 ${driftReport?.drifts?.length||0} 项线上漂移`}</span><button onClick={loadWorkloadStatus} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300">重新巡检</button>{driftReport&&driftReport.sync_status!=="Synced"&&<button disabled={syncingDrift} onClick={syncEnvDrift} className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">{syncingDrift?"同步中…":driftReport.sync_status==="Missing"?"按平台配置首次部署":"一键同步纠偏（以平台为准）"}</button>}{driftReport?.sync_status==="OutOfSync"&&<button disabled={syncingDrift} onClick={adoptLiveDrift} className="rounded-lg border border-emerald-600/60 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 disabled:opacity-50">吸收线上配置（以线上为准）</button>}</div>
+              <div><h3 className="text-sm font-semibold text-white">配置一致性巡检（Drift Detection）</h3><p className="mt-1 text-xs text-slate-400">{statusError || driftReport?.summary || "正在读取集群配置…"}</p></div>
+              <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${driftReport?.sync_status==="Synced"?"bg-emerald-500/15 text-emerald-300":driftReport?.sync_status==="Missing"?"bg-rose-500/15 text-rose-300":"bg-amber-500/15 text-amber-300"}`}>{!driftReport ? (loadingStatus ? "巡检中…" : "暂无结果") : driftReport.sync_status==="Synced"?"● Synced · 平台与线上一致":driftReport?.sync_status==="Missing"?"● Missing · 集群未部署":`⚠ OutOfSync · 发现 ${driftReport?.drifts?.length||0} 项线上漂移`}</span><button onClick={loadWorkloadStatus} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300">重新巡检</button>{driftReport&&driftReport.sync_status!=="Synced"&&<button disabled={syncingDrift} onClick={() => reconcileDrift("sync")} className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">{syncingDrift?"同步中…":driftReport.sync_status==="Missing"?"按平台配置首次部署":"一键同步纠偏（以平台为准）"}</button>}{driftReport?.sync_status==="OutOfSync"&&<button disabled={syncingDrift} onClick={() => reconcileDrift("adopt")} className="rounded-lg border border-emerald-600/60 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 disabled:opacity-50">吸收线上配置（以线上为准）</button>}</div>
             </div>
             {syncFeedback&&<div className="mt-3 rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-xs text-slate-200">{syncFeedback}</div>}
             {!!driftReport?.drifts?.length&&<div className="mt-4 overflow-x-auto rounded-xl border border-slate-800"><table className="w-full text-left text-xs"><thead className="bg-slate-900/60 text-slate-400"><tr><th className="px-4 py-3">配置项</th><th className="px-4 py-3">平台期望配置</th><th className="px-4 py-3">线上集群实际值</th></tr></thead><tbody>{driftReport.drifts.map((d,i)=><tr key={`${d.field}-${i}`} className="border-t border-slate-800"><td className="px-4 py-3 font-medium text-white">{d.label}<div className="mt-1 font-normal text-slate-400">{d.summary}</div></td><td className="px-4 py-3 font-mono text-emerald-300">{d.desired}</td><td className="px-4 py-3 font-mono text-amber-300">{d.actual}</td></tr>)}</tbody></table></div>}
@@ -768,6 +825,7 @@ export default function AppWorkbenchPage() {
                 本应用全部发布单 →
               </Link>
             </div>
+            {rollbackError && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-300">{rollbackError}</p>}
             {envReleases.length === 0 ? (
               <p className="py-6 text-center text-xs text-slate-500">该环境暂无发布快照。</p>
             ) : (
@@ -788,7 +846,7 @@ export default function AppWorkbenchPage() {
                     </Link>
                     <button
                       onClick={() => handleRollback(rel.id)}
-                      disabled={rollingBackId === rel.id}
+                      disabled={rollingBackId !== null}
                       className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
                     >
                       <RotateCcw className="h-3 w-3" />

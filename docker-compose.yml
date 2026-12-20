@@ -21,6 +21,12 @@ services:
       dockerfile: deploy/docker/backend.Dockerfile
     environment:
       PORT: "8080"
+      KUBEDOCK_DEMO_AUTH: "${KUBEDOCK_DEMO_AUTH:-true}"
+      KUBEDOCK_SECRET_KEY: "${KUBEDOCK_SECRET_KEY:-}"
+      KUBEDOCK_PASSWORD_HASHES: "${KUBEDOCK_PASSWORD_HASHES:-}"
+      KUBEDOCK_ALLOWED_ORIGINS: "${KUBEDOCK_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}"
+      KUBEDOCK_COOKIE_SECURE: "${KUBEDOCK_COOKIE_SECURE:-true}"
+      KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS: "${KUBEDOCK_ALLOW_PRIVATE_WEBHOOKS:-false}"
       DATABASE_URL: postgres://${POSTGRES_USER:-kubedock}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kubedock}?sslmode=disable
     depends_on:
       postgres: {condition: service_healthy}
