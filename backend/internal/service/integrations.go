@@ -38,33 +38,35 @@ type LiveDeployResult struct {
 }
 
 type persistedSnapshot struct {
-	Apps           map[string]*AppSummary `json:"apps"`
-	Artifacts      []Artifact             `json:"artifacts"`
-	Releases       []ReleaseRecord        `json:"releases"`
-	Clusters       []ClusterConfig        `json:"clusters"`
-	Registries     []RegistryConfig       `json:"registries"`
-	GitCreds       []GitCredential        `json:"git_creds"`
-	Notifications  []NotificationChannel  `json:"notifications"`
-	Projects       []Project              `json:"projects"`
-	Teams          []Team                 `json:"teams"`
-	Members        []TeamMember           `json:"members"`
-	EnvCatalog     []EnvironmentTemplate  `json:"env_catalog"`
-	Swimlanes      []Swimlane             `json:"swimlanes"`
-	Freeze         FreezeWindowState      `json:"freeze"`
-	DemoApprovals  []ApprovalItem         `json:"demo_approvals"`
-	AuditLogs      []AuditLog             `json:"audit_logs"`
-	NextAppID      int64                  `json:"next_app_id"`
-	NextRunID      int64                  `json:"next_run_id"`
-	NextArtID      int64                  `json:"next_art_id"`
-	NextRelID      int64                  `json:"next_rel_id"`
-	NextClusterID  int64                  `json:"next_cluster_id"`
-	NextRegistryID int64                  `json:"next_registry_id"`
-	NextGitID      int64                  `json:"next_git_id"`
-	NextNotifyID   int64                  `json:"next_notify_id"`
-	NextProjectID  int64                  `json:"next_project_id"`
-	NextMemberID   int64                  `json:"next_member_id"`
-	NextAuditID    int64                  `json:"next_audit_id"`
-	NextLaneID     int64                  `json:"next_lane_id"`
+	Apps              map[string]*AppSummary `json:"apps"`
+	Artifacts         []Artifact             `json:"artifacts"`
+	Releases          []ReleaseRecord        `json:"releases"`
+	Clusters          []ClusterConfig        `json:"clusters"`
+	Registries        []RegistryConfig       `json:"registries"`
+	GitCreds          []GitCredential        `json:"git_creds"`
+	Notifications     []NotificationChannel  `json:"notifications"`
+	Projects          []Project              `json:"projects"`
+	Teams             []Team                 `json:"teams"`
+	Members           []TeamMember           `json:"members"`
+	EnvCatalog        []EnvironmentTemplate  `json:"env_catalog"`
+	Swimlanes         []Swimlane             `json:"swimlanes"`
+	Freeze            FreezeWindowState      `json:"freeze"`
+	DemoApprovals     []ApprovalItem         `json:"demo_approvals"`
+	AuditLogs         []AuditLog             `json:"audit_logs"`
+	WebhookSecrets    map[string]string      `json:"webhook_secrets,omitempty"`
+	WebhookDeliveries []WebhookDelivery      `json:"webhook_deliveries,omitempty"`
+	NextAppID         int64                  `json:"next_app_id"`
+	NextRunID         int64                  `json:"next_run_id"`
+	NextArtID         int64                  `json:"next_art_id"`
+	NextRelID         int64                  `json:"next_rel_id"`
+	NextClusterID     int64                  `json:"next_cluster_id"`
+	NextRegistryID    int64                  `json:"next_registry_id"`
+	NextGitID         int64                  `json:"next_git_id"`
+	NextNotifyID      int64                  `json:"next_notify_id"`
+	NextProjectID     int64                  `json:"next_project_id"`
+	NextMemberID      int64                  `json:"next_member_id"`
+	NextAuditID       int64                  `json:"next_audit_id"`
+	NextLaneID        int64                  `json:"next_lane_id"`
 }
 
 // AttachStore connects a real PostgreSQL store, runs migrations, and loads existing state (or persists initial seed).
@@ -88,6 +90,10 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		var snap persistedSnapshot
 		if uErr := json.Unmarshal(raw, &snap); uErr == nil && len(snap.Apps) > 0 {
 			s.apps = snap.Apps
+			if snap.WebhookSecrets != nil {
+				s.webhookSecrets = snap.WebhookSecrets
+			}
+			s.webhookDeliveries = snap.WebhookDeliveries
 			s.artifacts = snap.Artifacts
 			s.releases = snap.Releases
 			s.clusters = snap.Clusters
@@ -287,33 +293,35 @@ func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
 
 func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
 	snap := persistedSnapshot{
-		Apps:           s.apps,
-		Artifacts:      s.artifacts,
-		Releases:       s.releases,
-		Clusters:       s.clusters,
-		Registries:     s.registries,
-		GitCreds:       s.gitCreds,
-		Notifications:  s.notifications,
-		Projects:       s.projects,
-		Teams:          s.teams,
-		Members:        s.members,
-		EnvCatalog:     s.envCatalog,
-		Swimlanes:      s.swimlanes,
-		Freeze:         s.freeze,
-		DemoApprovals:  s.demoApprovals,
-		AuditLogs:      s.auditLogs,
-		NextAppID:      s.nextAppID,
-		NextRunID:      s.nextRunID,
-		NextArtID:      s.nextArtID,
-		NextRelID:      s.nextRelID,
-		NextClusterID:  s.nextClusterID,
-		NextRegistryID: s.nextRegistryID,
-		NextGitID:      s.nextGitID,
-		NextNotifyID:   s.nextNotifyID,
-		NextProjectID:  s.nextProjectID,
-		NextMemberID:   s.nextMemberID,
-		NextAuditID:    s.nextAuditID,
-		NextLaneID:     s.nextLaneID,
+		Apps:              s.apps,
+		Artifacts:         s.artifacts,
+		Releases:          s.releases,
+		Clusters:          s.clusters,
+		Registries:        s.registries,
+		GitCreds:          s.gitCreds,
+		Notifications:     s.notifications,
+		Projects:          s.projects,
+		Teams:             s.teams,
+		Members:           s.members,
+		EnvCatalog:        s.envCatalog,
+		Swimlanes:         s.swimlanes,
+		Freeze:            s.freeze,
+		DemoApprovals:     s.demoApprovals,
+		AuditLogs:         s.auditLogs,
+		WebhookSecrets:    s.webhookSecrets,
+		WebhookDeliveries: s.webhookDeliveries,
+		NextAppID:         s.nextAppID,
+		NextRunID:         s.nextRunID,
+		NextArtID:         s.nextArtID,
+		NextRelID:         s.nextRelID,
+		NextClusterID:     s.nextClusterID,
+		NextRegistryID:    s.nextRegistryID,
+		NextGitID:         s.nextGitID,
+		NextNotifyID:      s.nextNotifyID,
+		NextProjectID:     s.nextProjectID,
+		NextMemberID:      s.nextMemberID,
+		NextAuditID:       s.nextAuditID,
+		NextLaneID:        s.nextLaneID,
 	}
 	return json.Marshal(snap)
 }

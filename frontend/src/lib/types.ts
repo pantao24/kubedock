@@ -1,5 +1,8 @@
 export type Strategy = "rolling" | "blue_green" | "canary";
 
+export interface WebhookDelivery { id:number; app_code:string; provider:string; event_type:string; branch:string; commit:string; pusher:string; signature_valid:boolean; status:string; run_id?:number; run_number?:number; message:string; created_at:string }
+export interface AppWebhookInfo { webhook_url:string; secret_masked:string; secret_hint:string; supported_providers:string[]; deliveries:WebhookDelivery[] }
+
 export type StepType = "container" | "kaniko_build" | "approval" | "k8s_deploy";
 
 export type StepStatus =

@@ -184,21 +184,29 @@ func BuildKanikoArgs(spec StepSpec) []string {
 	buildContext := "dir:///workspace"
 	repo := strings.TrimSpace(spec.Repository)
 	branch := strings.TrimSpace(spec.Branch)
-	switch {
-	case strings.HasPrefix(repo, "git://"):
-		buildContext = repo
-		if branch != "" && !strings.Contains(buildContext, "#") {
-			buildContext = fmt.Sprintf("%s#refs/heads/%s", buildContext, branch)
+	if !spec.UseRealKaniko {
+		switch {
+		case strings.HasPrefix(repo, "git://"):
+			buildContext = repo
+			if branch != "" && !strings.Contains(buildContext, "#") {
+				buildContext = fmt.Sprintf("%s#refs/heads/%s", buildContext, branch)
+			}
+		case strings.HasPrefix(repo, "https://"):
+			buildContext = "git://" + strings.TrimPrefix(repo, "https://")
+			if branch != "" && !strings.Contains(buildContext, "#") {
+				buildContext = fmt.Sprintf("%s#refs/heads/%s", buildContext, branch)
+			}
+		case strings.HasPrefix(repo, "http://"):
+			buildContext = "git://" + strings.TrimPrefix(repo, "http://")
+			if branch != "" && !strings.Contains(buildContext, "#") {
+				buildContext = fmt.Sprintf("%s#refs/heads/%s", buildContext, branch)
+			}
 		}
-	case strings.HasPrefix(repo, "https://"):
-		buildContext = "git://" + strings.TrimPrefix(repo, "https://")
-		if branch != "" && !strings.Contains(buildContext, "#") {
-			buildContext = fmt.Sprintf("%s#refs/heads/%s", buildContext, branch)
-		}
-	case strings.HasPrefix(repo, "http://"):
-		buildContext = "git://" + strings.TrimPrefix(repo, "http://")
-		if branch != "" && !strings.Contains(buildContext, "#") {
-			buildContext = fmt.Sprintf("%s#refs/heads/%s", buildContext, branch)
+	}
+	if spec.UseRealKaniko {
+		buildContext = "dir:///workspace"
+		if strings.TrimSpace(spec.DockerfileContent) != "" {
+			dockerfile = "/workspace/Dockerfile"
 		}
 	}
 
@@ -208,6 +216,9 @@ func BuildKanikoArgs(spec StepSpec) []string {
 	}
 
 	target := strings.TrimSpace(spec.TargetTag)
+	if strings.TrimSpace(spec.RegistryPushTarget) != "" {
+		target = strings.TrimSpace(spec.RegistryPushTarget)
+	}
 	if target != "" {
 		args = append(args, "--destination="+target)
 		if isLocalRegistry(target) {
@@ -271,6 +282,9 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 
 	if spec.StepType == "kaniko_build" && strings.Contains(strings.ToLower(image), "kaniko") {
 		container.Args = BuildKanikoArgs(spec)
+		if spec.UseRealKaniko && spec.DockerfileContent != "" {
+			container.VolumeMounts = []corev1.VolumeMount{{Name: "workspace", MountPath: "/workspace"}}
+		}
 	} else {
 		container.Command = []string{"sh", "-c"}
 		container.Args = []string{buildStepShellScript(spec)}
@@ -278,6 +292,27 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 
 	backoffLimit := defaultJobBackoffLimit
 	ttlSeconds := defaultJobTTLSeconds
+
+	var initContainers []corev1.Container
+	var volumes []corev1.Volume
+	if spec.StepType == "kaniko_build" && strings.Contains(strings.ToLower(image), "kaniko") && spec.UseRealKaniko && spec.DockerfileContent != "" {
+		initContainers = []corev1.Container{
+			{
+				Name:            "prepare-context",
+				Image:           defaultRunnerImage,
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Command:         []string{"sh", "-c", "cp -L /context-src/* /workspace/ && chmod 644 /workspace/*"},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "build-context", MountPath: "/context-src", ReadOnly: true},
+					{Name: "workspace", MountPath: "/workspace"},
+				},
+			},
+		}
+		volumes = []corev1.Volume{
+			{Name: "build-context", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: jobName + "-context"}}}},
+			{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		}
+	}
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -293,8 +328,10 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 					Labels: labels,
 				},
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					Containers:    []corev1.Container{container},
+					RestartPolicy:  corev1.RestartPolicyNever,
+					InitContainers: initContainers,
+					Containers:     []corev1.Container{container},
+					Volumes:        volumes,
 				},
 			},
 		},
@@ -434,6 +471,22 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 	}
 
 	jobSpec := r.BuildJobSpec(spec)
+	contextName := jobSpec.Name + "-context"
+	if spec.UseRealKaniko && spec.DockerfileContent != "" {
+		files := map[string]string{"Dockerfile": spec.DockerfileContent}
+		for k, v := range spec.ContextFiles {
+			files[strings.TrimLeft(k, "/")] = v
+		}
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: contextName, Namespace: r.namespace, Labels: map[string]string{jobManagedByLabel: managedByValue, labelRunID: strconv.FormatInt(spec.RunID, 10)}}, Data: files}
+		if _, err := r.client.CoreV1().ConfigMaps(r.namespace).Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+			return fmt.Errorf("create build context configmap: %w", err)
+		}
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = r.client.CoreV1().ConfigMaps(r.namespace).Delete(cleanupCtx, contextName, metav1.DeleteOptions{})
+		}()
+	}
 	createdJob, err := r.client.BatchV1().Jobs(r.namespace).Create(ctx, jobSpec, metav1.CreateOptions{})
 	if err != nil {
 		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-job] Failed to create Job %s/%s: %v", r.namespace, jobSpec.Name, err)})

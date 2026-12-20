@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -60,6 +61,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/pipelines/validate", s.handleValidatePipeline)
 
 	// Apps & Configuration
+	s.mux.HandleFunc("POST /api/v1/webhooks/{provider}/{appCode}", s.handleGitWebhook)
+	s.mux.HandleFunc("GET /api/v1/apps/{code}/webhooks", s.handleAppWebhookInfo)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/webhooks/rotate-secret", s.handleRotateWebhookSecret)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/webhooks/simulate", s.handleSimulateWebhook)
 	s.mux.HandleFunc("GET /api/v1/apps", s.handleListApps)
 	s.mux.HandleFunc("POST /api/v1/apps", s.handleCreateApp)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}", s.handleGetApp)
@@ -147,6 +152,58 @@ func (s *Server) routes() {
 
 func (s *Server) handleListDockerfileTemplates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"stacks": template.ListStacks()})
+}
+
+func (s *Server) handleAppWebhookInfo(w http.ResponseWriter, r *http.Request) {
+	v, e := s.svc.GetAppWebhookInfo(r.PathValue("code"))
+	if e != nil {
+		writeError(w, 404, e.Error())
+		return
+	}
+	writeJSON(w, 200, v)
+}
+func (s *Server) handleRotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
+	v, e := s.svc.RotateAppWebhookSecret(r.PathValue("code"), r.Header.Get("X-KubeDock-User"))
+	if e != nil {
+		writeError(w, 400, e.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"secret": v})
+}
+func (s *Server) handleGitWebhook(w http.ResponseWriter, r *http.Request) {
+	body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
+	if e != nil {
+		writeError(w, 400, "invalid body")
+		return
+	}
+	d, run, e := s.svc.HandleGitWebhook(r.PathValue("provider"), r.PathValue("appCode"), r.Header, body, r.URL.Query().Get("mode"))
+	if e != nil && d.Status != "rejected" {
+		writeError(w, 400, e.Error())
+		return
+	}
+	status := http.StatusAccepted
+	if d.Status == "rejected" {
+		status = http.StatusUnauthorized
+	}
+	writeJSON(w, status, map[string]any{"delivery": d, "run": run})
+}
+func (s *Server) handleSimulateWebhook(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Provider      string `json:"provider"`
+		Branch        string `json:"branch"`
+		CommitMessage string `json:"commit_message"`
+		Mode          string `json:"mode"`
+	}
+	if json.NewDecoder(r.Body).Decode(&q) != nil {
+		writeError(w, 400, "invalid json body")
+		return
+	}
+	d, run, e := s.svc.SimulateAppWebhook(r.PathValue("code"), q.Provider, q.Branch, q.CommitMessage, q.Mode)
+	if e != nil {
+		writeError(w, 400, e.Error())
+		return
+	}
+	writeJSON(w, 202, map[string]any{"delivery": d, "run": run})
 }
 
 func (s *Server) handleRenderDockerfile(w http.ResponseWriter, r *http.Request) {

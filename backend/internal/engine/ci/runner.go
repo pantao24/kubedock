@@ -7,16 +7,20 @@ import (
 )
 
 type StepSpec struct {
-	RunID      int64
-	StepKey    string
-	StepName   string
-	StepType   string
-	Image      string
-	Branch     string
-	Commit     string
-	Repository string
-	Dockerfile string
-	TargetTag  string
+	RunID              int64
+	StepKey            string
+	StepName           string
+	StepType           string
+	Image              string
+	Branch             string
+	Commit             string
+	Repository         string
+	Dockerfile         string
+	TargetTag          string
+	DockerfileContent  string
+	UseRealKaniko      bool
+	RegistryPushTarget string
+	ContextFiles       map[string]string
 }
 
 type LogEntry struct {

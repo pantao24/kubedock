@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/kubedock/kubedock/internal/engine/cd"
@@ -9,6 +10,37 @@ import (
 	"github.com/kubedock/kubedock/internal/realtime"
 	"github.com/kubedock/kubedock/internal/template"
 )
+
+func TestWebhookService(t *testing.T) {
+	svc := newTestService()
+	info, err := svc.GetAppWebhookInfo("order-api")
+	if err != nil || info.SecretMasked == "" {
+		t.Fatalf("webhook info: %+v %v", info, err)
+	}
+	for _, p := range []string{"github", "gitlab", "gitea"} {
+		d, _, e := svc.SimulateAppWebhook("order-api", p, "main", "test push", "mock")
+		if e != nil || d.Status != "triggered" || !d.SignatureValid {
+			t.Fatalf("%s simulation: %+v %v", p, d, e)
+		}
+	}
+	old := svc.webhookSecrets["order-api"]
+	fresh, err := svc.RotateAppWebhookSecret("order-api", "admin")
+	if err != nil || fresh == old {
+		t.Fatal("secret did not rotate")
+	}
+	body := []byte(`{"ref":"refs/heads/main","after":"abc"}`)
+	h := http.Header{}
+	h.Set("X-GitHub-Event", "push")
+	h.Set("X-Hub-Signature-256", "sha256=bad")
+	d, _, _ := svc.HandleGitWebhook("github", "order-api", h, body, "mock")
+	if d.Status != "rejected" || d.SignatureValid {
+		t.Fatalf("invalid signature accepted: %+v", d)
+	}
+	info, err = svc.GetAppWebhookInfo("order-api")
+	if err != nil || len(info.Deliveries) < 4 {
+		t.Fatalf("history missing: %+v %v", info, err)
+	}
+}
 
 func newTestService() *KubeDockService {
 	return NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), realtime.NewHub())

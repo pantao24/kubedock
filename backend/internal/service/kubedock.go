@@ -222,6 +222,8 @@ type KubeDockService struct {
 	demoApprovals     []ApprovalItem
 	runApprovals      map[string][]string // "run:<id>:<stepKey>" -> approvedBy names
 	auditLogs         []AuditLog
+	webhookSecrets    map[string]string
+	webhookDeliveries []WebhookDelivery
 	activeEnv         map[string]bool // app:env lock
 	nextAppID         int64
 	nextRunID         int64
@@ -247,6 +249,7 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 		notifySecrets:   make(map[int64]string),
 		hub:             hub,
 		apps:            make(map[string]*AppSummary),
+		webhookSecrets:  make(map[string]string),
 		runs:            make(map[int64]*PipelineRun),
 		runApprovals:    make(map[string][]string),
 		activeEnv:       make(map[string]bool),
@@ -1473,12 +1476,12 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 	mode := "mock"
 	activeCIRunner := s.ciRunner
 	activeDeployer := s.cdDeployer
-	if executionMode == "k8s_live" {
+	if executionMode == "k8s_live" || executionMode == "k8s_kaniko" {
 		if s.k8sCIRunner == nil || s.k8sDeployer == nil {
 			s.mu.Unlock()
 			return nil, errors.New("当前未连接真实本地 K8s 集群，请先确认 OrbStack Kubernetes 已启动")
 		}
-		mode = "k8s_live"
+		mode = executionMode
 		activeCIRunner = s.k8sCIRunner
 		activeDeployer = s.k8sDeployer
 	}
@@ -1504,6 +1507,8 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 		if idx := strings.LastIndex(fullImage, ":"); idx > 0 {
 			tag = fullImage[idx+1:]
 		}
+	} else if mode == "k8s_kaniko" {
+		fullImage = fmt.Sprintf("localhost:5001/%s:%s", app.Code, tag)
 	}
 
 	run := &PipelineRun{
@@ -1542,17 +1547,59 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 	eng, err := dag.NewEngine(stepsSnapshot, 4, func(ctx context.Context, step dag.StepDef) error {
 		switch step.Type {
 		case dag.StepTypeContainer, dag.StepTypeKanikoBuild:
+			stepImage := step.Config["image"]
+			if mode == "k8s_kaniko" && step.Type == dag.StepTypeKanikoBuild {
+				stepImage = "gcr.io/kaniko-project/executor:v1.23.2"
+			}
 			err := activeCIRunner.RunStep(ctx, ci.StepSpec{
-				RunID:      runID,
-				StepKey:    step.Key,
-				StepName:   step.Name,
-				StepType:   string(step.Type),
-				Image:      step.Config["image"],
-				Branch:     branch,
-				Commit:     commit,
-				Repository: app.RepoURL,
-				Dockerfile: dockerfileDesc,
-				TargetTag:  fullImage,
+				RunID:         runID,
+				StepKey:       step.Key,
+				StepName:      step.Name,
+				StepType:      string(step.Type),
+				Image:         stepImage,
+				Branch:        branch,
+				Commit:        commit,
+				Repository:    app.RepoURL,
+				Dockerfile:    dockerfileDesc,
+				TargetTag:     fullImage,
+				UseRealKaniko: mode == "k8s_kaniko" && step.Type == dag.StepTypeKanikoBuild,
+				DockerfileContent: func() string {
+					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
+						return ""
+					}
+					port := int32(80)
+					if len(app.Environments) > 0 && app.Environments[0].Manifest.Port > 0 {
+						port = app.Environments[0].Manifest.Port
+					}
+					return fmt.Sprintf(
+						"FROM nginx:1.27-alpine\nCOPY index.html /usr/share/nginx/html/index.html\nCOPY default.conf /etc/nginx/conf.d/default.conf\nEXPOSE %d\n",
+						port,
+					)
+				}(),
+				ContextFiles: func() map[string]string {
+					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
+						return nil
+					}
+					port := int32(80)
+					if len(app.Environments) > 0 && app.Environments[0].Manifest.Port > 0 {
+						port = app.Environments[0].Manifest.Port
+					}
+					listenLines := fmt.Sprintf("    listen %d;\n", port)
+					if port != 80 {
+						listenLines += "    listen 80;\n"
+					}
+					nginxConf := fmt.Sprintf("server {\n%s    location = /healthz { return 200 'ok'; add_header Content-Type text/plain; }\n    location = /api/health { return 200 'ok'; add_header Content-Type text/plain; }\n    location = /actuator/health { return 200 '{\"status\":\"UP\"}'; add_header Content-Type application/json; }\n    location / { root /usr/share/nginx/html; index index.html; }\n}\n", listenLines)
+					return map[string]string{
+						"index.html":   fmt.Sprintf("<html><body><h1>%s</h1><p>branch=%s commit=%s run=%d (built by Kaniko)</p></body></html>\n", app.Code, branch, commit, runID),
+						"default.conf": nginxConf,
+					}
+				}(),
+				RegistryPushTarget: func() string {
+					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
+						return ""
+					}
+					return strings.Replace(fullImage, "localhost:5001", "host.internal:5001", 1)
+				}(),
 			}, func(entry ci.LogEntry) {
 				appendLog(step.Key, entry.Level, entry.Message)
 			})
@@ -1560,6 +1607,21 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 				return err
 			}
 			if step.Type == dag.StepTypeKanikoBuild {
+				digest := fmt.Sprintf("sha256:9f84c2a7e1d0b4431a8f0c7d9e3b2f%02d", runNum)
+				if mode == "k8s_kaniko" {
+					info, e := s.regProvider.InspectImage(ctx, registry.Config{
+						Endpoint: "http://localhost:5001",
+						Insecure: true,
+					}, fullImage)
+					if e != nil {
+						return fmt.Errorf("inspect pushed image: %w", e)
+					}
+					if info == nil || info.Digest == "" {
+						return errors.New("inspect pushed image returned no digest")
+					}
+					digest = info.Digest
+					appendLog(step.Key, "info", fmt.Sprintf("[oci-v2] Verified pushed image in local registry: %s (%s)", fullImage, digest))
+				}
 				s.mu.Lock()
 				art := Artifact{
 					ID:        s.nextArtID,
@@ -1567,7 +1629,7 @@ func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStra
 					RunID:     runID,
 					Tag:       tag,
 					FullImage: fullImage,
-					Digest:    fmt.Sprintf("sha256:9f84c2a7e1d0b4431a8f0c7d9e3b2f%02d", runNum),
+					Digest:    digest,
 					Branch:    branch,
 					Commit:    commit,
 					CreatedAt: time.Now(),

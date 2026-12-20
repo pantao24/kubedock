@@ -46,7 +46,7 @@ export default function TriggerRunModal({
   const [prodStrategy, setProdStrategy] = useState<Strategy>(
     app.environments.find((e) => e.code === "prod")?.strategy || "blue_green"
   );
-  const [execMode, setExecMode] = useState<"k8s_live" | "mock">(
+  const [execMode, setExecMode] = useState<"k8s_live" | "k8s_kaniko" | "mock">(
     runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock"
   );
   const [pipelineImage, setPipelineImage] = useState(defaultImage || "nginx:1.27-alpine");
@@ -88,8 +88,7 @@ export default function TriggerRunModal({
     setSubmitting(true);
     setError("");
     try {
-      const effectiveMode =
-        execMode === "k8s_live" && runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock";
+      const effectiveMode = execMode !== "mock" && runtimeStatus?.k8s_connected ? execMode : "mock";
       const res = await fetch(`${API_BASE}/apps/${encodeURIComponent(app.code)}/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...actorHeaders() },
@@ -243,7 +242,16 @@ export default function TriggerRunModal({
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   执行引擎模式
                 </label>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                  <button
+                    type="button"
+                    disabled={!runtimeStatus?.k8s_connected}
+                    onClick={() => setExecMode("k8s_kaniko")}
+                    className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${execMode === "k8s_kaniko" ? "border-amber-500 bg-amber-500/10" : "border-slate-800 bg-slate-900/50"}`}
+                  >
+                    <div className="text-xs font-semibold text-white">真实 Kaniko 构建推送本地仓 (localhost:5001)</div>
+                    <div className="mt-1 text-[11px] text-slate-400">真实 rootless Kaniko K8s Job 构建镜像，记录 OCI digest 并部署</div>
+                  </button>
                   <button
                     type="button"
                     disabled={!runtimeStatus?.k8s_ci_ready}
