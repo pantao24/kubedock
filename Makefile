@@ -1,4 +1,4 @@
-.PHONY: dev backend frontend test vet clean
+.PHONY: dev backend frontend test vet clean docker-build
 
 backend:
 	cd backend && go run ./cmd/server
@@ -18,3 +18,7 @@ test:
 
 vet:
 	cd backend && go vet ./...
+
+docker-build:
+	docker build -f deploy/docker/backend.Dockerfile -t kubedock-backend:local .
+	docker build -f deploy/docker/frontend.Dockerfile -t kubedock-frontend:local .

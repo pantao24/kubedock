@@ -1,0 +1,49 @@
+{{- if .Values.postgresql.enabled }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "kubedock.fullname" . }}-postgres
+  labels: {{- include "kubedock.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  password: {{ .Values.postgresql.password | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kubedock.fullname" . }}-postgres
+spec:
+  ports: [{name: postgres, port: 5432, targetPort: 5432}]
+  selector: {app.kubernetes.io/component: postgres, app.kubernetes.io/instance: {{ .Release.Name }}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "kubedock.fullname" . }}-postgres
+spec:
+  serviceName: {{ include "kubedock.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/component: postgres, app.kubernetes.io/instance: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/component: postgres, app.kubernetes.io/instance: {{ .Release.Name }}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports: [{containerPort: 5432}]
+          env:
+            - {name: POSTGRES_DB, value: {{ .Values.postgresql.database | quote }}}
+            - {name: POSTGRES_USER, value: {{ .Values.postgresql.username | quote }}}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "kubedock.fullname" . }}-postgres, key: password}}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+          readinessProbe: {exec: {command: ["sh", "-c", "pg_isready -U $POSTGRES_USER -d $POSTGRES_DB"]}, initialDelaySeconds: 5, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 1, memory: 1Gi}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: {{ .Values.postgresql.storage }}}}
+{{- end }}

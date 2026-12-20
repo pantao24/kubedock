@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+.env.*
+**/.env
+**/.env.*
+frontend/node_modules
+frontend/.next
+backend/vendor
+**/coverage
+**/*.log
+.DS_Store

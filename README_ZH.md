@@ -1,26 +1,69 @@
 # KubeDock
 
-> 轻量级、纯 Kubernetes 原生一站式 CI/CD 开源平台：内置 DAG 并行流水线引擎、分步实时 SSE 日志，原生支持滚动 / 蓝绿 / 金丝雀发布与秒级回滚。
+KubeDock 是基于 Go、Next.js 与 Kubernetes 的开源 CI/CD 控制平面。
 
-[English README](./README.md)
+[English](README.md) · [贡献指南](CONTRIBUTING.md)
 
-## 核心特性
+## 功能
 
-- **CI + CD 全链路闭环**：代码拉取 → 并行测试与检查 → 无特权 Kaniko 镜像构建 → 不可变制品沉淀 → K8s 发布与秒级回滚。
-- **纯 K8s 原生、零重型依赖**：不依赖 Jenkins、Tekton 或 ArgoCD；构建跑在临时 K8s Job/Pod 中，发布由 Go `client-go` 直接管控。
-- **DAG 引擎 + 可视化流水线图**：支持表单与 `.pipeline.yaml` 两种配置方式，运行时自动绘制节点连线图并实时流式查看各步日志。
-- **内置主流发布策略**：滚动发布、蓝绿发布（预览验收 + 毫秒切流与回滚）、金丝雀灰度发布（副本比例 / Ingress 权重）。
-- **全兼容镜像仓库**：基于 OCI V2 标准协议兼容 Harbor、GHCR、Docker Hub、阿里云 ACR、腾讯云 TCR、AWS ECR 的推送与镜像列表拉取。
+- Kubernetes 原生 CI/CD：通过临时 Job 执行任务，并使用 `client-go` 部署。
+- DAG 流水线引擎：并行调度、实时 SSE 日志。
+- Rootless Kaniko 镜像构建与 OCI V2 Registry 集成。
+- Rolling、Blue-Green、Canary 发布和快速回滚。
+- GitHub、GitLab、Gitea 签名 Push Webhook。
+- 组织与团队治理：重命名、合并、拆分、交接和孤儿服务雷达。
+- SRE 环境目录与 Feature Swimlane。
+- 支持浅色和深色主题的管理控制台。
 
-## 本地快速体验（Mock 模式，无需安装 K8s）
+```mermaid
+flowchart LR
+  Git[Git Push Webhook] --> API[Go API 与治理]
+  API --> DAG[DAG 调度器]
+  DAG --> Jobs[Kubernetes CI Jobs]
+  Jobs --> Kaniko[Rootless Kaniko]
+  Kaniko --> OCI[OCI V2 Registry]
+  OCI --> CD[多策略发布与回滚]
+  CD --> K8s[Kubernetes 工作负载]
+  API --> SSE[实时 SSE 日志]
+  UI[Next.js 控制台] <--> API
+```
 
-```bash
-# 一键同时启动 Go 后端 (:8080) 与 Next.js 前端 (:3000)
+## 快速开始
+
+### 本地开发（无需 Kubernetes）
+
+```sh
 make dev
 ```
 
-浏览器打开 `http://localhost:3000`，即可体验触发完整 DAG 流水线、并行测试节点、实时日志流、生产审批卡点以及不同发布策略与一键回滚。
+访问 http://localhost:3000。默认可使用 Mock 引擎进行本地演示。
 
-## 开源协议
+### Docker Compose 全栈
 
-[Apache-2.0](./LICENSE)
+```sh
+POSTGRES_PASSWORD=change-me docker compose up --build
+```
+
+访问 http://localhost:3000；API 位于 :8080，Registry 位于 :5001。
+
+### Kubernetes Helm 部署
+
+```sh
+helm install kubedock ./deploy/helm/kubedock \
+  --namespace kubedock --create-namespace \
+  --set postgresql.password='replace-me'
+```
+
+生产环境请配置托管 PostgreSQL 或 Secret、TLS Ingress、镜像地址、备份和资源配额。Chart 默认启用轻量 PostgreSQL StatefulSet。
+
+## 开发验证
+
+需要 Go 1.25+、Node.js 22、pnpm；Docker、Helm 和 Kubernetes 按需安装。
+
+```sh
+make test
+make vet
+cd frontend && pnpm build
+```
+
+更多开发约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
