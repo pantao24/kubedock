@@ -17,10 +17,13 @@ import {
   API_BASE,
   AppSummary,
   DockerfileConfig,
+  EnvironmentTemplate,
   Project,
   RenderedDockerfile,
   StackTemplateMeta,
   Strategy,
+  Team,
+  TeamMember,
 } from "@/lib/types";
 
 interface Props {
@@ -95,13 +98,20 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [stacks, setStacks] = useState<StackTemplateMeta[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [envCatalog, setEnvCatalog] = useState<EnvironmentTemplate[]>([]);
+  const [enabledEnvs, setEnabledEnvs] = useState<string[]>(["dev", "qa", "prod"]);
 
   // Step 1: Ownership & Repo
   const [name, setName] = useState("用户中心服务");
   const [code, setCode] = useState("user-center");
   const [projectCode, setProjectCode] = useState("trade-center");
+  const [primaryTeamId, setPrimaryTeamId] = useState("team-trade");
+  const [collabTeamIds, setCollabTeamIds] = useState<string[]>([]);
+  const [primaryOwner, setPrimaryOwner] = useState("李敏");
+  const [backupOwner, setBackupOwner] = useState("张伟");
   const [tier, setTier] = useState("P1");
-  const [ownerInput, setOwnerInput] = useState("张伟, 李敏");
   const [repoURL, setRepoURL] = useState("https://github.com/acme/user-center.git");
   const [defaultBranch, setDefaultBranch] = useState("main");
   const [registryType, setRegistryType] = useState(REGISTRY_OPTIONS[0].value);
@@ -153,6 +163,27 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
       .then((r) => r.json())
       .then((d) => {
         if (d.projects?.length) setProjects(d.projects);
+      })
+      .catch(() => {});
+    fetch(`${API_BASE}/environments/catalog`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.environments?.length) setEnvCatalog(d.environments);
+      })
+      .catch(() => {});
+    fetch(`${API_BASE}/teams`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.teams?.length) {
+          setTeams(d.teams);
+          setPrimaryTeamId((prev) => prev || d.teams[0].id);
+        }
+      })
+      .catch(() => {});
+    fetch(`${API_BASE}/members`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.members?.length) setMembers(d.members);
       })
       .catch(() => {});
   }, [open]);
@@ -215,10 +246,9 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     setSubmitting(true);
     setError("");
     try {
-      const owners = ownerInput
-        .split(/[,，、]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const owners = [primaryOwner, backupOwner].filter(
+        (v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx
+      );
       const res = await fetch(`${API_BASE}/apps`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -226,6 +256,10 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           code,
           name,
           project_code: projectCode,
+          primary_team_id: primaryTeamId,
+          collab_team_ids: collabTeamIds.filter((id) => id !== primaryTeamId),
+          primary_owner: primaryOwner,
+          backup_owner: backupOwner,
           tier,
           owners,
           repo_url: repoURL,
@@ -234,6 +268,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           registry_type: registryType,
           dockerfile: { ...dfConfig, port: containerPort },
           pipeline_preset: pipelinePreset,
+          enabled_envs: enabledEnvs,
           dev_strategy: devStrategy,
           prod_strategy: prodStrategy,
           dev_replicas: devReplicas,
@@ -384,17 +419,95 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                   <option value="P2">P2 边缘工具（默认或签）</option>
                 </select>
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  服务负责人 / 默认审批人（逗号分隔，1–2 人最佳）
+                  主责小组（绑定不变团队 ID，更名/合并自动联动）
                 </label>
-                <input
-                  value={ownerInput}
-                  onChange={(e) => setOwnerInput(e.target.value)}
+                <select
+                  value={primaryTeamId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setPrimaryTeamId(next);
+                    setCollabTeamIds((prev) => prev.filter((id) => id !== next));
+                  }}
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                  placeholder="例如：张伟, 李敏"
-                />
+                >
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      [{t.department}] {t.name} ({t.id})
+                    </option>
+                  ))}
+                </select>
               </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  主负责人 / 备份负责人（离职自动触发孤儿雷达）
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={primaryOwner}
+                    onChange={(e) => setPrimaryOwner(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    {members
+                      .filter((m) => (m.status || "active") === "active")
+                      .map((m) => (
+                        <option key={m.id} value={m.display_name}>
+                          主：{m.display_name}
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    value={backupOwner}
+                    onChange={(e) => setBackupOwner(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="">备：暂不指定</option>
+                    {members
+                      .filter((m) => (m.status || "active") === "active")
+                      .map((m) => (
+                        <option key={m.id} value={m.display_name}>
+                          备：{m.display_name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+              {teams.length > 1 && (
+                <div className="sm:col-span-2">
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    协责小组（可选：多组共同维护此服务时勾选，协责组研发也可参与联调）
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {teams
+                      .filter((t) => t.id !== primaryTeamId)
+                      .map((t) => {
+                        const checked = collabTeamIds.includes(t.id);
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() =>
+                              setCollabTeamIds((prev) =>
+                                prev.includes(t.id)
+                                  ? prev.filter((id) => id !== t.id)
+                                  : [...prev, t.id]
+                              )
+                            }
+                            className={`rounded-lg border px-2.5 py-1 text-xs transition ${
+                              checked
+                                ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
+                                : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-500"
+                            }`}
+                          >
+                            {checked ? "✓ " : "+ "}
+                            {t.department} · {t.name}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
               <div className="sm:col-span-2">
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   Git 代码仓库地址
@@ -561,9 +674,58 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
             </div>
           )}
 
-          {/* STEP 3: K8s Resources (CPU / Memory / Replicas / Port / Health / Ingress) */}
+          {/* STEP 3: Select SRE Standard Environments + K8s Resources */}
           {step === 3 && (
             <div className="space-y-5">
+              {/* Opt-in Standard Environments managed by SRE */}
+              {envCatalog.length > 0 && (
+                <div>
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-300">
+                      0. 勾选需要部署的标准环境（由运维预配集群、Namespace 与审批红线）
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      已选 {enabledEnvs.length} 个环境
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {envCatalog.map((tpl) => {
+                      const checked = enabledEnvs.includes(tpl.code);
+                      return (
+                        <button
+                          key={tpl.code}
+                          type="button"
+                          onClick={() =>
+                            setEnabledEnvs((prev) =>
+                              prev.includes(tpl.code)
+                                ? prev.length > 1
+                                  ? prev.filter((c) => c !== tpl.code)
+                                  : prev
+                                : [...prev, tpl.code]
+                            )
+                          }
+                          className={`rounded-xl border p-2.5 text-left transition ${
+                            checked
+                              ? "border-sky-500 bg-sky-500/15"
+                              : "border-slate-800 bg-slate-900/50 opacity-75 hover:opacity-100"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-white">{tpl.name}</span>
+                            <span className="font-mono text-[10px] text-sky-300">
+                              {checked ? "✓" : "+"} {tpl.code}
+                            </span>
+                          </div>
+                          <div className="mt-1 truncate font-mono text-[10px] text-slate-400">
+                            {tpl.cluster}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Resource Tier Presets */}
               <div>
                 <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-300">
@@ -827,7 +989,11 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                     <span className="font-mono text-sky-300">{code}</span> · {tier}）
                   </div>
                   <div>
-                    负责人：{ownerInput || "张伟"}（项目 {projectCode}）
+                    归属小组与负责人：
+                    {teams.find((t) => t.id === primaryTeamId)?.name || primaryTeamId}
+                    {collabTeamIds.length > 0 ? ` (+${collabTeamIds.length} 协责组)` : ""} · 主：
+                    {primaryOwner || "张伟"}
+                    {backupOwner ? ` / 备：${backupOwner}` : ""}
                   </div>
                   <div>
                     单 Pod 配额：<span className="font-mono text-emerald-300">CPU {cpuRequest}~{cpuLimit} / 内存 {memoryRequest}~{memoryLimit}</span>

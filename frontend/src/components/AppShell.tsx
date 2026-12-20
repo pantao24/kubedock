@@ -22,6 +22,9 @@ import {
   FileSearch,
   Lock,
   UserCheck,
+  GitFork,
+  Layers,
+  Building2,
 } from "lucide-react";
 import CreateAppModal from "@/components/CreateAppModal";
 import { useTheme } from "@/components/ThemeProvider";
@@ -30,18 +33,21 @@ import { AppSummary, ROLE_META } from "@/lib/types";
 
 const PRIMARY_NAV = [
   { href: "/apps", label: "应用总览", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
+  { href: "/swimlanes", label: "特性泳道 (并行开发)", icon: GitFork, match: (p: string) => p.startsWith("/swimlanes") },
   { href: "/approvals", label: "审批中心", icon: ShieldCheck, match: (p: string) => p.startsWith("/approvals"), badge: true },
   { href: "/runs", label: "流水线记录", icon: PlayCircle, match: (p: string) => p.startsWith("/runs") },
   { href: "/releases", label: "发布与回滚", icon: History, match: (p: string) => p.startsWith("/releases") },
 ];
 
 const GOVERNANCE_NAV = [
+  { href: "/governance/teams", label: "部门与团队", icon: Building2 },
   { href: "/governance/projects", label: "项目与业务线", icon: FolderKanban },
-  { href: "/governance/members", label: "成员与权限 (RBAC)", icon: Users },
-  { href: "/governance/audit", label: "封网与审计日志", icon: FileSearch },
+  { href: "/governance/members", label: "成员与交接 (RBAC)", icon: Users },
+  { href: "/governance/audit", label: "孤儿巡检与封网审计", icon: FileSearch },
 ];
 
 const SETTINGS_NAV = [
+  { href: "/settings/environments", label: "标准环境目录 (SRE)", icon: Layers },
   { href: "/settings/clusters", label: "K8s 集群管理", icon: Server },
   { href: "/settings/registries", label: "镜像仓库管理", icon: Package },
   { href: "/settings/git", label: "Git 凭据与 Webhook", icon: GitBranch },

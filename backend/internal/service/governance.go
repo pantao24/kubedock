@@ -32,6 +32,9 @@ type TeamMember struct {
 	Username     string    `json:"username"`
 	DisplayName  string    `json:"display_name"`
 	Email        string    `json:"email"`
+	TeamID       string    `json:"team_id"`
+	Department   string    `json:"department"`
+	Status       string    `json:"status"` // "active" / "departed" / "transferred"
 	Role         Role      `json:"role"`
 	ProjectScope string    `json:"project_scope"` // "*" or project code
 	OwnedApps    []string  `json:"owned_apps"`
@@ -126,6 +129,9 @@ func (s *KubeDockService) seedGovernanceData() {
 			Username:     "zhangwei",
 			DisplayName:  "张伟",
 			Email:        "zhangwei@acme.dev",
+			TeamID:       "team-sre",
+			Department:   "基础架构部",
+			Status:       "active",
 			Role:         RolePlatformAdmin,
 			ProjectScope: "*",
 			OwnedApps:    []string{"order-api", "pay-gateway"},
@@ -136,6 +142,9 @@ func (s *KubeDockService) seedGovernanceData() {
 			Username:     "limin",
 			DisplayName:  "李敏",
 			Email:        "limin@acme.dev",
+			TeamID:       "team-trade",
+			Department:   "电商研发部",
+			Status:       "active",
 			Role:         RoleAppOwner,
 			ProjectScope: "trade-center",
 			OwnedApps:    []string{"order-api"},
@@ -146,6 +155,9 @@ func (s *KubeDockService) seedGovernanceData() {
 			Username:     "chenhao",
 			DisplayName:  "陈浩",
 			Email:        "chenhao@acme.dev",
+			TeamID:       "team-pay",
+			Department:   "金融技术部",
+			Status:       "active",
 			Role:         RoleAppOwner,
 			ProjectScope: "payment-core",
 			OwnedApps:    []string{"pay-gateway"},
@@ -156,6 +168,9 @@ func (s *KubeDockService) seedGovernanceData() {
 			Username:     "xiaoming",
 			DisplayName:  "小明",
 			Email:        "xiaoming@acme.dev",
+			TeamID:       "team-trade",
+			Department:   "电商研发部",
+			Status:       "active",
 			Role:         RoleDeveloper,
 			ProjectScope: "trade-center",
 			OwnedApps:    []string{},
@@ -166,13 +181,29 @@ func (s *KubeDockService) seedGovernanceData() {
 			Username:     "auditor",
 			DisplayName:  "合规观察员",
 			Email:        "audit@acme.dev",
+			TeamID:       "team-sre",
+			Department:   "基础架构部",
+			Status:       "active",
 			Role:         RoleViewer,
 			ProjectScope: "*",
 			OwnedApps:    []string{},
 			CreatedAt:    now.Add(-30 * time.Hour),
 		},
+		{
+			ID:           6,
+			Username:     "wangfang",
+			DisplayName:  "王芳",
+			Email:        "wangfang@acme.dev",
+			TeamID:       "team-growth",
+			Department:   "电商研发部",
+			Status:       "active",
+			Role:         RoleAppOwner,
+			ProjectScope: "growth-web",
+			OwnedApps:    []string{"web-portal"},
+			CreatedAt:    now.Add(-70 * time.Hour),
+		},
 	}
-	s.nextMemberID = 6
+	s.nextMemberID = 7
 
 	s.freeze = FreezeWindowState{
 		Enabled:   false,
@@ -352,7 +383,7 @@ func (s *KubeDockService) ListMembers() []TeamMember {
 	return out
 }
 
-func (s *KubeDockService) AddMember(actor, username, displayName, email string, role Role, scope string, ownedApps []string) (*TeamMember, error) {
+func (s *KubeDockService) AddMember(actor, username, displayName, email string, role Role, scope string, ownedApps []string, teamInfo ...string) (*TeamMember, error) {
 	if strings.TrimSpace(username) == "" || strings.TrimSpace(displayName) == "" {
 		return nil, errors.New("账号和姓名不能为空")
 	}
@@ -369,11 +400,25 @@ func (s *KubeDockService) AddMember(actor, username, displayName, email string, 
 	if strings.TrimSpace(scope) == "" {
 		scope = "*"
 	}
+	teamID := "team-trade"
+	dept := ""
+	if len(teamInfo) > 0 && strings.TrimSpace(teamInfo[0]) != "" {
+		teamID = strings.TrimSpace(teamInfo[0])
+	}
+	if len(teamInfo) > 1 && strings.TrimSpace(teamInfo[1]) != "" {
+		dept = strings.TrimSpace(teamInfo[1])
+	}
+	if dept == "" {
+		dept = s.teamDeptLocked(teamID)
+	}
 	item := TeamMember{
 		ID:           s.nextMemberID,
 		Username:     strings.TrimSpace(username),
 		DisplayName:  strings.TrimSpace(displayName),
 		Email:        strings.TrimSpace(email),
+		TeamID:       teamID,
+		Department:   dept,
+		Status:       "active",
 		Role:         role,
 		ProjectScope: scope,
 		OwnedApps:    ownedApps,
@@ -381,7 +426,7 @@ func (s *KubeDockService) AddMember(actor, username, displayName, email string, 
 	}
 	s.nextMemberID++
 	s.members = append(s.members, item)
-	s.recordAuditLocked(actorName, actorRole, "add_member", "member/"+item.DisplayName, "allowed", fmt.Sprintf("添加成员「%s」，授予角色 %s（范围：%s）", item.DisplayName, role, scope))
+	s.recordAuditLocked(actorName, actorRole, "add_member", "member/"+item.DisplayName, "allowed", fmt.Sprintf("添加成员「%s」至 %s，授予角色 %s（范围：%s）", item.DisplayName, s.teamNameLocked(teamID), role, scope))
 	s.persistAsyncLocked()
 	return &item, nil
 }
@@ -584,6 +629,14 @@ func (s *KubeDockService) validateApprovalGuardrailsLocked(actorName string, act
 	if approved && s.freeze.Enabled {
 		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", "全局生产封网生效中，拦截常规生产审批放行")
 		return fmt.Errorf("全局生产封网生效中（%s）：禁止审批放行常规生产发布，仅允许紧急回滚", s.freeze.Reason)
+	}
+	if approved {
+		if app := s.apps[appCode]; app != nil {
+			if orphanMsg := s.computeOrphanWarningLocked(app); orphanMsg != "" {
+				s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", "孤儿服务拦截："+orphanMsg)
+				return fmt.Errorf("孤儿服务拦截：%s。请先在治理中心或应用页认领新负责人后再放行生产发布（紧急回滚不受影响）", orphanMsg)
+			}
+		}
 	}
 	if approved && policy.ForbidSelfApprove && initiator != "" && initiator == actorName {
 		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", fmt.Sprintf("触发防自审红线：发起人「%s」不能审批自己发起的生产发布", actorName))

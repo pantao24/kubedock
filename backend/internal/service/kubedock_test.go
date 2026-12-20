@@ -181,3 +181,145 @@ func TestCreateAndDeleteCustomEnvironment(t *testing.T) {
 		t.Fatalf("DeleteEnvironment staging failed: %v", err)
 	}
 }
+
+func TestSREEnvironmentCatalogAndSwimlanes(t *testing.T) {
+	svc := newTestService()
+
+	// Developer opts in order-api to SRE-defined "qa" environment -> inherits cluster & namespace automatically
+	qaEnv, err := svc.EnableAppEnvironment("order-api", "qa", "xiaoming")
+	if err != nil {
+		t.Fatalf("EnableAppEnvironment qa failed: %v", err)
+	}
+	if qaEnv.Cluster != "k8s-dev-cluster" || qaEnv.Namespace != "qa" {
+		t.Fatalf("expected inherited cluster=k8s-dev-cluster ns=qa, got %s / %s", qaEnv.Cluster, qaEnv.Namespace)
+	}
+
+	// Swimlane on prod must be rejected by SRE policy
+	if _, err := svc.CreateSwimlane("xiaoming", "lane-bad", "尝试生产泳道", "", "prod", 7); err == nil {
+		t.Fatal("expected swimlane creation on prod to be rejected")
+	}
+
+	// Swimlane on dev succeeds and accepts incremental service deployment
+	lane, err := svc.CreateSwimlane("xiaoming", "promo", "双12大促", "促销改造", "dev", 7)
+	if err != nil {
+		t.Fatalf("CreateSwimlane dev failed: %v", err)
+	}
+	if lane.Code != "lane-promo" || lane.HeaderValue != "lane-promo" {
+		t.Fatalf("unexpected lane: %+v", lane)
+	}
+}
+
+func TestOrgTeamsMergeOffboardingAndOrphanGuardrail(t *testing.T) {
+	svc := newTestService()
+
+	// 1. Rename team -> app automatically shows new team name & department
+	if _, err := svc.UpdateTeam("zhangwei", "team-trade", "大交易研发部", "交易平台核心组", "李敏", ""); err != nil {
+		t.Fatalf("UpdateTeam failed: %v", err)
+	}
+	orderApp, err := svc.GetApp("order-api")
+	if err != nil {
+		t.Fatalf("GetApp failed: %v", err)
+	}
+	if orderApp.PrimaryTeamName != "交易平台核心组" || orderApp.Department != "大交易研发部" {
+		t.Fatalf("expected renamed team on app, got %s / %s", orderApp.Department, orderApp.PrimaryTeamName)
+	}
+
+	// 2. Merge team-growth into team-trade -> web-portal moves losslessly
+	migratedApps, migratedMembers, err := svc.MergeTeams("zhangwei", "team-growth", "team-trade")
+	if err != nil {
+		t.Fatalf("MergeTeams failed: %v", err)
+	}
+	if migratedApps < 1 || migratedMembers < 1 {
+		t.Fatalf("expected >=1 migrated app and member, got apps=%d members=%d", migratedApps, migratedMembers)
+	}
+	portalApp, err := svc.GetApp("web-portal")
+	if err != nil {
+		t.Fatalf("GetApp web-portal failed: %v", err)
+	}
+	if portalApp.PrimaryTeamID != "team-trade" || portalApp.PrimaryTeamName != "交易平台核心组" {
+		t.Fatalf("expected web-portal merged into team-trade, got %s (%s)", portalApp.PrimaryTeamID, portalApp.PrimaryTeamName)
+	}
+
+	// 3. Mark 陈浩 (ID=3, primary owner of pay-gateway) as departed -> pay-gateway flagged as orphan & prod approval blocked
+	if _, err := svc.SetMemberStatus("zhangwei", 3, "departed"); err != nil {
+		t.Fatalf("SetMemberStatus departed failed: %v", err)
+	}
+	orphans := svc.ListOrphanServices()
+	if len(orphans) != 1 || orphans[0].AppCode != "pay-gateway" {
+		t.Fatalf("expected pay-gateway in orphan list, got %+v", orphans)
+	}
+	// Prod approval on demo:101 (pay-gateway) MUST be blocked while orphan
+	if _, err := svc.DecideDemoApproval("demo:101", "zhangwei", true, "try approve orphan"); err == nil {
+		t.Fatal("expected prod approval on orphan service pay-gateway to be blocked")
+	}
+
+	// 4. One-click batch handover 陈浩 -> 李敏 clears orphan state and restores Prod approval
+	transferred, err := svc.HandoverMemberApps("zhangwei", "陈浩", "李敏")
+	if err != nil {
+		t.Fatalf("HandoverMemberApps failed: %v", err)
+	}
+	if transferred != 1 {
+		t.Fatalf("expected 1 app handed over, got %d", transferred)
+	}
+	if len(svc.ListOrphanServices()) != 0 {
+		t.Fatalf("expected 0 orphans after handover, got %+v", svc.ListOrphanServices())
+	}
+	// Prod approval now succeeds!
+	item, err := svc.DecideDemoApproval("demo:101", "zhangwei", true, "交接完成后放行")
+	if err != nil {
+		t.Fatalf("expected prod approval to succeed after handover: %v", err)
+	}
+	if item.Status != "approved" {
+		t.Fatalf("expected approved status, got %s", item.Status)
+	}
+}
+
+func TestSplitTeamWithTransitionCollabAndDetachedOwnerReassign(t *testing.T) {
+	svc := newTestService()
+
+	// Split team-trade (members: 李敏 ID=2, 小明 ID=4; primary app: order-api owned by 李敏)
+	// Move order-api & 小明 into new team-fulfillment, leaving 李敏 in team-trade (renamed 订单交易组).
+	res, err := svc.SplitTeam("zhangwei", SplitTeamRequest{
+		SourceTeamID:           "team-trade",
+		RenameSourceName:       "订单交易组",
+		NewTeamID:              "fulfillment",
+		NewDepartment:          "电商研发部",
+		NewTeamName:            "履约库存组",
+		NewTeamLead:            "小明",
+		NewTeamDescription:     "从交易核心组拆分出的履约与库存专项组",
+		MoveAppCodes:           []string{"order-api"},
+		MoveMemberIDs:          []int64{4}, // 小明
+		KeepSourceAsCollab:     true,
+		ReassignDetachedToLead: true,
+	})
+	if err != nil {
+		t.Fatalf("SplitTeam failed: %v", err)
+	}
+	if res.NewTeam.ID != "team-fulfillment" || res.SourceTeam.Name != "订单交易组" {
+		t.Fatalf("unexpected split teams: %+v", res)
+	}
+	if res.MovedApps != 1 || res.MovedMembers != 1 || res.ReassignedApps != 1 {
+		t.Fatalf("expected movedApps=1 movedMembers=1 reassignedApps=1, got %+v", res)
+	}
+
+	app, err := svc.GetApp("order-api")
+	if err != nil {
+		t.Fatalf("GetApp order-api failed: %v", err)
+	}
+	if app.PrimaryTeamID != "team-fulfillment" || app.PrimaryTeamName != "履约库存组" {
+		t.Fatalf("expected order-api moved to team-fulfillment, got %s (%s)", app.PrimaryTeamID, app.PrimaryTeamName)
+	}
+	if app.PrimaryOwner != "小明" || app.BackupOwner != "李敏" {
+		t.Fatalf("expected primary=小明 backup=李敏 after detached owner reassign, got %s / %s", app.PrimaryOwner, app.BackupOwner)
+	}
+	hasSourceCollab := false
+	for _, cid := range app.CollabTeamIDs {
+		if cid == "team-trade" {
+			hasSourceCollab = true
+			break
+		}
+	}
+	if !hasSourceCollab {
+		t.Fatalf("expected source team-trade retained as transitional collab team, got %v", app.CollabTeamIDs)
+	}
+}

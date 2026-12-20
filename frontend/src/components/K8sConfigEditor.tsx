@@ -296,11 +296,14 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
             </div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs text-slate-300">K8s 命名空间 (Namespace)</label>
+                <label className="mb-1 block text-xs text-slate-300">
+                  K8s 命名空间 <span className="text-[10px] text-slate-500">（由运维环境目录锁定）</span>
+                </label>
                 <input
                   value={namespace}
-                  onChange={(e) => setNamespace(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white"
+                  readOnly
+                  title="集群与命名空间由运维在「标准环境目录」统一管控"
+                  className="w-full cursor-not-allowed rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 font-mono text-xs text-slate-400"
                 />
               </div>
               <div>

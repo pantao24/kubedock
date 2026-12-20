@@ -131,6 +131,14 @@ export interface AppSummary {
   name: string;
   project_code: string;
   project_name: string;
+  primary_team_id?: string;
+  primary_team_name?: string;
+  department?: string;
+  collab_team_ids?: string[];
+  collab_team_names?: string[];
+  primary_owner?: string;
+  backup_owner?: string;
+  orphan_warning?: string;
   tier: "P0" | "P1" | "P2" | string;
   owners: string[];
   approval_policy: ApprovalPolicy;
@@ -286,11 +294,38 @@ export interface Project {
   created_at: string;
 }
 
+export interface Team {
+  id: string;
+  department: string;
+  name: string;
+  lead: string;
+  description: string;
+  member_count: number;
+  primary_apps: number;
+  collab_apps: number;
+  created_at: string;
+}
+
+export interface OrphanServiceItem {
+  app_code: string;
+  app_name: string;
+  tier: string;
+  primary_team_id: string;
+  primary_team_name: string;
+  primary_owner: string;
+  backup_owner: string;
+  reason: string;
+  suggested_owners?: string[];
+}
+
 export interface TeamMember {
   id: number;
   username: string;
   display_name: string;
   email: string;
+  team_id?: string;
+  department?: string;
+  status?: "active" | "departed" | "transferred" | string;
   role: Role;
   project_scope: string;
   owned_apps: string[];
@@ -414,6 +449,52 @@ export interface WorkloadStatus {
   pods: PodSummary[];
   healthy: boolean;
   summary: string;
+}
+
+export interface EnvironmentTemplate {
+  code: string;
+  name: string;
+  description: string;
+  cluster: string;
+  namespace_pattern: string;
+  default_strategy: Strategy;
+  require_approve: boolean;
+  allow_swimlane: boolean;
+  max_replicas: number;
+  max_cpu_limit: string;
+  max_memory_limit: string;
+  is_protected: boolean;
+  order: number;
+}
+
+export interface LaneService {
+  app_code: string;
+  app_name: string;
+  branch: string;
+  image: string;
+  namespace: string;
+  workload_name: string;
+  replicas: number;
+  live_k8s: boolean;
+  deployed_by: string;
+  deployed_at: string;
+}
+
+export interface Swimlane {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  base_env: string;
+  header_key: string;
+  header_value: string;
+  preview_host: string;
+  owner: string;
+  ttl_days: number;
+  expires_at: string;
+  status: string;
+  services: LaneService[];
+  created_at: string;
 }
 
 export const API_BASE =

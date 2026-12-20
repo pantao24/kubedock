@@ -448,6 +448,7 @@ func (s *KubeDockService) GetApp(code string) (*AppSummary, error) {
 		return nil, fmt.Errorf("app %q not found", code)
 	}
 	cp := cloneApp(app)
+	s.hydrateAppOwnershipLocked(&cp)
 	return &cp, nil
 }
 

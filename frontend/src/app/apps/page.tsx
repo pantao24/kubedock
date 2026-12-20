@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   LayoutGrid,
   List,
@@ -19,6 +20,7 @@ import {
   Project,
   ReleaseRecord,
   STRATEGY_META,
+  Team,
 } from "@/lib/types";
 import CreateAppModal from "@/components/CreateAppModal";
 import TriggerRunModal from "@/components/TriggerRunModal";
@@ -37,10 +39,14 @@ export default function AppsOverviewPage() {
 
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [releases, setReleases] = useState<ReleaseRecord[]>([]);
 
   const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [deptFilter, setDeptFilter] = useState<string>("all");
+  const [teamFilter, setTeamFilter] = useState<string>("all");
+  const [includeCollab, setIncludeCollab] = useState<boolean>(false);
   const [onlyMine, setOnlyMine] = useState<boolean>(false);
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
@@ -51,14 +57,16 @@ export default function AppsOverviewPage() {
 
   const loadData = async () => {
     try {
-      const [appsRes, projRes, runsRes, relRes] = await Promise.all([
+      const [appsRes, projRes, teamsRes, runsRes, relRes] = await Promise.all([
         fetch(`${API_BASE}/apps`).then((r) => r.json()),
         fetch(`${API_BASE}/projects`).then((r) => r.json()),
+        fetch(`${API_BASE}/teams`).then((r) => r.json()).catch(() => ({ teams: [] })),
         fetch(`${API_BASE}/runs`).then((r) => r.json()),
         fetch(`${API_BASE}/releases`).then((r) => r.json()),
       ]);
       setApps(appsRes.apps || []);
       setProjects(projRes.projects || []);
+      setTeams(teamsRes.teams || []);
       setRuns(runsRes.runs || []);
       setReleases(relRes.releases || []);
       setError("");
@@ -71,7 +79,50 @@ export default function AppsOverviewPage() {
     loadData();
   }, []);
 
-  const filteredApps = apps.filter((a) => {
+  const orphanCount = apps.filter((a) => Boolean(a.orphan_warning)).length;
+
+  const departments = Array.from(
+    new Set(teams.map((t) => t.department).filter(Boolean))
+  );
+
+  const visibleTeams =
+    deptFilter === "all"
+      ? teams
+      : teams.filter((t) => t.department === deptFilter);
+
+  const teamDeptMap = new Map(teams.map((t) => [t.id, t.department]));
+
+  const matchesOrgScope = (a: AppSummary) => {
+    if (deptFilter !== "all") {
+      const primaryInDept = a.department === deptFilter;
+      const collabInDept =
+        includeCollab &&
+        (a.collab_team_ids || []).some((cid) => teamDeptMap.get(cid) === deptFilter);
+      if (!primaryInDept && !collabInDept) return false;
+    }
+    if (teamFilter !== "all") {
+      const isPrimary = a.primary_team_id === teamFilter;
+      const isCollab = includeCollab && (a.collab_team_ids || []).includes(teamFilter);
+      if (!isPrimary && !isCollab) return false;
+    }
+    return true;
+  };
+
+  // Apps inside selected dept & team scope (used to cascade the Project dropdown counts cleanly)
+  const appsInOrgScope = apps.filter(matchesOrgScope);
+  const projectCountsInScope = new Map<string, number>();
+  for (const a of appsInOrgScope) {
+    projectCountsInScope.set(
+      a.project_code,
+      (projectCountsInScope.get(a.project_code) || 0) + 1
+    );
+  }
+  const visibleProjects =
+    deptFilter === "all" && teamFilter === "all"
+      ? projects
+      : projects.filter((p) => (projectCountsInScope.get(p.code) || 0) > 0);
+
+  const filteredApps = appsInOrgScope.filter((a) => {
     if (projectFilter !== "all" && a.project_code !== projectFilter) return false;
     if (onlyMine && currentUser) {
       if (!(a.owners || []).includes(currentUser.display_name)) return false;
@@ -82,6 +133,9 @@ export default function AppsOverviewPage() {
         a.name.toLowerCase().includes(q) ||
         a.code.toLowerCase().includes(q) ||
         (a.project_name || "").toLowerCase().includes(q) ||
+        (a.primary_team_name || "").toLowerCase().includes(q) ||
+        (a.department || "").toLowerCase().includes(q) ||
+        (a.collab_team_names || []).some((c) => c.toLowerCase().includes(q)) ||
         (a.owners || []).some((o) => o.toLowerCase().includes(q))
       );
     }
@@ -111,6 +165,21 @@ export default function AppsOverviewPage() {
         <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
           <AlertCircle className="h-4 w-4 shrink-0" />
           {error}
+        </div>
+      )}
+
+      {orphanCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <span className="inline-flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+            检测到 {orphanCount} 个服务的原主负责人已离职/转组（孤儿服务），其生产发布已自动拦截，请尽快认领！
+          </span>
+          <Link
+            href="/governance/audit"
+            className="rounded-lg bg-rose-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-400"
+          >
+            前往孤儿雷达一键认领 →
+          </Link>
         </div>
       )}
 
@@ -147,29 +216,88 @@ export default function AppsOverviewPage() {
 
       {/* Single-Row Unified Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={deptFilter}
+            onChange={(e) => {
+              const nextDept = e.target.value;
+              setDeptFilter(nextDept);
+              setProjectFilter("all");
+              if (
+                nextDept !== "all" &&
+                teamFilter !== "all" &&
+                teamDeptMap.get(teamFilter) !== nextDept
+              ) {
+                setTeamFilter("all");
+              }
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+          >
+            <option value="all">全部部门（{departments.length}）</option>
+            {departments.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={teamFilter}
+            onChange={(e) => {
+              setTeamFilter(e.target.value);
+              setProjectFilter("all");
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+          >
+            <option value="all">
+              {deptFilter === "all"
+                ? "全部小组"
+                : `${deptFilter} · 全部小组`}
+            </option>
+            {visibleTeams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {deptFilter === "all" ? `[${t.department}] ${t.name}` : t.name}
+              </option>
+            ))}
+          </select>
+
           <select
             value={projectFilter}
             onChange={(e) => setProjectFilter(e.target.value)}
             className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
           >
-            <option value="all">全部项目（{apps.length}）</option>
-            {projects.map((p) => (
+            <option value="all">全部项目（{appsInOrgScope.length}）</option>
+            {visibleProjects.map((p) => (
               <option key={p.code} value={p.code}>
-                {p.name}（{p.app_count}）
+                {p.name}（{projectCountsInScope.get(p.code) ?? p.app_count}）
               </option>
             ))}
           </select>
 
-          <div className="relative w-60">
+          <div className="relative w-48">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜应用名、标识或负责人..."
+              placeholder="搜应用、部门或负责人..."
               className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
             />
           </div>
+
+          {(deptFilter !== "all" || teamFilter !== "all") && (
+            <label
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-indigo-300"
+              title="勾选后同时显示该部门/小组作为「协责组」参与共维的服务"
+            >
+              <input
+                type="checkbox"
+                checked={includeCollab}
+                onChange={(e) => setIncludeCollab(e.target.checked)}
+                className="h-3.5 w-3.5 accent-indigo-500"
+              />
+              含协责服务
+            </label>
+          )}
 
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
             <input
@@ -223,7 +351,7 @@ export default function AppsOverviewPage() {
             <thead>
               <tr className="border-b border-slate-800 text-[11px] font-medium uppercase tracking-wider text-slate-400">
                 <th className="px-5 py-3.5">应用</th>
-                <th className="px-4 py-3.5">项目与负责人</th>
+                <th className="px-4 py-3.5">部门 / 小组与负责人</th>
                 <th className="px-4 py-3.5">开发环境 (Dev)</th>
                 <th className="px-4 py-3.5">生产环境 (Prod)</th>
                 <th className="px-5 py-3.5 text-right">操作</th>
@@ -241,7 +369,7 @@ export default function AppsOverviewPage() {
                     className="transition hover:bg-slate-900/50"
                   >
                     <td className="px-5 py-4">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/apps/${app.code}`}
                           className="text-sm font-semibold text-white hover:text-sky-300"
@@ -251,6 +379,15 @@ export default function AppsOverviewPage() {
                         {app.tier === "P0" && (
                           <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300">
                             P0
+                          </span>
+                        )}
+                        {app.orphan_warning && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300 ring-1 ring-rose-500/40"
+                            title={app.orphan_warning}
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            待认领
                           </span>
                         )}
                       </div>
@@ -273,11 +410,30 @@ export default function AppsOverviewPage() {
                     </td>
 
                     <td className="px-4 py-4">
-                      <div className="font-medium text-slate-200">
-                        {app.project_name || app.project_code}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {app.department && (
+                          <span className="text-[11px] text-slate-400">
+                            {app.department} /
+                          </span>
+                        )}
+                        <span className="font-medium text-slate-200">
+                          {app.primary_team_name || app.project_name || app.project_code}
+                        </span>
+                        {(app.collab_team_names?.length || 0) > 0 && (
+                          <span
+                            className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300"
+                            title={`协责组：${app.collab_team_names?.join("、")}`}
+                          >
+                            协责：{app.collab_team_names?.[0]}
+                            {(app.collab_team_names?.length || 0) > 1
+                              ? ` +${(app.collab_team_names?.length || 0) - 1}`
+                              : ""}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
-                        {(app.owners || []).join("、") || "-"}
+                        主：{app.primary_owner || app.owners?.[0] || "-"}
+                        {app.backup_owner ? ` · 备：${app.backup_owner}` : ""}
                       </div>
                     </td>
 
@@ -357,7 +513,7 @@ export default function AppsOverviewPage() {
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/apps/${app.code}`}
                           className="text-base font-semibold text-white hover:text-sky-300"
@@ -369,9 +525,25 @@ export default function AppsOverviewPage() {
                             P0
                           </span>
                         )}
+                        {app.orphan_warning && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300"
+                            title={app.orphan_warning}
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            待认领
+                          </span>
+                        )}
                       </div>
-                      <div className="mt-0.5 font-mono text-xs text-slate-400">
-                        {app.code} · {app.project_name || app.project_code}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                        <span className="font-mono">{app.code}</span>
+                        <span>·</span>
+                        <span>{app.primary_team_name || app.project_name}</span>
+                        {(app.collab_team_names?.length || 0) > 0 && (
+                          <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                            +{app.collab_team_names?.length} 协责
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -393,8 +565,9 @@ export default function AppsOverviewPage() {
                 </div>
 
                 <div className="mt-4 flex items-center justify-between border-t border-slate-800/80 pt-3 text-xs">
-                  <span className="text-slate-500">
-                    {(app.owners || []).join("、") || "-"}
+                  <span className="text-slate-400">
+                    主：{app.primary_owner || app.owners?.[0] || "-"}
+                    {app.backup_owner ? ` · 备：${app.backup_owner}` : ""}
                   </span>
                   <div className="flex items-center gap-2">
                     <button

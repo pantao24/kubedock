@@ -28,6 +28,14 @@ type AppSummary struct {
 	Name            string                    `json:"name"`
 	ProjectCode     string                    `json:"project_code"`
 	ProjectName     string                    `json:"project_name"`
+	PrimaryTeamID   string                    `json:"primary_team_id"`
+	PrimaryTeamName string                    `json:"primary_team_name"`
+	Department      string                    `json:"department"`
+	CollabTeamIDs   []string                  `json:"collab_team_ids"`
+	CollabTeamNames []string                  `json:"collab_team_names"`
+	PrimaryOwner    string                    `json:"primary_owner"`
+	BackupOwner     string                    `json:"backup_owner"`
+	OrphanWarning   string                    `json:"orphan_warning,omitempty"`
 	Tier            string                    `json:"tier"` // P0 / P1 / P2
 	Owners          []string                  `json:"owners"`
 	ApprovalPolicy  ApprovalPolicy            `json:"approval_policy"`
@@ -59,6 +67,10 @@ type CreateAppRequest struct {
 	Code            string                    `json:"code"`
 	Name            string                    `json:"name"`
 	ProjectCode     string                    `json:"project_code"`
+	PrimaryTeamID   string                    `json:"primary_team_id"`
+	CollabTeamIDs   []string                  `json:"collab_team_ids"`
+	PrimaryOwner    string                    `json:"primary_owner"`
+	BackupOwner     string                    `json:"backup_owner"`
 	Tier            string                    `json:"tier"`
 	Owners          []string                  `json:"owners"`
 	RepoURL         string                    `json:"repo_url"`
@@ -68,6 +80,7 @@ type CreateAppRequest struct {
 	Dockerfile      template.DockerfileConfig `json:"dockerfile"`
 	PipelinePreset  string                    `json:"pipeline_preset"` // "standard" or "fast"
 	PipelineSteps   []dag.StepDef             `json:"pipeline_steps"`
+	EnabledEnvs     []string                  `json:"enabled_envs"` // SRE standard env codes e.g. ["dev","qa","prod"]
 	DevStrategy     cd.Strategy               `json:"dev_strategy"`
 	ProdStrategy    cd.Strategy               `json:"prod_strategy"`
 	DevReplicas     int32                     `json:"dev_replicas"`
@@ -201,7 +214,10 @@ type KubeDockService struct {
 	gitCreds          []GitCredential
 	notifications     []NotificationChannel
 	projects          []Project
+	teams             []Team
 	members           []TeamMember
+	envCatalog        []EnvironmentTemplate
+	swimlanes         []Swimlane
 	freeze            FreezeWindowState
 	demoApprovals     []ApprovalItem
 	runApprovals      map[string][]string // "run:<id>:<stepKey>" -> approvedBy names
@@ -218,6 +234,7 @@ type KubeDockService struct {
 	nextProjectID     int64
 	nextMemberID      int64
 	nextAuditID       int64
+	nextLaneID        int64
 }
 
 func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *realtime.Hub) *KubeDockService {
@@ -238,7 +255,9 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 		nextArtID:       1,
 		nextRelID:       1,
 	}
+	svc.seedTeamsData()
 	svc.seedGovernanceData()
+	svc.seedEnvCatalogAndSwimlanes()
 	svc.seedDemoData()
 	svc.seedPlatformResources()
 	return svc
@@ -326,13 +345,17 @@ func (s *KubeDockService) seedDemoData() {
 	appID := s.nextAppID
 	s.nextAppID++
 	s.apps["order-api"] = &AppSummary{
-		ID:          appID,
-		Code:        "order-api",
-		Name:        "订单核心服务",
-		ProjectCode: "trade-center",
-		ProjectName: "交易中心",
-		Tier:        "P0",
-		Owners:      []string{"张伟", "李敏"},
+		ID:            appID,
+		Code:          "order-api",
+		Name:          "订单核心服务",
+		ProjectCode:   "trade-center",
+		ProjectName:   "交易中心",
+		PrimaryTeamID: "team-trade",
+		CollabTeamIDs: []string{"team-pay"},
+		PrimaryOwner:  "李敏",
+		BackupOwner:   "张伟",
+		Tier:          "P0",
+		Owners:        []string{"李敏", "张伟"},
 		ApprovalPolicy: ApprovalPolicy{
 			Mode:              "any",
 			ForbidSelfApprove: true,
@@ -465,13 +488,17 @@ func (s *KubeDockService) seedDemoData() {
 	portalID := s.nextAppID
 	s.nextAppID++
 	s.apps["web-portal"] = &AppSummary{
-		ID:          portalID,
-		Code:        "web-portal",
-		Name:        "商城前端门户",
-		ProjectCode: "growth-web",
-		ProjectName: "用户与增长",
-		Tier:        "P1",
-		Owners:      []string{"王芳"},
+		ID:            portalID,
+		Code:          "web-portal",
+		Name:          "商城前端门户",
+		ProjectCode:   "growth-web",
+		ProjectName:   "用户与增长",
+		PrimaryTeamID: "team-growth",
+		CollabTeamIDs: []string{"team-trade"},
+		PrimaryOwner:  "王芳",
+		BackupOwner:   "张伟",
+		Tier:          "P1",
+		Owners:        []string{"王芳", "张伟"},
 		ApprovalPolicy: ApprovalPolicy{
 			Mode:              "any",
 			ForbidSelfApprove: false,
@@ -595,13 +622,17 @@ func (s *KubeDockService) seedDemoData() {
 	payID := s.nextAppID
 	s.nextAppID++
 	s.apps["pay-gateway"] = &AppSummary{
-		ID:          payID,
-		Code:        "pay-gateway",
-		Name:        "支付网关服务",
-		ProjectCode: "payment-core",
-		ProjectName: "支付清算",
-		Tier:        "P0",
-		Owners:      []string{"陈浩", "张伟"},
+		ID:            payID,
+		Code:          "pay-gateway",
+		Name:          "支付网关服务",
+		ProjectCode:   "payment-core",
+		ProjectName:   "支付清算",
+		PrimaryTeamID: "team-pay",
+		CollabTeamIDs: []string{"team-trade"},
+		PrimaryOwner:  "陈浩",
+		BackupOwner:   "张伟",
+		Tier:          "P0",
+		Owners:        []string{"陈浩", "张伟"},
 		ApprovalPolicy: ApprovalPolicy{
 			Mode:              "all",
 			ForbidSelfApprove: true,
@@ -660,7 +691,9 @@ func (s *KubeDockService) ListApps() []AppSummary {
 	defer s.mu.RUnlock()
 	out := make([]AppSummary, 0, len(s.apps))
 	for _, a := range s.apps {
-		out = append(out, cloneApp(a))
+		cp := cloneApp(a)
+		s.hydrateAppOwnershipLocked(&cp)
+		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -846,10 +879,32 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 	if tier != "P0" && tier != "P1" && tier != "P2" {
 		tier = "P1"
 	}
-	owners := req.Owners
-	if len(owners) == 0 {
-		owners = []string{"张伟"}
+	primaryTeamID := strings.TrimSpace(req.PrimaryTeamID)
+	if primaryTeamID == "" {
+		primaryTeamID = "team-trade"
 	}
+	collabTeamIDs := make([]string, 0, len(req.CollabTeamIDs))
+	seenCollab := map[string]bool{primaryTeamID: true}
+	for _, cid := range req.CollabTeamIDs {
+		cid = strings.TrimSpace(cid)
+		if cid != "" && !seenCollab[cid] {
+			seenCollab[cid] = true
+			collabTeamIDs = append(collabTeamIDs, cid)
+		}
+	}
+	primaryOwner := strings.TrimSpace(req.PrimaryOwner)
+	backupOwner := strings.TrimSpace(req.BackupOwner)
+	owners := req.Owners
+	if primaryOwner == "" && len(owners) > 0 {
+		primaryOwner = owners[0]
+		if len(owners) > 1 && backupOwner == "" {
+			backupOwner = owners[1]
+		}
+	}
+	if primaryOwner == "" {
+		primaryOwner = "张伟"
+	}
+	owners = buildOwnersSlice(primaryOwner, backupOwner)
 	policyMode := "any"
 	forbidSelf := false
 	if tier == "P0" {
@@ -857,16 +912,115 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		forbidSelf = true
 	}
 
+	// Build app environments from SRE global catalog according to developer's checked EnabledEnvs
+	selectedCodes := req.EnabledEnvs
+	if len(selectedCodes) == 0 {
+		selectedCodes = []string{"dev", "prod"}
+	}
+	envStates := make([]EnvState, 0, len(selectedCodes))
+	seenEnv := make(map[string]bool)
+	for _, envCode := range selectedCodes {
+		if seenEnv[envCode] {
+			continue
+		}
+		seenEnv[envCode] = true
+		var tpl *EnvironmentTemplate
+		for i := range s.envCatalog {
+			if s.envCatalog[i].Code == envCode {
+				tpl = &s.envCatalog[i]
+				break
+			}
+		}
+		if tpl == nil {
+			continue
+		}
+		ns := resolveNamespaceFromPattern(tpl.NamespacePattern, projectCode, tpl.Code)
+		st := tpl.DefaultStrategy
+		reps := devReplicas
+		m := devManifest
+		if tpl.Code == "prod" {
+			st = prodStrategy
+			reps = prodReplicas
+			m = prodManifest
+		} else if tpl.Code == "dev" {
+			st = devStrategy
+		} else {
+			m = devManifest
+			m.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: tpl.Code}}
+			if tpl.Code == "staging" {
+				reps = prodReplicas
+			}
+		}
+		rendered := cd.RenderDeploymentYAML(cd.DeploySpec{
+			AppCode:      code,
+			Environment:  tpl.Code,
+			Namespace:    ns,
+			WorkloadName: code,
+			Image:        initImage,
+			Strategy:     st,
+			ActiveColor:  "blue",
+			Replicas:     reps,
+			Manifest:     m,
+		}, "blue")
+		envStates = append(envStates, EnvState{
+			Code:           tpl.Code,
+			Name:           tpl.Name,
+			Cluster:        tpl.Cluster,
+			Namespace:      ns,
+			Strategy:       st,
+			ActiveColor:    "blue",
+			CurrentImage:   initImage,
+			Replicas:       reps,
+			RequireApprove: tpl.RequireApprove,
+			Manifest:       m,
+			LiveYAML:       rendered,
+		})
+	}
+	if len(envStates) == 0 {
+		envStates = []EnvState{
+			{
+				Code:           "dev",
+				Name:           "开发环境",
+				Cluster:        "k8s-dev-cluster",
+				Namespace:      resolveNamespaceFromPattern("dev-{project}", projectCode, "dev"),
+				Strategy:       devStrategy,
+				ActiveColor:    "blue",
+				CurrentImage:   initImage,
+				Replicas:       devReplicas,
+				RequireApprove: false,
+				Manifest:       devManifest,
+				LiveYAML:       devYAML,
+			},
+			{
+				Code:           "prod",
+				Name:           "生产环境",
+				Cluster:        "k8s-prod-cluster",
+				Namespace:      resolveNamespaceFromPattern("prod-{project}", projectCode, "prod"),
+				Strategy:       prodStrategy,
+				ActiveColor:    "blue",
+				CurrentImage:   initImage,
+				Replicas:       prodReplicas,
+				RequireApprove: true,
+				Manifest:       prodManifest,
+				LiveYAML:       prodYAML,
+			},
+		}
+	}
+
 	appID := s.nextAppID
 	s.nextAppID++
 	app := &AppSummary{
-		ID:          appID,
-		Code:        code,
-		Name:        name,
-		ProjectCode: projectCode,
-		ProjectName: projectName,
-		Tier:        tier,
-		Owners:      append([]string(nil), owners...),
+		ID:            appID,
+		Code:          code,
+		Name:          name,
+		ProjectCode:   projectCode,
+		ProjectName:   projectName,
+		PrimaryTeamID: primaryTeamID,
+		CollabTeamIDs: collabTeamIDs,
+		PrimaryOwner:  primaryOwner,
+		BackupOwner:   backupOwner,
+		Tier:          tier,
+		Owners:        append([]string(nil), owners...),
 		ApprovalPolicy: ApprovalPolicy{
 			Mode:              policyMode,
 			ForbidSelfApprove: forbidSelf,
@@ -880,39 +1034,13 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest) (*AppSummary, error) {
 		Dockerfile:      dfCfg,
 		PipelineSteps:   cloneSteps(steps),
 		PipelineYAML:    template.RenderPipelineYAML(code, steps),
-		Environments: []EnvState{
-			{
-				Code:           "dev",
-				Name:           "开发环境",
-				Cluster:        "k8s-dev-cluster",
-				Namespace:      "dev-default",
-				Strategy:       devStrategy,
-				ActiveColor:    "blue",
-				CurrentImage:   initImage,
-				Replicas:       devReplicas,
-				RequireApprove: false,
-				Manifest:       devManifest,
-				LiveYAML:       devYAML,
-			},
-			{
-				Code:           "prod",
-				Name:           "生产环境",
-				Cluster:        "k8s-prod-cluster",
-				Namespace:      "prod-default",
-				Strategy:       prodStrategy,
-				ActiveColor:    "blue",
-				CurrentImage:   initImage,
-				Replicas:       prodReplicas,
-				RequireApprove: true,
-				Manifest:       prodManifest,
-				LiveYAML:       prodYAML,
-			},
-		},
+		Environments:    envStates,
 	}
 	s.apps[code] = app
-	s.recordAuditLocked("张伟", RolePlatformAdmin, "create_app", "app/"+code, "allowed", fmt.Sprintf("在项目「%s」下创建 %s 应用「%s」（负责人：%s）", projectName, tier, name, strings.Join(owners, ", ")))
+	s.recordAuditLocked("张伟", RolePlatformAdmin, "create_app", "app/"+code, "allowed", fmt.Sprintf("在「%s」(%s) 下创建 %s 应用「%s」（主负责人：%s）", s.teamNameLocked(primaryTeamID), projectName, tier, name, primaryOwner))
 	s.persistAsyncLocked()
 	cp := cloneApp(app)
+	s.hydrateAppOwnershipLocked(&cp)
 	return &cp, nil
 }
 
@@ -934,6 +1062,7 @@ func (s *KubeDockService) UpdateAppDockerfile(appCode string, cfg template.Docke
 	app.Dockerfile = cfg
 	s.persistAsyncLocked()
 	cp := cloneApp(app)
+	s.hydrateAppOwnershipLocked(&cp)
 	return &cp, nil
 }
 
@@ -1225,6 +1354,7 @@ func (s *KubeDockService) UpdateAppPipeline(appCode string, steps []dag.StepDef)
 	app.PipelineYAML = template.RenderPipelineYAML(app.Code, steps)
 	s.persistAsyncLocked()
 	cp := cloneApp(app)
+	s.hydrateAppOwnershipLocked(&cp)
 	return &cp, nil
 }
 
@@ -1728,6 +1858,8 @@ func (s *KubeDockService) cloneRunLocked(r *PipelineRun) *PipelineRun {
 func cloneApp(a *AppSummary) AppSummary {
 	cp := *a
 	cp.Owners = append([]string(nil), a.Owners...)
+	cp.CollabTeamIDs = append([]string(nil), a.CollabTeamIDs...)
+	cp.CollabTeamNames = append([]string(nil), a.CollabTeamNames...)
 	cp.ApprovalPolicy.Approvers = append([]string(nil), a.ApprovalPolicy.Approvers...)
 	cp.Environments = make([]EnvState, len(a.Environments))
 	for i, e := range a.Environments {

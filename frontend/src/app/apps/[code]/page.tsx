@@ -5,11 +5,15 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
+  Building2,
   Check,
   CheckCircle2,
   Copy,
+  Edit3,
   ExternalLink,
+  GitFork,
   Hammer,
   Package,
   Play,
@@ -31,13 +35,16 @@ import {
   PipelineRun,
   ReleaseRecord,
   STRATEGY_META,
+  Swimlane,
+  Team,
+  TeamMember,
   WorkloadStatus,
 } from "@/lib/types";
 import DockerfileStudio from "@/components/DockerfileStudio";
 import K8sConfigEditor from "@/components/K8sConfigEditor";
 import PipelineEditor from "@/components/PipelineEditor";
 import TriggerRunModal from "@/components/TriggerRunModal";
-import CreateEnvModal from "@/components/CreateEnvModal";
+import EnableEnvModal from "@/components/EnableEnvModal";
 import { useGovernance } from "@/components/UserContext";
 
 type WorkbenchTab = "environments" | "runs" | "artifacts" | "ci" | "cd";
@@ -51,11 +58,23 @@ export default function AppWorkbenchPage() {
   const [runs, setRuns] = useState<PipelineRun[]>([]);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [releases, setReleases] = useState<ReleaseRecord[]>([]);
+  const [appSwimlanes, setAppSwimlanes] = useState<Swimlane[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+
+  // Inline Ownership Editor & Quick Orphan Claim state
+  const [editingOwner, setEditingOwner] = useState(false);
+  const [oPrimaryTeamId, setOPrimaryTeamId] = useState("");
+  const [oCollabTeamIds, setOCollabTeamIds] = useState<string[]>([]);
+  const [oPrimaryOwner, setOPrimaryOwner] = useState("");
+  const [oBackupOwner, setOBackupOwner] = useState("");
+  const [quickClaimOwner, setQuickClaimOwner] = useState("");
+  const [ownerMsg, setOwnerMsg] = useState("");
 
   const [tab, setTab] = useState<WorkbenchTab>("environments");
   const [ciSubTab, setCiSubTab] = useState<"dockerfile" | "pipeline">("dockerfile");
   const [selectedEnvCode, setSelectedEnvCode] = useState<string>("dev");
-  const [createEnvOpen, setCreateEnvOpen] = useState(false);
+  const [enableEnvOpen, setEnableEnvOpen] = useState(false);
   const [envErr, setEnvErr] = useState("");
 
   // Live K8s Pod status & logs for the focused environment
@@ -89,14 +108,25 @@ export default function AppWorkbenchPage() {
           : appData.environments[0]?.code || "dev"
       );
 
-      const [runsRes, artRes, relRes] = await Promise.all([
+      const [runsRes, artRes, relRes, laneRes, teamsRes, membersRes] = await Promise.all([
         fetch(`${API_BASE}/runs?app=${encodeURIComponent(code)}`).then((r) => r.json()),
         fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/artifacts`).then((r) => r.json()),
         fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/releases`).then((r) => r.json()),
+        fetch(`${API_BASE}/swimlanes?app=${encodeURIComponent(code)}`).then((r) => r.json()).catch(() => ({ swimlanes: [] })),
+        fetch(`${API_BASE}/teams`).then((r) => r.json()).catch(() => ({ teams: [] })),
+        fetch(`${API_BASE}/members`).then((r) => r.json()).catch(() => ({ members: [] })),
       ]);
       setRuns(runsRes.runs || []);
       setArtifacts(artRes.artifacts || []);
       setReleases(relRes.releases || []);
+      setAppSwimlanes(laneRes.swimlanes || []);
+      setTeams(teamsRes.teams || []);
+      const mList: TeamMember[] = membersRes.members || [];
+      setMembers(mList);
+      const firstActive = mList.find((m) => (m.status || "active") === "active");
+      if (firstActive) {
+        setQuickClaimOwner((prev) => prev || appData.backup_owner || firstActive.display_name);
+      }
       setNotFound(false);
     } catch {
       // ignore
@@ -174,6 +204,28 @@ export default function AppWorkbenchPage() {
     await Promise.all([loadApp(), refreshGovernance()]);
   };
 
+  const handleSaveOwnership = async (payload: {
+    primary_team_id: string;
+    collab_team_ids?: string[];
+    primary_owner: string;
+    backup_owner: string;
+  }) => {
+    setOwnerMsg("");
+    const res = await fetch(`${API_BASE}/apps/${encodeURIComponent(code)}/ownership`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...actorHeaders() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setOwnerMsg(data.error || "更新归属失败");
+      return;
+    }
+    setEditingOwner(false);
+    setOwnerMsg("");
+    await loadApp();
+  };
+
   const openTriggerModal = (
     targetTab: "pipeline" | "direct",
     env?: string,
@@ -223,11 +275,55 @@ export default function AppWorkbenchPage() {
         <span className="text-slate-200">{app.name}</span>
       </div>
 
+      {/* Orphan Warning Banner with 1-Click Claim */}
+      {app.orphan_warning && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/50 bg-rose-500/10 px-5 py-3.5 text-xs text-rose-200">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <div>
+              <div className="font-semibold text-rose-200">
+                孤儿服务拦截：{app.orphan_warning}
+              </div>
+              <div className="mt-0.5 text-[11px] text-rose-300/80">
+                该服务生产环境的常规审批与发布已自动锁定（紧急回滚不受影响），请立即指定新的在职负责人认领。
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={quickClaimOwner}
+              onChange={(e) => setQuickClaimOwner(e.target.value)}
+              className="rounded-lg border border-rose-500/40 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+            >
+              {members
+                .filter((m) => (m.status || "active") === "active")
+                .map((m) => (
+                  <option key={m.id} value={m.display_name}>
+                    指派给：{m.display_name}
+                  </option>
+                ))}
+            </select>
+            <button
+              onClick={() =>
+                handleSaveOwnership({
+                  primary_team_id: app.primary_team_id || "",
+                  primary_owner: quickClaimOwner,
+                  backup_owner: app.backup_owner === quickClaimOwner ? "" : app.backup_owner || "",
+                })
+              }
+              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+            >
+              立即认领生效
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Slim, Calm App Header (Only 2 Clean Actions!) */}
       <section className="rounded-2xl border border-slate-800 bg-[#0f1629] px-6 pt-5 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-xl font-semibold text-white">{app.name}</h1>
               <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-sky-300">
                 {app.code}
@@ -237,11 +333,53 @@ export default function AppWorkbenchPage() {
                   P0 核心
                 </span>
               )}
+              {app.primary_team_name && (
+                <span className="inline-flex items-center gap-1 rounded bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-300">
+                  <Building2 className="h-3 w-3" />
+                  {app.department ? `${app.department} / ` : ""}
+                  {app.primary_team_name}
+                </span>
+              )}
+              {(app.collab_team_names || []).map((cn) => (
+                <span
+                  key={cn}
+                  className="rounded bg-indigo-500/15 px-2 py-0.5 text-[11px] text-indigo-300"
+                >
+                  协责：{cn}
+                </span>
+              ))}
             </div>
-            <p className="mt-1.5 text-xs text-slate-400">
-              项目：{app.project_name || app.project_code} · 负责人：
-              {(app.owners || []).join("、") || "-"} · 默认分支：
-              <span className="font-mono text-slate-300">{app.default_branch}</span>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
+              <span>
+                项目：{app.project_name || app.project_code} · 主负责人：
+                <strong className="text-slate-200">{app.primary_owner || app.owners?.[0] || "-"}</strong>
+                {app.backup_owner ? ` · 备份：${app.backup_owner}` : ""} · 分支：
+                <span className="font-mono text-slate-300">{app.default_branch}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingOwner((v) => !v);
+                  setOPrimaryTeamId(app.primary_team_id || teams[0]?.id || "");
+                  setOCollabTeamIds(app.collab_team_ids || []);
+                  setOPrimaryOwner(app.primary_owner || app.owners?.[0] || "");
+                  setOBackupOwner(app.backup_owner || "");
+                  setOwnerMsg("");
+                }}
+                className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
+              >
+                <Edit3 className="h-3 w-3" />
+                调整归属
+              </button>
+              {appSwimlanes.length > 0 && (
+                <Link
+                  href="/swimlanes"
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  <GitFork className="h-3 w-3" />
+                  {appSwimlanes.length} 条并行研发泳道运行中 →
+                </Link>
+              )}
             </p>
           </div>
 
@@ -262,6 +400,118 @@ export default function AppWorkbenchPage() {
             </button>
           </div>
         </div>
+
+        {/* Inline Ownership Editor */}
+        {editingOwner && (
+          <div className="mt-4 space-y-3 rounded-xl border border-sky-500/30 bg-slate-900/70 p-4 text-xs">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">主责小组</label>
+                <select
+                  value={oPrimaryTeamId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setOPrimaryTeamId(next);
+                    setOCollabTeamIds((prev) => prev.filter((id) => id !== next));
+                  }}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      [{t.department}] {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">主负责人</label>
+                <select
+                  value={oPrimaryOwner}
+                  onChange={(e) => setOPrimaryOwner(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {members
+                    .filter((m) => (m.status || "active") === "active")
+                    .map((m) => (
+                      <option key={m.id} value={m.display_name}>
+                        {m.display_name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">备份负责人</label>
+                <select
+                  value={oBackupOwner}
+                  onChange={(e) => setOBackupOwner(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="">暂不指定</option>
+                  {members
+                    .filter((m) => (m.status || "active") === "active")
+                    .map((m) => (
+                      <option key={m.id} value={m.display_name}>
+                        {m.display_name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-400">协责小组（多组共维）</label>
+              <div className="flex flex-wrap gap-1.5">
+                {teams
+                  .filter((t) => t.id !== oPrimaryTeamId)
+                  .map((t) => {
+                    const active = oCollabTeamIds.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() =>
+                          setOCollabTeamIds((prev) =>
+                            prev.includes(t.id) ? prev.filter((id) => id !== t.id) : [...prev, t.id]
+                          )
+                        }
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] ${
+                          active
+                            ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
+                            : "border-slate-700 bg-slate-950 text-slate-400"
+                        }`}
+                      >
+                        {active ? "✓ " : "+ "}
+                        {t.name}
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+            {ownerMsg && <div className="text-rose-300">{ownerMsg}</div>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingOwner(false)}
+                className="rounded-lg border border-slate-700 px-3 py-1 text-xs text-slate-300"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleSaveOwnership({
+                    primary_team_id: oPrimaryTeamId,
+                    collab_team_ids: oCollabTeamIds,
+                    primary_owner: oPrimaryOwner,
+                    backup_owner: oBackupOwner,
+                  })
+                }
+                className="rounded-lg bg-emerald-500 px-3.5 py-1 text-xs font-semibold text-slate-950"
+              >
+                保存归属变更
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 5 Clean Single-Responsibility Tabs */}
         <div className="mt-5 flex gap-1 overflow-x-auto border-t border-slate-800/80 pt-3">
@@ -326,11 +576,11 @@ export default function AppWorkbenchPage() {
                 })}
               </div>
               <button
-                onClick={() => setCreateEnvOpen(true)}
+                onClick={() => setEnableEnvOpen(true)}
                 className="inline-flex items-center gap-1 rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20"
               >
                 <Plus className="h-3.5 w-3.5" />
-                新建环境
+                启用环境
               </button>
             </div>
 
@@ -668,11 +918,11 @@ export default function AppWorkbenchPage() {
         }}
       />
 
-      <CreateEnvModal
-        open={createEnvOpen}
+      <EnableEnvModal
+        open={enableEnvOpen}
         app={app}
-        onClose={() => setCreateEnvOpen(false)}
-        onCreated={async (created) => {
+        onClose={() => setEnableEnvOpen(false)}
+        onEnabled={async (created) => {
           await loadApp();
           setSelectedEnvCode(created.code);
         }}

@@ -4,9 +4,12 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
+  AlertCircle,
   Bell,
   CheckCircle2,
   GitBranch,
+  GitFork,
+  Layers,
   Package,
   Plus,
   Send,
@@ -18,14 +21,19 @@ import {
 import {
   API_BASE,
   ClusterConfig,
+  EnvironmentTemplate,
   GitCredential,
   NotificationChannel,
   RegistryConfig,
   RegistryTagInfo,
+  STRATEGY_META,
+  Strategy,
   TestResult,
 } from "@/lib/types";
+import { useGovernance } from "@/components/UserContext";
 
 const TABS = [
+  { id: "environments", label: "标准环境目录 (SRE)", icon: Layers },
   { id: "clusters", label: "K8s 集群管理", icon: Server },
   { id: "registries", label: "镜像仓库 (OCI V2)", icon: Package },
   { id: "git", label: "Git 凭据与 Webhook", icon: GitBranch },
@@ -34,15 +42,31 @@ const TABS = [
 
 export default function SettingsSectionPage() {
   const params = useParams<{ section: string }>();
-  const section = params?.section || "clusters";
+  const section = params?.section || "environments";
+  const { actorHeaders } = useGovernance();
 
+  const [envCatalog, setEnvCatalog] = useState<EnvironmentTemplate[]>([]);
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
   const [registries, setRegistries] = useState<RegistryConfig[]>([]);
   const [gitCreds, setGitCreds] = useState<GitCredential[]>([]);
   const [notifications, setNotifications] = useState<NotificationChannel[]>([]);
 
   const [testBanner, setTestBanner] = useState<TestResult | null>(null);
+  const [errorBanner, setErrorBanner] = useState("");
   const [showForm, setShowForm] = useState(false);
+
+  // Add SRE Standard Environment Form
+  const [eCode, setECode] = useState("perf");
+  const [eName, setEName] = useState("压测环境");
+  const [eDesc, setEDesc] = useState("大促全链路性能压测专用环境，隔离于测试与生产集群");
+  const [eCluster, setECluster] = useState("k8s-dev-cluster");
+  const [eNsPattern, setENsPattern] = useState("perf");
+  const [eStrategy, setEStrategy] = useState<Strategy>("rolling");
+  const [eApprove, setEApprove] = useState(false);
+  const [eSwimlane, setESwimlane] = useState(false);
+  const [eMaxReplicas, setEMaxReplicas] = useState(10);
+  const [eMaxCPU, setEMaxCPU] = useState("2000m");
+  const [eMaxMem, setEMaxMem] = useState("4Gi");
 
   // Real OCI V2 Tag Browser state
   const [browseRegId, setBrowseRegId] = useState<number | null>(null);
@@ -79,12 +103,14 @@ export default function SettingsSectionPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [cRes, rRes, gRes, nRes] = await Promise.all([
+      const [eRes, cRes, rRes, gRes, nRes] = await Promise.all([
+        fetch(`${API_BASE}/environments/catalog`).then((r) => r.json()),
         fetch(`${API_BASE}/clusters`).then((r) => r.json()),
         fetch(`${API_BASE}/registries`).then((r) => r.json()),
         fetch(`${API_BASE}/git-credentials`).then((r) => r.json()),
         fetch(`${API_BASE}/notifications`).then((r) => r.json()),
       ]);
+      setEnvCatalog(eRes.environments || []);
       setClusters(cRes.clusters || []);
       setRegistries(rRes.registries || []);
       setGitCreds(gRes.credentials || []);
@@ -98,6 +124,7 @@ export default function SettingsSectionPage() {
     loadAll();
     setShowForm(false);
     setTestBanner(null);
+    setErrorBanner("");
   }, [section, loadAll]);
 
   const handleTest = async (url: string) => {
@@ -128,7 +155,42 @@ export default function SettingsSectionPage() {
   };
 
   const handleDelete = async (url: string) => {
-    await fetch(url, { method: "DELETE" });
+    setErrorBanner("");
+    const res = await fetch(url, { method: "DELETE", headers: actorHeaders() });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErrorBanner(data.error || "删除操作被拒绝");
+      return;
+    }
+    await loadAll();
+  };
+
+  const handleCreateEnvTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorBanner("");
+    const res = await fetch(`${API_BASE}/environments/catalog`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...actorHeaders() },
+      body: JSON.stringify({
+        code: eCode,
+        name: eName,
+        description: eDesc,
+        cluster: eCluster,
+        namespace_pattern: eNsPattern,
+        default_strategy: eStrategy,
+        require_approve: eApprove,
+        allow_swimlane: eSwimlane,
+        max_replicas: eMaxReplicas,
+        max_cpu_limit: eMaxCPU,
+        max_memory_limit: eMaxMem,
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErrorBanner(data.error || "新增环境模板失败");
+      return;
+    }
+    setShowForm(false);
     await loadAll();
   };
 
@@ -225,7 +287,9 @@ export default function SettingsSectionPage() {
           className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
         >
           <Plus className="h-4 w-4" />
-          {section === "clusters"
+          {section === "environments"
+            ? "新增标准环境"
+            : section === "clusters"
             ? "接入 K8s 集群"
             : section === "registries"
             ? "添加镜像仓库"
@@ -270,6 +334,236 @@ export default function SettingsSectionPage() {
           <div className="mt-2 space-y-1 font-mono text-[11px] text-slate-300">
             {testBanner.details.map((d, i) => (
               <div key={i}>• {d}</div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {errorBanner && (
+        <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {errorBanner}
+        </div>
+      )}
+
+      {/* --- SRE GLOBAL ENVIRONMENT CATALOG --- */}
+      {section === "environments" && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs leading-5 text-sky-200">
+            🛡️ <strong>运维/研发职责分离</strong>：全公司标准环境由 <strong>运维（Platform Admin）</strong> 在此统一维护集群绑定、Namespace 规范、审批红线与资源上限；<strong>研发</strong>在新建和管理应用时，只需一键勾选“启用哪些环境”，无需关心底层集群且无法绕过安全护栏。
+          </div>
+
+          {showForm && (
+            <form
+              onSubmit={handleCreateEnvTemplate}
+              className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"
+            >
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">环境英文标识</label>
+                <input
+                  value={eCode}
+                  onChange={(e) => {
+                    const clean = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "");
+                    setECode(clean);
+                    if (clean) setENsPattern(clean);
+                  }}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-sky-300"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">环境中文名称</label>
+                <input
+                  value={eName}
+                  onChange={(e) => setEName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">绑定 K8s 集群</label>
+                <select
+                  value={eCluster}
+                  onChange={(e) => setECluster(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                >
+                  {clusters.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name} ({c.k8s_version})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">
+                  K8s 命名空间（Namespace，通常直接填环境名）
+                </label>
+                <input
+                  value={eNsPattern}
+                  onChange={(e) => setENsPattern(e.target.value)}
+                  placeholder="例如 perf（如需按项目拆分也可选填 perf-{project}）"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">默认发布策略</label>
+                <select
+                  value={eStrategy}
+                  onChange={(e) => setEStrategy(e.target.value as Strategy)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                >
+                  {(Object.keys(STRATEGY_META) as Strategy[]).map((st) => (
+                    <option key={st} value={st}>
+                      {STRATEGY_META[st].name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">最大副本</label>
+                  <input
+                    type="number"
+                    value={eMaxReplicas}
+                    onChange={(e) => setEMaxReplicas(Number(e.target.value) || 10)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">CPU 上限</label>
+                  <input
+                    value={eMaxCPU}
+                    onChange={(e) => setEMaxCPU(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">内存上限</label>
+                  <input
+                    value={eMaxMem}
+                    onChange={(e) => setEMaxMem(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs text-slate-300">环境用途说明</label>
+                <input
+                  value={eDesc}
+                  onChange={(e) => setEDesc(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-6 sm:col-span-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={eApprove}
+                    onChange={(e) => setEApprove(e.target.checked)}
+                    className="h-4 w-4 accent-sky-500"
+                  />
+                  强制生产级审批卡点
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={eSwimlane}
+                    onChange={(e) => setESwimlane(e.target.checked)}
+                    className="h-4 w-4 accent-emerald-500"
+                  />
+                  允许研发开启多需求「特性泳道 (Swimlane)」
+                </label>
+              </div>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => setShowForm(false)}
+                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
+                >
+                  保存至全局环境目录
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {envCatalog.map((tpl) => (
+              <div
+                key={tpl.code}
+                className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0f1629] p-5"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-base font-semibold text-white">{tpl.name}</span>
+                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-sky-300">
+                          {tpl.code}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-5 text-slate-400">{tpl.description}</p>
+                    </div>
+                    {!tpl.is_protected && (
+                      <button
+                        onClick={() =>
+                          handleDelete(`${API_BASE}/environments/catalog/${tpl.code}`)
+                        }
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                        title="移除环境模板"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/60 p-3 text-xs">
+                    <div>
+                      <div className="text-[10px] text-slate-500">绑定 K8s 集群</div>
+                      <div className="mt-0.5 font-mono text-slate-200">{tpl.cluster}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">K8s 命名空间</div>
+                      <div className="mt-0.5 font-mono text-emerald-300">
+                        {tpl.namespace_pattern}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">默认发布策略</div>
+                      <div className="mt-0.5 text-slate-200">
+                        {STRATEGY_META[tpl.default_strategy]?.short || tpl.default_strategy}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">单 Pod 资源护栏</div>
+                      <div className="mt-0.5 font-mono text-slate-200">
+                        ≤ {tpl.max_cpu_limit} / {tpl.max_memory_limit} · 最多 {tpl.max_replicas} 副本
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-3.5 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 ${
+                      tpl.require_approve
+                        ? "bg-amber-500/15 text-amber-300"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {tpl.require_approve ? "强制审批放行" : "免审批快速迭代"}
+                  </span>
+                  {tpl.allow_swimlane && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-300">
+                      <GitFork className="h-3 w-3" />
+                      支持研发特性泳道
+                    </span>
+                  )}
+                </div>
+              </div>
             ))}
           </div>
         </div>

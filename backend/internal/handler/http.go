@@ -66,8 +66,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/strategy", s.handleUpdateStrategy)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/dockerfile", s.handleUpdateAppDockerfile)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/pipeline", s.handleUpdateAppPipeline)
+	s.mux.HandleFunc("PUT /api/v1/apps/{code}/ownership", s.handleUpdateAppOwnership)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments", s.handleCreateEnv)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/enable", s.handleEnableAppEnv)
 	s.mux.HandleFunc("DELETE /api/v1/apps/{code}/environments/{envCode}", s.handleDeleteEnv)
+
+	// SRE Global Environment Catalog & Feature Swimlanes
+	s.mux.HandleFunc("GET /api/v1/environments/catalog", s.handleListEnvCatalog)
+	s.mux.HandleFunc("POST /api/v1/environments/catalog", s.handleAddEnvCatalog)
+	s.mux.HandleFunc("DELETE /api/v1/environments/catalog/{code}", s.handleDeleteEnvCatalog)
+	s.mux.HandleFunc("GET /api/v1/swimlanes", s.handleListSwimlanes)
+	s.mux.HandleFunc("POST /api/v1/swimlanes", s.handleCreateSwimlane)
+	s.mux.HandleFunc("POST /api/v1/swimlanes/{code}/deploy", s.handleDeploySwimlane)
+	s.mux.HandleFunc("DELETE /api/v1/swimlanes/{code}", s.handleDeleteSwimlane)
 	s.mux.HandleFunc("PUT /api/v1/apps/{code}/environments/{envCode}/config", s.handleUpdateEnvConfig)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/preview-yaml", s.handlePreviewEnvYAML)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/deploy-live", s.handleDeployLive)
@@ -102,12 +113,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/notifications/{id}", s.handleDeleteNotification)
 	s.mux.HandleFunc("POST /api/v1/notifications/{id}/test", s.handleTestNotification)
 
-	// Governance: Projects, RBAC Members, Approval Center, Global Freeze & Audit Logs
+	// Governance: Projects, Teams, RBAC Members, Orphan Radar, Approval Center, Global Freeze & Audit Logs
 	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+	s.mux.HandleFunc("GET /api/v1/teams", s.handleListTeams)
+	s.mux.HandleFunc("POST /api/v1/teams", s.handleCreateTeam)
+	s.mux.HandleFunc("PUT /api/v1/teams/{id}", s.handleUpdateTeam)
+	s.mux.HandleFunc("POST /api/v1/teams/merge", s.handleMergeTeams)
+	s.mux.HandleFunc("POST /api/v1/teams/split", s.handleSplitTeam)
 	s.mux.HandleFunc("GET /api/v1/members", s.handleListMembers)
 	s.mux.HandleFunc("POST /api/v1/members", s.handleAddMember)
+	s.mux.HandleFunc("PUT /api/v1/members/{id}/status", s.handleSetMemberStatus)
+	s.mux.HandleFunc("POST /api/v1/members/handover", s.handleHandoverMemberApps)
 	s.mux.HandleFunc("DELETE /api/v1/members/{id}", s.handleDeleteMember)
+	s.mux.HandleFunc("GET /api/v1/governance/orphans", s.handleListOrphanServices)
 	s.mux.HandleFunc("GET /api/v1/governance/freeze", s.handleGetFreeze)
 	s.mux.HandleFunc("PUT /api/v1/governance/freeze", s.handleSetFreeze)
 	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListApprovals)
@@ -540,6 +559,105 @@ func (s *Server) handleCreateEnv(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, env)
 }
 
+func (s *Server) handleEnableAppEnv(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	var req struct {
+		EnvCode string `json:"env_code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	env, err := s.svc.EnableAppEnvironment(code, req.EnvCode, r.Header.Get("X-KubeDock-User"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, env)
+}
+
+func (s *Server) handleListEnvCatalog(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"environments": s.svc.ListEnvironmentCatalog()})
+}
+
+func (s *Server) handleAddEnvCatalog(w http.ResponseWriter, r *http.Request) {
+	var tpl service.EnvironmentTemplate
+	if err := json.NewDecoder(r.Body).Decode(&tpl); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.AddEnvironmentTemplate(r.Header.Get("X-KubeDock-User"), tpl)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleDeleteEnvCatalog(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	if err := s.svc.DeleteEnvironmentTemplate(r.Header.Get("X-KubeDock-User"), code); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleListSwimlanes(w http.ResponseWriter, r *http.Request) {
+	appCode := r.URL.Query().Get("app")
+	baseEnv := r.URL.Query().Get("env")
+	writeJSON(w, http.StatusOK, map[string]any{"swimlanes": s.svc.ListSwimlanes(appCode, baseEnv)})
+}
+
+func (s *Server) handleCreateSwimlane(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code        string `json:"code"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		BaseEnv     string `json:"base_env"`
+		TTLDays     int    `json:"ttl_days"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	lane, err := s.svc.CreateSwimlane(r.Header.Get("X-KubeDock-User"), req.Code, req.Name, req.Description, req.BaseEnv, req.TTLDays)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, lane)
+}
+
+func (s *Server) handleDeploySwimlane(w http.ResponseWriter, r *http.Request) {
+	laneCode := r.PathValue("code")
+	var req struct {
+		AppCode string `json:"app_code"`
+		Branch  string `json:"branch"`
+		Image   string `json:"image"`
+		LiveK8s bool   `json:"live_k8s"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	lane, err := s.svc.DeployToSwimlane(r.Context(), laneCode, req.AppCode, req.Branch, req.Image, r.Header.Get("X-KubeDock-User"), req.LiveK8s)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, lane)
+}
+
+func (s *Server) handleDeleteSwimlane(w http.ResponseWriter, r *http.Request) {
+	laneCode := r.PathValue("code")
+	if err := s.svc.DeleteSwimlane(r.Header.Get("X-KubeDock-User"), laneCode); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
 func (s *Server) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	envCode := r.PathValue("envCode")
@@ -704,6 +822,8 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		Username     string       `json:"username"`
 		DisplayName  string       `json:"display_name"`
 		Email        string       `json:"email"`
+		TeamID       string       `json:"team_id"`
+		Department   string       `json:"department"`
 		Role         service.Role `json:"role"`
 		ProjectScope string       `json:"project_scope"`
 		OwnedApps    []string     `json:"owned_apps"`
@@ -712,12 +832,156 @@ func (s *Server) handleAddMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	item, err := s.svc.AddMember(r.Header.Get("X-KubeDock-User"), req.Username, req.DisplayName, req.Email, req.Role, req.ProjectScope, req.OwnedApps)
+	item, err := s.svc.AddMember(r.Header.Get("X-KubeDock-User"), req.Username, req.DisplayName, req.Email, req.Role, req.ProjectScope, req.OwnedApps, req.TeamID, req.Department)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"teams": s.svc.ListTeams()})
+}
+
+func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID          string `json:"id"`
+		Department  string `json:"department"`
+		Name        string `json:"name"`
+		Lead        string `json:"lead"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.CreateTeam(r.Header.Get("X-KubeDock-User"), req.ID, req.Department, req.Name, req.Lead, req.Description)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Department  string `json:"department"`
+		Name        string `json:"name"`
+		Lead        string `json:"lead"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.UpdateTeam(r.Header.Get("X-KubeDock-User"), id, req.Department, req.Name, req.Lead, req.Description)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleMergeTeams(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SourceTeamID string `json:"source_team_id"`
+		TargetTeamID string `json:"target_team_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	apps, members, err := s.svc.MergeTeams(r.Header.Get("X-KubeDock-User"), req.SourceTeamID, req.TargetTeamID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "merged",
+		"migrated_apps":    apps,
+		"migrated_members": members,
+	})
+}
+
+func (s *Server) handleSplitTeam(w http.ResponseWriter, r *http.Request) {
+	var req service.SplitTeamRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	res, err := s.svc.SplitTeam(r.Header.Get("X-KubeDock-User"), req)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleSetMemberStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid member id")
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	item, err := s.svc.SetMemberStatus(r.Header.Get("X-KubeDock-User"), id, req.Status)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleHandoverMemberApps(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FromMember string `json:"from_member"`
+		ToMember   string `json:"to_member"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	count, err := s.svc.HandoverMemberApps(r.Header.Get("X-KubeDock-User"), req.FromMember, req.ToMember)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "handed_over",
+		"transferred_apps": count,
+	})
+}
+
+func (s *Server) handleUpdateAppOwnership(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	var req struct {
+		PrimaryTeamID string   `json:"primary_team_id"`
+		CollabTeamIDs []string `json:"collab_team_ids"`
+		PrimaryOwner  string   `json:"primary_owner"`
+		BackupOwner   string   `json:"backup_owner"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	app, err := s.svc.UpdateAppOwnership(r.Header.Get("X-KubeDock-User"), code, req.PrimaryTeamID, req.CollabTeamIDs, req.PrimaryOwner, req.BackupOwner)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleListOrphanServices(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"orphans": s.svc.ListOrphanServices()})
 }
 
 func (s *Server) handleDeleteMember(w http.ResponseWriter, r *http.Request) {

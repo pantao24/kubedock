@@ -46,7 +46,10 @@ type persistedSnapshot struct {
 	GitCreds       []GitCredential        `json:"git_creds"`
 	Notifications  []NotificationChannel  `json:"notifications"`
 	Projects       []Project              `json:"projects"`
+	Teams          []Team                 `json:"teams"`
 	Members        []TeamMember           `json:"members"`
+	EnvCatalog     []EnvironmentTemplate  `json:"env_catalog"`
+	Swimlanes      []Swimlane             `json:"swimlanes"`
 	Freeze         FreezeWindowState      `json:"freeze"`
 	DemoApprovals  []ApprovalItem         `json:"demo_approvals"`
 	AuditLogs      []AuditLog             `json:"audit_logs"`
@@ -61,6 +64,7 @@ type persistedSnapshot struct {
 	NextProjectID  int64                  `json:"next_project_id"`
 	NextMemberID   int64                  `json:"next_member_id"`
 	NextAuditID    int64                  `json:"next_audit_id"`
+	NextLaneID     int64                  `json:"next_lane_id"`
 }
 
 // AttachStore connects a real PostgreSQL store, runs migrations, and loads existing state (or persists initial seed).
@@ -91,10 +95,93 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 			s.gitCreds = snap.GitCreds
 			s.notifications = snap.Notifications
 			s.projects = snap.Projects
+			if len(snap.Teams) > 0 {
+				s.teams = snap.Teams
+			}
 			s.members = snap.Members
+			if len(snap.EnvCatalog) > 0 {
+				s.envCatalog = snap.EnvCatalog
+			}
+			// Backfill upgrades for older persisted snapshots seamlessly
+			for i := range s.envCatalog {
+				if strings.HasSuffix(s.envCatalog[i].NamespacePattern, "-{project}") {
+					s.envCatalog[i].NamespacePattern = s.envCatalog[i].Code
+				}
+			}
+			hasWangfang := false
+			for i := range s.members {
+				if s.members[i].Status == "" {
+					s.members[i].Status = "active"
+				}
+				if s.members[i].Username == "wangfang" {
+					hasWangfang = true
+				}
+				if s.members[i].TeamID == "" {
+					switch s.members[i].Username {
+					case "zhangwei", "auditor":
+						s.members[i].TeamID = "team-sre"
+					case "chenhao":
+						s.members[i].TeamID = "team-pay"
+					case "wangfang":
+						s.members[i].TeamID = "team-growth"
+					default:
+						s.members[i].TeamID = "team-trade"
+					}
+				}
+				if s.members[i].Department == "" {
+					s.members[i].Department = s.teamDeptLocked(s.members[i].TeamID)
+				}
+			}
+			if !hasWangfang {
+				s.members = append(s.members, TeamMember{
+					ID:           s.nextMemberID,
+					Username:     "wangfang",
+					DisplayName:  "王芳",
+					Email:        "wangfang@acme.dev",
+					TeamID:       "team-growth",
+					Department:   "电商研发部",
+					Status:       "active",
+					Role:         RoleAppOwner,
+					ProjectScope: "growth-web",
+					OwnedApps:    []string{"web-portal"},
+					CreatedAt:    time.Now(),
+				})
+				s.nextMemberID++
+			}
+			for _, a := range s.apps {
+				if a.PrimaryTeamID == "" {
+					switch a.ProjectCode {
+					case "payment-core":
+						a.PrimaryTeamID = "team-pay"
+						a.CollabTeamIDs = []string{"team-trade"}
+					case "growth-web":
+						a.PrimaryTeamID = "team-growth"
+						a.CollabTeamIDs = []string{"team-trade"}
+					default:
+						a.PrimaryTeamID = "team-trade"
+						a.CollabTeamIDs = []string{"team-pay"}
+					}
+				}
+				if a.PrimaryOwner == "" {
+					if len(a.Owners) > 0 {
+						a.PrimaryOwner = a.Owners[0]
+						if len(a.Owners) > 1 {
+							a.BackupOwner = a.Owners[1]
+						}
+					} else {
+						a.PrimaryOwner = "张伟"
+					}
+				}
+			}
+			if len(snap.Swimlanes) > 0 {
+				s.swimlanes = snap.Swimlanes
+			}
 			s.freeze = snap.Freeze
 			s.demoApprovals = snap.DemoApprovals
 			s.auditLogs = snap.AuditLogs
+			if snap.NextLaneID > 0 {
+				s.nextLaneID = snap.NextLaneID
+			}
 			if snap.NextAppID > 0 {
 				s.nextAppID = snap.NextAppID
 			}
@@ -208,7 +295,10 @@ func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
 		GitCreds:       s.gitCreds,
 		Notifications:  s.notifications,
 		Projects:       s.projects,
+		Teams:          s.teams,
 		Members:        s.members,
+		EnvCatalog:     s.envCatalog,
+		Swimlanes:      s.swimlanes,
 		Freeze:         s.freeze,
 		DemoApprovals:  s.demoApprovals,
 		AuditLogs:      s.auditLogs,
@@ -223,6 +313,7 @@ func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
 		NextProjectID:  s.nextProjectID,
 		NextMemberID:   s.nextMemberID,
 		NextAuditID:    s.nextAuditID,
+		NextLaneID:     s.nextLaneID,
 	}
 	return json.Marshal(snap)
 }
@@ -464,6 +555,13 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 			s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/prod", appCode), "blocked", "全局生产封网拦截常规生产发布")
 			s.mu.Unlock()
 			return nil, fmt.Errorf("全局生产封网生效中（%s）：禁止常规生产发布", s.freeze.Reason)
+		}
+		if app := s.apps[appCode]; app != nil {
+			if orphanMsg := s.computeOrphanWarningLocked(app); orphanMsg != "" {
+				s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/prod", appCode), "blocked", "孤儿服务拦截："+orphanMsg)
+				s.mu.Unlock()
+				return nil, fmt.Errorf("孤儿服务拦截：%s。请先认领新负责人后再发布生产（紧急回滚不受影响）", orphanMsg)
+			}
 		}
 	}
 
