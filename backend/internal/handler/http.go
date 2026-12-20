@@ -90,6 +90,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/status", s.handleEnvWorkloadStatus)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/drift", s.handleEnvDrift)
 	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/sync", s.handleEnvSync)
+	s.mux.HandleFunc("POST /api/v1/apps/{code}/environments/{envCode}/adopt", s.handleEnvAdopt)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/environments/{envCode}/pods/{podName}/logs", s.handleEnvPodLogs)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/artifacts", s.handleListArtifacts)
 	s.mux.HandleFunc("GET /api/v1/apps/{code}/releases", s.handleListReleases)
@@ -446,6 +447,14 @@ func (s *Server) handleEnvDrift(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) handleEnvSync(w http.ResponseWriter, r *http.Request) {
 	v, e := s.svc.SyncEnvToDesired(r.Context(), r.PathValue("code"), r.PathValue("envCode"), r.Header.Get("X-KubeDock-User"))
+	if e != nil {
+		writeError(w, http.StatusForbidden, e.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+func (s *Server) handleEnvAdopt(w http.ResponseWriter, r *http.Request) {
+	v, e := s.svc.AdoptLiveToEnv(r.Context(), r.PathValue("code"), r.PathValue("envCode"), r.Header.Get("X-KubeDock-User"))
 	if e != nil {
 		writeError(w, http.StatusForbidden, e.Error())
 		return

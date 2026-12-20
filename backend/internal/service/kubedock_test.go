@@ -80,6 +80,31 @@ func TestDriftServiceAndSyncGuardrails(t *testing.T) {
 	}
 }
 
+func TestAdoptLiveToEnvRBACAndMockAudit(t *testing.T) {
+	svc := newTestService()
+	if _, e := svc.AdoptLiveToEnv(context.Background(), "order-api", "dev", "auditor"); e == nil {
+		t.Fatal("viewer adoption should be blocked")
+	}
+	if _, e := svc.AdoptLiveToEnv(context.Background(), "order-api", "prod", "xiaoming"); e == nil {
+		t.Fatal("developer prod adoption should be blocked")
+	}
+	res, e := svc.AdoptLiveToEnv(context.Background(), "order-api", "dev", "zhangwei")
+	if e != nil || res.Report == nil || res.Report.SyncStatus != "Synced" || res.LiveMode {
+		t.Fatalf("mock adopt: %+v %v", res, e)
+	}
+	svc.mu.RLock()
+	defer svc.mu.RUnlock()
+	found := false
+	for _, a := range svc.auditLogs {
+		if a.Action == "adopt_live_drift" && a.Status == "allowed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("adopt audit record missing")
+	}
+}
+
 func newTestService() *KubeDockService {
 	return NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), realtime.NewHub())
 }

@@ -41,6 +41,65 @@ type DriftReport struct {
 	Resources    []ResourceNode `json:"resources"`
 }
 
+type LiveAdoptedState struct {
+	Replicas      int32
+	Image         string
+	CPULimit      string
+	MemoryLimit   string
+	ContainerPort int32
+	EnableIngress bool
+	IngressHost   string
+	WorkloadName  string
+}
+
+func (d *K8sDeployer) CaptureLiveEnvState(ctx context.Context, s DeploySpec) (*LiveAdoptedState, error) {
+	name := s.WorkloadName
+	var dep *appsv1.Deployment
+	if s.Strategy == StrategyBlueGreen && s.ActiveColor != "" {
+		x, e := d.client.AppsV1().Deployments(s.Namespace).Get(ctx, name+"-"+s.ActiveColor, metav1.GetOptions{})
+		if e == nil {
+			dep = x
+			name = x.Name
+		} else if !errors.IsNotFound(e) {
+			return nil, e
+		}
+	}
+	if dep == nil {
+		x, e := d.client.AppsV1().Deployments(s.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if e != nil {
+			return nil, fmt.Errorf("get live deployment %s/%s: %w", s.Namespace, name, e)
+		}
+		dep = x
+	}
+	state := &LiveAdoptedState{WorkloadName: name}
+	if dep.Spec.Replicas != nil {
+		state.Replicas = *dep.Spec.Replicas
+	}
+	if len(dep.Spec.Template.Spec.Containers) > 0 {
+		c := dep.Spec.Template.Spec.Containers[0]
+		state.Image = c.Image
+		if q, ok := c.Resources.Limits[corev1.ResourceCPU]; ok {
+			state.CPULimit = q.String()
+		}
+		if q, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+			state.MemoryLimit = q.String()
+		}
+		if len(c.Ports) > 0 {
+			state.ContainerPort = c.Ports[0].ContainerPort
+		}
+	}
+	ing, e := d.client.NetworkingV1().Ingresses(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
+	if e == nil {
+		state.EnableIngress = true
+		if len(ing.Spec.Rules) > 0 {
+			state.IngressHost = ing.Spec.Rules[0].Host
+		}
+	} else if !errors.IsNotFound(e) {
+		return nil, e
+	}
+	return state, nil
+}
+
 func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*DriftReport, error) {
 	r := &DriftReport{SyncStatus: "Synced", LiveK8s: true, Namespace: s.Namespace, WorkloadName: s.WorkloadName, CheckedAt: time.Now(), Drifts: []DriftItem{}, Resources: []ResourceNode{}}
 	name := s.WorkloadName

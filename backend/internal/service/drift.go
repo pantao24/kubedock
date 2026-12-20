@@ -125,3 +125,81 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 	}
 	return &SyncDriftResult{Report: report, Logs: logs, LiveMode: live, SyncedAt: time.Now()}, nil
 }
+
+func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, actor string) (*SyncDriftResult, error) {
+	s.mu.Lock()
+	name, role := s.resolveActorLocked(actor)
+	app := s.apps[appCode]
+	if app == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("app %q not found", appCode)
+	}
+	env := findEnv(app, envCode)
+	if env == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %q not found", envCode)
+	}
+	if role == RoleViewer || envCode == "prod" && role == RoleDeveloper {
+		reason := "只读观察者无权吸收线上配置"
+		if role == RoleDeveloper {
+			reason = "Developer 无权修改生产环境配置"
+		}
+		s.recordAuditLocked(name, role, "adopt_live_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", reason)
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%s", reason)
+	}
+	key := appCode + ":" + envCode
+	if s.activeEnv[key] {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("environment %s already has an active operation", envCode)
+	}
+	s.activeEnv[key] = true
+	spec := cd.DeploySpec{AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
+	d := s.k8sDeployer
+	if d == nil {
+		s.recordAuditLocked(name, role, "adopt_live_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "allowed", "模拟模式下无实时集群状态，未修改平台配置")
+		delete(s.activeEnv, key)
+		s.mu.Unlock()
+		report, e := s.GetEnvDriftReport(ctx, appCode, envCode)
+		return &SyncDriftResult{Report: report, Logs: []cd.LogEntry{}, LiveMode: false, SyncedAt: time.Now()}, e
+	}
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.activeEnv, key); s.mu.Unlock() }()
+	live, e := d.CaptureLiveEnvState(ctx, spec)
+	if e != nil {
+		return nil, e
+	}
+	s.mu.Lock()
+	env = findEnv(s.apps[appCode], envCode)
+	if live.Replicas >= 0 {
+		env.Replicas = live.Replicas
+	}
+	if live.Image != "" {
+		env.CurrentImage = live.Image
+	}
+	if live.CPULimit != "" {
+		env.Manifest.CPULimit = live.CPULimit
+	}
+	if live.MemoryLimit != "" {
+		env.Manifest.MemoryLimit = live.MemoryLimit
+	}
+	if live.ContainerPort > 0 {
+		env.Manifest.Port = live.ContainerPort
+	}
+	env.Manifest.EnableIngress = live.EnableIngress
+	env.Manifest.IngressHost = live.IngressHost
+	updated := cd.DeploySpec{AppCode: appCode, Environment: envCode, Namespace: env.Namespace, WorkloadName: appCode, Image: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
+	targetColor := ""
+	if env.Strategy == cd.StrategyBlueGreen {
+		targetColor = env.ActiveColor
+	}
+	env.LiveYAML = cd.RenderDeploymentYAML(updated, targetColor)
+	s.recordAuditLocked(name, role, "adopt_live_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "allowed", fmt.Sprintf("从线上 %s 吸收副本、镜像及资源配置", live.WorkloadName))
+	s.persistAsyncLocked()
+	s.mu.Unlock()
+	report, e := d.InspectDriftAndTree(ctx, updated)
+	if e != nil {
+		return nil, e
+	}
+	return &SyncDriftResult{Report: report, Logs: []cd.LogEntry{}, LiveMode: true, SyncedAt: time.Now()}, nil
+}

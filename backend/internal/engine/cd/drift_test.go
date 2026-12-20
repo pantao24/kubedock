@@ -47,3 +47,17 @@ func TestInspectBlueGreenActiveDeployment(t *testing.T) {
 		t.Fatalf("report=%+v err=%v", r, e)
 	}
 }
+
+func TestCaptureLiveEnvState(t *testing.T) {
+	rep := int32(3)
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "api-green", Namespace: "ns"}, Spec: appsv1.DeploymentSpec{Replicas: &rep, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}}, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: "live:v2", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("750m"), corev1.ResourceMemory: resource.MustParse("768Mi")}}, Ports: []corev1.ContainerPort{{ContainerPort: 9090}}}}}}}}
+	ing := &netv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "ns"}, Spec: netv1.IngressSpec{Rules: []netv1.IngressRule{{Host: "live.example"}}}}
+	d := NewK8sDeployerFromClient(fake.NewSimpleClientset(dep, ing), 0, true)
+	got, e := d.CaptureLiveEnvState(context.Background(), DeploySpec{Namespace: "ns", WorkloadName: "api", Strategy: StrategyBlueGreen, ActiveColor: "green"})
+	if e != nil || got.WorkloadName != "api-green" || got.Replicas != 3 || got.Image != "live:v2" || got.CPULimit != "750m" || got.MemoryLimit != "768Mi" || got.ContainerPort != 9090 || !got.EnableIngress || got.IngressHost != "live.example" {
+		t.Fatalf("state=%+v err=%v", got, e)
+	}
+	if _, e = NewK8sDeployerFromClient(fake.NewSimpleClientset(), 0, true).CaptureLiveEnvState(context.Background(), DeploySpec{Namespace: "ns", WorkloadName: "missing"}); e == nil {
+		t.Fatal("expected missing Deployment error")
+	}
+}
