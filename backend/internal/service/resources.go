@@ -81,26 +81,18 @@ func (s *KubeDockService) seedPlatformResources() {
 	now := time.Now()
 	s.clusters = []ClusterConfig{
 		{
-			ID:            1,
-			Name:          "k8s-dev-cluster",
-			Environment:   "dev",
-			APIServer:     "https://127.0.0.1:6443",
-			K8sVersion:    "v1.31.2+orbstack",
-			NodeCount:     1,
-			Status:        "connected",
-			AuthMasked:    "kubeconfig (sha256:9c4e...a12f)",
-			LastCheckedAt: now.Add(-15 * time.Minute),
+			ID:          1,
+			Name:        "k8s-dev-cluster",
+			Environment: "dev",
+			APIServer:   "https://127.0.0.1:6443",
+			Status:      "unverified", AuthMasked: "本地默认上下文",
 		},
 		{
-			ID:            2,
-			Name:          "k8s-prod-cluster",
-			Environment:   "prod",
-			APIServer:     "https://k8s-prod.internal:6443",
-			K8sVersion:    "v1.30.5",
-			NodeCount:     6,
-			Status:        "connected",
-			AuthMasked:    "kubeconfig (sha256:7b1a...88d0)",
-			LastCheckedAt: now.Add(-12 * time.Minute),
+			ID:          2,
+			Name:        "k8s-prod-cluster",
+			Environment: "prod",
+			APIServer:   "https://k8s-prod.internal:6443",
+			Status:      "unverified", AuthMasked: "未配置",
 		},
 	}
 	s.nextClusterID = 3
@@ -179,73 +171,6 @@ func (s *KubeDockService) ListClusters() []ClusterConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return append([]ClusterConfig(nil), s.clusters...)
-}
-
-func (s *KubeDockService) AddCluster(name, env, apiServer, kubeconfig string) (*ClusterConfig, error) {
-	if strings.TrimSpace(name) == "" {
-		return nil, errors.New("集群名称不能为空")
-	}
-	if strings.TrimSpace(apiServer) == "" {
-		apiServer = "https://127.0.0.1:6443"
-	}
-	if strings.TrimSpace(env) == "" {
-		env = "dev"
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	item := ClusterConfig{
-		ID:            s.nextClusterID,
-		Name:          strings.TrimSpace(name),
-		Environment:   env,
-		APIServer:     strings.TrimSpace(apiServer),
-		K8sVersion:    "v1.31.2",
-		NodeCount:     3,
-		Status:        "connected",
-		AuthMasked:    "kubeconfig (" + maskSecret(kubeconfig) + ")",
-		LastCheckedAt: time.Now(),
-	}
-	s.nextClusterID++
-	s.clusters = append(s.clusters, item)
-	s.persistAsyncLocked()
-	return &item, nil
-}
-
-func (s *KubeDockService) DeleteCluster(id int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, c := range s.clusters {
-		if c.ID == id {
-			s.clusters = append(s.clusters[:i], s.clusters[i+1:]...)
-			s.persistAsyncLocked()
-			return nil
-		}
-	}
-	return fmt.Errorf("cluster %d not found", id)
-}
-
-func (s *KubeDockService) TestCluster(id int64) (*TestResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.clusters {
-		if s.clusters[i].ID == id {
-			now := time.Now()
-			s.clusters[i].LastCheckedAt = now
-			s.clusters[i].Status = "connected"
-			return &TestResult{
-				OK:        true,
-				LatencyMS: 18,
-				Message:   fmt.Sprintf("集群 %s 连通正常，RBAC 权限校验通过", s.clusters[i].Name),
-				Details: []string{
-					fmt.Sprintf("API Server: %s (%s)", s.clusters[i].APIServer, s.clusters[i].K8sVersion),
-					"RBAC Check: apps/v1 Deployments (get, list, watch, create, patch) ✓",
-					"RBAC Check: batch/v1 Jobs (create, delete, logs) ✓",
-					"RBAC Check: networking.k8s.io/v1 Ingresses (get, patch) ✓",
-				},
-				CheckedAt: now,
-			}, nil
-		}
-	}
-	return nil, fmt.Errorf("cluster %d not found", id)
 }
 
 // --- Registries ---

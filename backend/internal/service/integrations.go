@@ -20,6 +20,8 @@ const controlPlaneStateKey = "control-plane-v1"
 
 // RuntimeStatus reports which real infrastructure engines are connected on the backend.
 type RuntimeStatus struct {
+	LocalRegistryHost string `json:"local_registry_host,omitempty"`
+
 	Mode              string `json:"mode"` // "live" or "local-mock"
 	PostgresConnected bool   `json:"postgres_connected"`
 	PostgresDSNMasked string `json:"postgres_dsn_masked,omitempty"`
@@ -94,7 +96,7 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		if snap.Apps == nil {
 			return errors.New("invalid control plane snapshot: missing apps")
 		}
-		secrets := snapshotSecrets{map[string]string{}, map[int64]string{}, map[int64]string{}}
+		secrets := snapshotSecrets{Webhooks: map[string]string{}, Registries: map[int64]string{}, Notifications: map[int64]string{}}
 		migrate := len(snap.WebhookSecrets) > 0
 		if snap.EncryptedSecrets != "" {
 			secrets, err = s.openSecrets(snap.EncryptedSecrets)
@@ -103,6 +105,23 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 			}
 		} else if snap.WebhookSecrets != nil {
 			secrets.Webhooks = snap.WebhookSecrets
+		}
+		if secrets.Clusters == nil {
+			secrets.Clusters = make(map[int64]string)
+		}
+		deployers := make(map[int64]*cd.K8sDeployer)
+		for i := range snap.Clusters {
+			c := &snap.Clusters[i]
+			c.Status, c.K8sVersion, c.NodeCount, c.LastCheckedAt = "unverified", "", 0, time.Time{}
+			if raw := secrets.Clusters[c.ID]; raw != "" {
+				d, server, err := cd.NewUploadedCluster(raw)
+				if err != nil || server != c.APIServer {
+					return fmt.Errorf("无法恢复集群 %q 的 kubeconfig", c.Name)
+				}
+				deployers[c.ID] = d
+			} else if c.ID != 1 {
+				c.AuthMasked = "未配置"
+			}
 		}
 		for code, app := range snap.Apps {
 			if app == nil {
@@ -160,6 +179,7 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		s.artifacts = snap.Artifacts
 		s.releases = snap.Releases
 		s.clusters = snap.Clusters
+		s.clusterSecrets, s.clusterDeployers = secrets.Clusters, deployers
 		s.registries = snap.Registries
 		s.gitCreds = snap.GitCreds
 		s.notifications = snap.Notifications
@@ -322,7 +342,7 @@ func (s *KubeDockService) AttachK8sDeployer(deployer *cd.K8sDeployer, version st
 	s.k8sVersion = version
 	s.k8sNodeCount = nodeCount
 	for i := range s.clusters {
-		if s.clusters[i].Environment == "dev" {
+		if s.clusters[i].ID == 1 && s.clusters[i].Name == localCluster && deployer != nil {
 			s.clusters[i].K8sVersion = version
 			s.clusters[i].NodeCount = nodeCount
 			s.clusters[i].Status = "connected"
@@ -342,12 +362,12 @@ func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	pgOK := s.store != nil
-	k8sOK := s.k8sDeployer != nil
+	k8sOK := s.k8sDeployer != nil || len(s.clusterDeployers) > 0
 	mode := "local-mock"
 	if pgOK || k8sOK {
 		mode = "live"
 	}
-	return RuntimeStatus{
+	return RuntimeStatus{LocalRegistryHost: setting("KUBEDOCK_LOCAL_REGISTRY_HOST", "localhost:5001"),
 		Mode:              mode,
 		PostgresConnected: pgOK,
 		PostgresDSNMasked: s.postgresDSNMasked,
@@ -360,7 +380,7 @@ func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
 }
 
 func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
-	encoded, err := s.sealSecrets(snapshotSecrets{s.webhookSecrets, s.registrySecrets, s.notifySecrets})
+	encoded, err := s.sealSecrets(snapshotSecrets{Webhooks: s.webhookSecrets, Registries: s.registrySecrets, Notifications: s.notifySecrets, Clusters: s.clusterSecrets})
 	if err != nil {
 		return nil, err
 	}
@@ -582,61 +602,6 @@ func (s *KubeDockService) BrowseRegistryTags(ctx context.Context, id int64, repo
 
 // --- Real Kubernetes client-go Operations ---
 
-func (s *KubeDockService) TestClusterLive(ctx context.Context, id int64) (*TestResult, error) {
-	s.mu.RLock()
-	var target *ClusterConfig
-	for i := range s.clusters {
-		if s.clusters[i].ID == id {
-			cp := s.clusters[i]
-			target = &cp
-			break
-		}
-	}
-	k8sLive := s.k8sDeployer != nil
-	s.mu.RUnlock()
-	if target == nil {
-		return nil, fmt.Errorf("cluster %d not found", id)
-	}
-
-	if k8sLive && (strings.Contains(target.APIServer, "127.0.0.1") || strings.Contains(target.APIServer, "localhost") || target.Environment == "dev") {
-		start := time.Now()
-		ver, nodes, err := cd.TestClusterConnection(ctx, "")
-		latency := int(time.Since(start).Milliseconds())
-		if err != nil {
-			return &TestResult{
-				OK:        false,
-				LatencyMS: latency,
-				Message:   fmt.Sprintf("连接本地 K8s 集群失败：%v", err),
-				Details:   []string{"请确认 OrbStack Kubernetes 已开启并且 ~/.kube/config 可用"},
-				CheckedAt: time.Now(),
-			}, nil
-		}
-		s.mu.Lock()
-		for i := range s.clusters {
-			if s.clusters[i].ID == id {
-				s.clusters[i].K8sVersion = ver
-				s.clusters[i].NodeCount = nodes
-				s.clusters[i].Status = "connected"
-				s.clusters[i].LastCheckedAt = time.Now()
-			}
-		}
-		s.persistAsyncLocked()
-		s.mu.Unlock()
-		return &TestResult{
-			OK:        true,
-			LatencyMS: latency,
-			Message:   fmt.Sprintf("真实 Kubernetes 集群 %s 连通成功（%s，%d Nodes）", target.Name, ver, nodes),
-			Details: []string{
-				fmt.Sprintf("ServerVersion: %s (client-go 实测)", ver),
-				fmt.Sprintf("Ready Nodes: %d", nodes),
-				"支持自动创建 Namespace、Deployment、Service、Ingress 及滚动/蓝绿/金丝雀发布 ✓",
-			},
-			CheckedAt: time.Now(),
-		}, nil
-	}
-	return s.TestCluster(id)
-}
-
 // DeployLiveToK8s executes a direct deployment (or artifact promotion) to an app environment,
 // using real client-go K8sDeployer when connected to a real Kubernetes cluster.
 func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode, image, actor string, strategyOverride cd.Strategy) (*LiveDeployResult, error) {
@@ -683,11 +648,21 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		s.mu.Unlock()
 		return nil, fmt.Errorf("环境 %s 当前已有进行中的发布任务，请稍候", envCode)
 	}
+	deployer, err := s.clusterLocked(env.Cluster, true)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	s.activeEnv[lockKey] = true
 
 	targetImage := strings.TrimSpace(image)
 	if targetImage == "" {
 		targetImage = env.CurrentImage
+	}
+	if s.mockImageLocked(appCode, targetImage) {
+		delete(s.activeEnv, lockKey)
+		s.mu.Unlock()
+		return nil, errors.New("不能发布 Mock 演练镜像")
 	}
 	strat := strategyOverride
 	if strat == "" {
@@ -701,13 +676,6 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 
 	relID := s.nextRelID
 	s.nextRelID++
-	deployer := s.cdDeployer
-	liveMode := false
-	if s.k8sDeployer != nil {
-		deployer = s.k8sDeployer
-		liveMode = true
-	}
-
 	spec := cd.DeploySpec{
 		ReleaseID:     relID,
 		AppCode:       app.Code,
@@ -751,12 +719,8 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 	env.CurrentImage = targetImage
 	env.ActiveColor = res.NewActiveColor
 	env.LiveYAML = res.RenderedYAML
-	executionMode := "mock"
-	if liveMode {
-		executionMode = "k8s_live"
-	}
 	rec := ReleaseRecord{
-		ExecutionMode: executionMode,
+		ExecutionMode: "k8s_live", Cluster: spec.ClusterName, Namespace: spec.Namespace,
 		ID:            relID,
 		AppCode:       app.Code,
 		Environment:   env.Code,
@@ -770,10 +734,7 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		CreatedAt:     time.Now(),
 	}
 	s.releases = append(s.releases, rec)
-	modeLabel := "Mock"
-	if liveMode {
-		modeLabel = "真实 K8s client-go"
-	}
+	modeLabel := "真实 K8s client-go"
 	s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", app.Code, env.Code), "allowed", fmt.Sprintf("[%s] 发布镜像 %s（策略 %s）成功", modeLabel, targetImage, strat))
 	s.persistReleaseAsyncLocked(rec)
 	s.persistAsyncLocked()
@@ -782,7 +743,7 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 	return &LiveDeployResult{
 		Release:  rec,
 		Logs:     logs,
-		LiveMode: liveMode,
+		LiveMode: true,
 	}, nil
 }
 
@@ -803,8 +764,11 @@ func (s *KubeDockService) GetEnvWorkloadStatus(ctx context.Context, appCode, env
 	replicas := env.Replicas
 	img := env.CurrentImage
 	color := env.ActiveColor
-	k8s := s.k8sDeployer
+	k8s, err := s.clusterLocked(env.Cluster, false)
 	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
 
 	if k8s != nil {
 		return k8s.GetWorkloadStatus(ctx, ns, appCode)
@@ -839,11 +803,10 @@ func (s *KubeDockService) GetEnvPodLogs(ctx context.Context, appCode, envCode, p
 		return "", fmt.Errorf("environment %q not found", envCode)
 	}
 	ns := env.Namespace
-	k8s := s.k8sDeployer
+	k8s, err := s.clusterLocked(env.Cluster, true)
 	s.mu.RUnlock()
-
-	if k8s == nil {
-		return "", errors.New("当前未连接真实 K8s 集群，无法读取实时 Pod 日志")
+	if err != nil {
+		return "", err
 	}
 	return k8s.GetPodLogs(ctx, ns, appCode, podName, tailLines)
 }
@@ -885,7 +848,7 @@ func (s *KubeDockService) TestNotificationLive(ctx context.Context, id int64) (*
 		Status:    "ok",
 		Actor:     "system",
 		Summary:   fmt.Sprintf("渠道「%s」(%s) 真实 Webhook HTTP 推送成功！", target.Name, target.Channel),
-		DetailURL: "http://localhost:3000/settings/notifications",
+		DetailURL: publicURL("/settings/notifications"),
 		Timestamp: time.Now(),
 	})
 	latency := int(time.Since(start).Milliseconds())

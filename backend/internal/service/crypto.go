@@ -13,6 +13,7 @@ import (
 )
 
 type snapshotSecrets struct {
+	Clusters      map[int64]string  `json:"clusters"`
 	Webhooks      map[string]string `json:"webhooks"`
 	Registries    map[int64]string  `json:"registries"`
 	Notifications map[int64]string  `json:"notifications"`

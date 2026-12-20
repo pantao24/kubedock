@@ -72,7 +72,7 @@ func (d *K8sDeployer) CaptureLiveEnvState(ctx context.Context, s DeploySpec) (*L
 		}
 		dep = x
 	}
-	state := &LiveAdoptedState{WorkloadName: name}
+	state := &LiveAdoptedState{WorkloadName: name, Replicas: 1}
 	if dep.Spec.Replicas != nil {
 		state.Replicas = *dep.Spec.Replicas
 	}
@@ -123,6 +123,80 @@ func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*D
 		dep = x
 	}
 	add := func(f, l, w, a, sev, sum string) { r.Drifts = append(r.Drifts, DriftItem{f, l, w, a, sev, sum}) }
+	service, e := d.client.CoreV1().Services(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
+	if e != nil && !errors.IsNotFound(e) {
+		return nil, e
+	}
+	if errors.IsNotFound(e) {
+		service = nil
+	}
+	app := s.AppCode
+	if app == "" {
+		app = s.WorkloadName
+	}
+	want := stableSelector(app)
+	if s.Strategy == StrategyBlueGreen && s.ActiveColor != "" {
+		want = map[string]string{"app": app, "color": s.ActiveColor}
+	}
+	if service == nil {
+		add("service", "主服务", "Service 存在", "缺失", "critical", "线上主 Service 不存在")
+	} else {
+		status := "Healthy"
+		if !maps.Equal(service.Spec.Selector, want) {
+			add("service_selector", "流量选择器", labels.Set(want).String(), labels.Set(service.Spec.Selector).String(), "critical", "主 Service 未指向期望版本")
+			status = "OutOfSync"
+		}
+		if len(service.Spec.Ports) == 0 || service.Spec.Ports[0].Port != 80 {
+			actual := "缺失"
+			if len(service.Spec.Ports) > 0 {
+				actual = fmt.Sprint(service.Spec.Ports[0].Port)
+			}
+			add("service_port", "主服务端口", "80", actual, "critical", "主 Service 未在 80 端口提供服务")
+			status = "OutOfSync"
+		}
+		if s.Manifest.Port > 0 {
+			actual := "未设置"
+			if len(service.Spec.Ports) > 0 {
+				actual = service.Spec.Ports[0].TargetPort.String()
+			}
+			if actual != fmt.Sprint(s.Manifest.Port) {
+				add("service_target_port", "服务目标端口", fmt.Sprint(s.Manifest.Port), actual, "critical", "主 Service 目标端口与平台期望不一致")
+				status = "OutOfSync"
+			}
+		}
+		detail := service.Spec.ClusterIP
+		if len(service.Spec.Ports) > 0 {
+			detail += fmt.Sprintf(":%d", service.Spec.Ports[0].Port)
+		}
+		r.Resources = append(r.Resources, ResourceNode{ID: "service/" + service.Name, Kind: "Service", Name: service.Name, Namespace: s.Namespace, Status: status, Detail: detail})
+	}
+	if s.Manifest.EnableIngress && s.Manifest.IngressHost != "" {
+		ing, e := d.client.NetworkingV1().Ingresses(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
+		if errors.IsNotFound(e) {
+			add("ingress_host", "Ingress 域名", s.Manifest.IngressHost, "Ingress 缺失", "warning", "线上 Ingress 不存在")
+		} else if e != nil {
+			return nil, e
+		} else {
+			host := ""
+			if len(ing.Spec.Rules) > 0 {
+				host = ing.Spec.Rules[0].Host
+			}
+			if host != s.Manifest.IngressHost {
+				add("ingress_host", "Ingress 域名", s.Manifest.IngressHost, host, "warning", "线上 Ingress 域名与平台期望不一致")
+			}
+			r.Resources = append([]ResourceNode{{ID: "ingress/" + ing.Name, Kind: "Ingress", Name: ing.Name, Namespace: s.Namespace, Status: "Healthy", Detail: host}}, r.Resources...)
+		}
+	}
+	if !s.Manifest.EnableIngress {
+		ing, err := d.client.NetworkingV1().Ingresses(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
+		if err != nil && !errors.IsNotFound(err) {
+			return nil, err
+		}
+		if err == nil && ing.Labels[labelManagedBy] == labelManagedByValue && ing.Labels["app"] == app {
+			add("ingress", "外部访问", "关闭", ing.Name, "critical", "平台已关闭外部访问，集群仍存在受管 Ingress")
+			r.Resources = append(r.Resources, ResourceNode{ID: "ingress/" + ing.Name, Kind: "Ingress", Name: ing.Name, Namespace: s.Namespace, Status: "OutOfSync"})
+		}
+	}
 	if dep == nil {
 		r.SyncStatus = "Missing"
 		add("workload", "工作负载", "Deployment 存在", "缺失", "critical", "线上集群中未找到目标 Deployment，需要同步部署")
@@ -130,7 +204,7 @@ func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*D
 		return r, nil
 	}
 	r.WorkloadName = name
-	actualRep := int32(0)
+	actualRep := int32(1)
 	if dep.Spec.Replicas != nil {
 		actualRep = *dep.Spec.Replicas
 	}
@@ -173,51 +247,22 @@ func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*D
 	if e != nil {
 		return nil, e
 	}
-	service, e := d.client.CoreV1().Services(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
-	if e != nil && !errors.IsNotFound(e) {
-		return nil, e
-	}
-	if errors.IsNotFound(e) {
-		service = nil
-	}
-	app := s.AppCode
-	if app == "" {
-		app = s.WorkloadName
-	}
-	want := stableSelector(app)
-	if s.Strategy == StrategyBlueGreen && s.ActiveColor != "" {
-		want = map[string]string{"app": app, "color": s.ActiveColor}
-	}
-	if service == nil {
-		add("service", "主服务", "Service 存在", "缺失", "critical", "线上主 Service 不存在")
-	} else {
-		status := "Healthy"
-		if !maps.Equal(service.Spec.Selector, want) {
-			add("service_selector", "流量选择器", labels.Set(want).String(), labels.Set(service.Spec.Selector).String(), "critical", "主 Service 未指向期望版本")
-			status = "OutOfSync"
-		}
-		if s.Manifest.Port > 0 {
-			actual := "未设置"
-			if len(service.Spec.Ports) > 0 {
-				actual = service.Spec.Ports[0].TargetPort.String()
-			}
-			if actual != fmt.Sprint(s.Manifest.Port) {
-				add("service_target_port", "服务目标端口", fmt.Sprint(s.Manifest.Port), actual, "critical", "主 Service 目标端口与平台期望不一致")
-				status = "OutOfSync"
-			}
-		}
-		detail := service.Spec.ClusterIP
-		if len(service.Spec.Ports) > 0 {
-			detail += fmt.Sprintf(":%d", service.Spec.Ports[0].Port)
-		}
-		r.Resources = append(r.Resources, ResourceNode{ID: "service/" + service.Name, Kind: "Service", Name: service.Name, Namespace: s.Namespace, Status: status, Detail: detail})
-	}
 	parent := ""
 	if service != nil {
 		parent = "service/" + service.Name
 	}
 	ready := dep.Status.ReadyReplicas
 	dstatus := "Synced"
+	if !s.Manifest.EnableIngress {
+		ing, err := d.client.NetworkingV1().Ingresses(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
+		if err != nil && !errors.IsNotFound(err) {
+			return nil, err
+		}
+		if err == nil && ing.Labels[labelManagedBy] == labelManagedByValue && ing.Labels["app"] == app {
+			add("ingress", "外部访问", "关闭", ing.Name, "critical", "平台已关闭外部访问，集群仍存在受管 Ingress")
+			r.Resources = append(r.Resources, ResourceNode{ID: "ingress/" + ing.Name, Kind: "Ingress", Name: ing.Name, Namespace: s.Namespace, Status: "OutOfSync"})
+		}
+	}
 	if len(r.Drifts) > 0 {
 		dstatus = "OutOfSync"
 	}
@@ -236,23 +281,6 @@ func (d *K8sDeployer) InspectDriftAndTree(ctx context.Context, s DeploySpec) (*D
 			status = "Healthy"
 		}
 		r.Resources = append(r.Resources, ResourceNode{ID: "pod/" + p.Name, Kind: "Pod", Name: p.Name, Namespace: s.Namespace, Status: status, Detail: fmt.Sprintf("%s · %s · %d restarts", p.Status.Phase, p.Spec.NodeName, sum), ParentID: "deployment/" + dep.Name})
-	}
-	if s.Manifest.EnableIngress && s.Manifest.IngressHost != "" {
-		ing, e := d.client.NetworkingV1().Ingresses(s.Namespace).Get(ctx, s.WorkloadName, metav1.GetOptions{})
-		if errors.IsNotFound(e) {
-			add("ingress_host", "Ingress 域名", s.Manifest.IngressHost, "Ingress 缺失", "warning", "线上 Ingress 不存在")
-		} else if e != nil {
-			return nil, e
-		} else {
-			host := ""
-			if len(ing.Spec.Rules) > 0 {
-				host = ing.Spec.Rules[0].Host
-			}
-			if host != s.Manifest.IngressHost {
-				add("ingress_host", "Ingress 域名", s.Manifest.IngressHost, host, "warning", "线上 Ingress 域名与平台期望不一致")
-			}
-			r.Resources = append([]ResourceNode{{ID: "ingress/" + ing.Name, Kind: "Ingress", Name: ing.Name, Namespace: s.Namespace, Status: "Healthy", Detail: host}}, r.Resources...)
-		}
 	}
 	if len(r.Drifts) > 0 {
 		r.SyncStatus = "OutOfSync"

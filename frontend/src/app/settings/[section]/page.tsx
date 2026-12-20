@@ -80,7 +80,7 @@ export default function SettingsSectionPage() {
   // Add Cluster Form
   const [cName, setCName] = useState("k8s-staging-cluster");
   const [cEnv, setCEnv] = useState("staging");
-  const [cServer, setCServer] = useState("https://k8s-staging.internal:6443");
+  const [cServer, setCServer] = useState("");
   const [cKubeconfig, setCKubeconfig] = useState("");
 
   // Add Registry Form
@@ -133,7 +133,7 @@ export default function SettingsSectionPage() {
     setTestBanner(null);
     const res = await apiFetch(url, { method: "POST" });
     const data = await res.json().catch(() => ({}));
-    if (res.ok) setTestBanner(data);
+    if (res.ok) { setTestBanner(data); await loadAll(); }
     else setErrorBanner(data.error || "测试失败，请核对权限。");
   };
 
@@ -618,6 +618,7 @@ export default function SettingsSectionPage() {
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs text-slate-300">K8s API Server 地址</label>
                 <input
+                  placeholder="留空时读取 kubeconfig 当前上下文"
                   value={cServer}
                   onChange={(e) => setCServer(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
@@ -669,14 +670,13 @@ export default function SettingsSectionPage() {
                     </div>
                     <div className="mt-1 font-mono text-xs text-slate-400">{c.api_server}</div>
                   </div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] text-emerald-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                    已连通
+                  <span className={`rounded-full px-2.5 py-0.5 text-xs ${c.status === "connected" ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
+                    {c.status === "connected" ? "已连通" : c.status === "warning" ? "连接失败" : "未验证"}
                   </span>
                 </div>
                 <div className="mt-3 space-y-1 text-xs text-slate-400">
                   <div>
-                    版本：{c.k8s_version} · 节点数：{c.node_count} Nodes
+                    版本：{c.k8s_version || "未知"} · 节点数：{c.node_count || "未知"}
                   </div>
                   <div className="font-mono text-[11px] text-slate-500">凭据：{c.auth_masked}</div>
                 </div>
@@ -686,7 +686,7 @@ export default function SettingsSectionPage() {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
                   >
                     <Wifi className="h-3.5 w-3.5" />
-                    测试连通性与 RBAC
+                    测试集群连通性
                   </button>
                   <button
                     onClick={() => handleDelete(`${API_BASE}/clusters/${c.id}`)}

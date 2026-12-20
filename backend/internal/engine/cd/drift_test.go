@@ -42,7 +42,7 @@ func TestInspectDriftChangedAndMissing(t *testing.T) {
 func TestInspectBlueGreenActiveDeployment(t *testing.T) {
 	rep := int32(1)
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "api-green", Namespace: "ns"}, Spec: appsv1.DeploymentSpec{Replicas: &rep, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}}, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: "img"}}}}}}
-	r, e := NewK8sDeployerFromClient(fake.NewSimpleClientset(dep, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "ns"}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "api", "color": "green"}}}), 0, true).InspectDriftAndTree(context.Background(), DeploySpec{Namespace: "ns", WorkloadName: "api", Image: "img", Replicas: 1, Strategy: StrategyBlueGreen, ActiveColor: "green"})
+	r, e := NewK8sDeployerFromClient(fake.NewSimpleClientset(dep, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "ns"}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "api", "color": "green"}, Ports: []corev1.ServicePort{{Port: 80}}}}), 0, true).InspectDriftAndTree(context.Background(), DeploySpec{Namespace: "ns", WorkloadName: "api", Image: "img", Replicas: 1, Strategy: StrategyBlueGreen, ActiveColor: "green"})
 	if e != nil || r.SyncStatus != "Synced" || r.WorkloadName != "api-green" {
 		t.Fatalf("report=%+v err=%v", r, e)
 	}
@@ -59,5 +59,42 @@ func TestCaptureLiveEnvState(t *testing.T) {
 	}
 	if _, e = NewK8sDeployerFromClient(fake.NewSimpleClientset(), 0, true).CaptureLiveEnvState(context.Background(), DeploySpec{Namespace: "ns", WorkloadName: "missing"}); e == nil {
 		t.Fatal("expected missing Deployment error")
+	}
+}
+
+func TestTrafficAndDanglingIngressDrift(t *testing.T) {
+	meta := metav1.ObjectMeta{Name: "api", Namespace: "ns"}
+	svc := &corev1.Service{ObjectMeta: meta, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "api", "color": "blue"}, Ports: []corev1.ServicePort{{Port: 8081}}}}
+	ing := &netv1.Ingress{ObjectMeta: meta}
+	ing.Labels = map[string]string{"app": "api", labelManagedBy: labelManagedByValue}
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "api-green", Namespace: "ns"}}
+	client := fake.NewSimpleClientset(svc, ing, dep)
+	d := NewK8sDeployerFromClient(client, 0, true)
+	spec := DeploySpec{Namespace: "ns", WorkloadName: "api", Strategy: StrategyBlueGreen, ActiveColor: "green", Manifest: ManifestConfig{Port: 8080}}
+	report, err := d.InspectDriftAndTree(t.Context(), spec)
+	if err != nil || report.SyncStatus != "OutOfSync" {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+	fields := map[string]bool{}
+	for _, item := range report.Drifts {
+		fields[item.Field] = true
+	}
+	for _, key := range []string{"service_selector", "service_port", "service_target_port", "ingress"} {
+		if !fields[key] {
+			t.Errorf("missing %s", key)
+		}
+	}
+	ing.Labels = nil
+	if _, err = client.NetworkingV1().Ingresses("ns").Update(t.Context(), ing, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	report, err = d.InspectDriftAndTree(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range report.Drifts {
+		if item.Field == "ingress" {
+			t.Fatal("claimed an unrelated ingress")
+		}
 	}
 }

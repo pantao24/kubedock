@@ -98,7 +98,7 @@ func ParseAndVerify(provider string, h http.Header, body []byte, secret string) 
 	}
 	e.Branch = strings.TrimPrefix(v.Ref, "refs/heads/")
 	e.Commit = v.After
-	if v.HeadCommit.ID != "" {
+	if e.Commit == "" {
 		e.Commit = v.HeadCommit.ID
 	}
 	e.CommitMessage = v.HeadCommit.Message

@@ -282,7 +282,7 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 
 	if spec.StepType == "kaniko_build" && strings.Contains(strings.ToLower(image), "kaniko") {
 		container.Args = BuildKanikoArgs(spec)
-		if spec.UseRealKaniko && spec.DockerfileContent != "" {
+		if spec.UseRealKaniko {
 			container.VolumeMounts = []corev1.VolumeMount{{Name: "workspace", MountPath: "/workspace"}}
 		}
 	} else {
@@ -295,39 +295,26 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 
 	var initContainers []corev1.Container
 	var volumes []corev1.Volume
-	if spec.StepType == "kaniko_build" && strings.Contains(strings.ToLower(image), "kaniko") && spec.UseRealKaniko && spec.DockerfileContent != "" {
-		initContainers = []corev1.Container{
-			{
-				Name:            "prepare-context",
-				Image:           defaultRunnerImage,
-				ImagePullPolicy: corev1.PullIfNotPresent,
-				Command:         []string{"sh", "-c", "cp -L /context-src/* /workspace/ && chmod 644 /workspace/*"},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: "build-context", MountPath: "/context-src", ReadOnly: true},
-					{Name: "workspace", MountPath: "/workspace"},
-				},
-			},
-		}
-		volumes = []corev1.Volume{
-			{Name: "build-context", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: jobName + "-context"}}}},
-			{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		}
+	if spec.UseRealKaniko {
+		initContainers, volumes = prepareContext(spec, jobName)
 	}
-
+	container.Resources = stepResources()
+	deadline := jobDeadlineSeconds()
+	automount := false
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
 			Namespace: ns,
 			Labels:    labels,
 		},
-		Spec: batchv1.JobSpec{
+		Spec: batchv1.JobSpec{ActiveDeadlineSeconds: &deadline,
 			BackoffLimit:            &backoffLimit,
 			TTLSecondsAfterFinished: &ttlSeconds,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: labels,
 				},
-				Spec: corev1.PodSpec{
+				Spec: corev1.PodSpec{AutomountServiceAccountToken: &automount,
 					RestartPolicy:  corev1.RestartPolicyNever,
 					InitContainers: initContainers,
 					Containers:     []corev1.Container{container},
@@ -378,14 +365,14 @@ func buildStepShellScript(spec StepSpec) string {
 	case spec.StepKey == "unit-test":
 		b.WriteString("echo \"[unit-test] Running isolated pod verification checks...\"\n")
 		b.WriteString("echo \"[unit-test] Branch=${KUBEDOCK_BRANCH:-main} Commit=${KUBEDOCK_COMMIT:-HEAD}\"\n")
-		b.WriteString("echo \"[unit-test] All unit test suites passed inside K8s Job pod.\"\n")
+		b.WriteString("echo \"[unit-test] Pod verification only. Repository tests were not executed.\"\n")
 	case spec.StepKey == "lint":
-		b.WriteString("echo \"[lint] Running static analysis checks...\"\n")
-		b.WriteString("echo \"[lint] Checked workspace cleanly with 0 issues.\"\n")
+		b.WriteString("echo \"[lint] Checking the isolated pod environment...\"\n")
+		b.WriteString("echo \"[lint] No repository linter configured.\"\n")
 	case spec.StepType == "kaniko_build" || spec.StepKey == "kaniko-build":
 		b.WriteString("echo \"[kaniko] Dockerfile=${KUBEDOCK_DOCKERFILE:-Dockerfile} Target=${KUBEDOCK_TARGET_TAG:-n/a}\"\n")
 		b.WriteString("echo \"[kaniko] Prepared executor flags: ${KUBEDOCK_KANIKO_ARGS:-}\"\n")
-		b.WriteString("echo \"[kaniko] Build & artifact verification completed in K8s Job pod.\"\n")
+		b.WriteString("echo \"[kaniko] Existing image selected. No build or push performed.\"\n")
 	default:
 		b.WriteString("echo \"[step] Running custom step workload in K8s Job pod...\"\n")
 	}
@@ -465,12 +452,28 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 		return err
 	}
 
+	if spec.UseRealKaniko {
+		if err := validateContext(spec); err != nil {
+			return err
+		}
+		if IsDemoRepository(spec.Repository) {
+			emitLog(LogEntry{Level: "info", Message: "[demo-context] 示例仓库使用内置 nginx Dockerfile，不检出 Git 源码"})
+		} else {
+			emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[git-context] %s branch=%s commit=%s", SanitizeRepository(spec.Repository), spec.Branch, spec.Commit)})
+		}
+	}
 	if err := r.EnsureNamespace(ctx); err != nil {
 		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-job] Failed to ensure namespace %s: %v", r.namespace, err)})
 		return err
 	}
 
 	jobSpec := r.BuildJobSpec(spec)
+	createdJob, err := r.client.BatchV1().Jobs(r.namespace).Create(ctx, jobSpec, metav1.CreateOptions{})
+	if err != nil {
+		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-job] Failed to create Job %s/%s: %v", r.namespace, jobSpec.Name, err)})
+		return fmt.Errorf("create job %s/%s: %w", r.namespace, jobSpec.Name, err)
+	}
+
 	contextName := jobSpec.Name + "-context"
 	if spec.UseRealKaniko && spec.DockerfileContent != "" {
 		files := map[string]string{"Dockerfile": spec.DockerfileContent}
@@ -478,21 +481,18 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 			files[strings.TrimLeft(k, "/")] = v
 		}
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: contextName, Namespace: r.namespace, Labels: map[string]string{jobManagedByLabel: managedByValue, labelRunID: strconv.FormatInt(spec.RunID, 10)}}, Data: files}
-		if _, err := r.client.CoreV1().ConfigMaps(r.namespace).Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+		cm.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: createdJob.Name, UID: createdJob.UID}}
+		created, err := r.client.CoreV1().ConfigMaps(r.namespace).Create(ctx, cm, metav1.CreateOptions{})
+		if err != nil {
+			r.deleteJobOnCancel(createdJob.Name, emitLog)
 			return fmt.Errorf("create build context configmap: %w", err)
 		}
 		defer func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = r.client.CoreV1().ConfigMaps(r.namespace).Delete(cleanupCtx, contextName, metav1.DeleteOptions{})
+			_ = r.client.CoreV1().ConfigMaps(r.namespace).Delete(cleanupCtx, contextName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &created.UID}})
 		}()
 	}
-	createdJob, err := r.client.BatchV1().Jobs(r.namespace).Create(ctx, jobSpec, metav1.CreateOptions{})
-	if err != nil {
-		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-job] Failed to create Job %s/%s: %v", r.namespace, jobSpec.Name, err)})
-		return fmt.Errorf("create job %s/%s: %w", r.namespace, jobSpec.Name, err)
-	}
-
 	jobName := createdJob.Name
 	image := ""
 	if len(createdJob.Spec.Template.Spec.Containers) > 0 {
@@ -506,6 +506,9 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 
+	streamCtx, stopStream := context.WithCancel(ctx)
+	defer stopStream()
+	var logs <-chan LogEntry
 	logsStreamed := false
 	lastPendingWarn := ""
 
@@ -542,33 +545,14 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 						Level:   "info",
 						Message: fmt.Sprintf("[k8s-job] Pod %s/%s entered %s — streaming container logs", r.namespace, pod.Name, pod.Status.Phase),
 					})
-					streamErr := r.streamPodLogs(ctx, pod.Name, emitLog)
-					if ctxErr := ctx.Err(); ctxErr != nil {
-						r.deleteJobOnCancel(jobName, emitLog)
-						return ctxErr
-					}
-					if streamErr == nil {
-						logsStreamed = true
-					} else if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-						emitLog(LogEntry{
-							Level:   "warn",
-							Message: fmt.Sprintf("[k8s-job] Log stream warning for %s/%s: %v", r.namespace, pod.Name, streamErr),
-						})
-						logsStreamed = true
-					}
-
-					// Re-fetch Job immediately after log stream finishes to observe terminal status promptly.
-					if refreshed, refreshErr := r.client.BatchV1().Jobs(r.namespace).Get(ctx, jobName, metav1.GetOptions{}); refreshErr == nil {
-						curJob = refreshed
-					}
+					logs = r.logChannel(streamCtx, pod.Name)
+					logsStreamed = true
 				}
 			}
 		}
 
 		if curJob.Status.Succeeded > 0 {
-			if !r.skipLogStream && !logsStreamed {
-				r.tryFinalLogFlush(ctx, jobName, emitLog)
-			}
+			drainLogs(ctx, logs, emitLog)
 			emitLog(LogEntry{
 				Level:   "info",
 				Message: fmt.Sprintf("[k8s-job] Job %s/%s succeeded", r.namespace, jobName),
@@ -577,9 +561,7 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 		}
 
 		if isJobFailed(curJob) {
-			if !r.skipLogStream && !logsStreamed {
-				r.tryFinalLogFlush(ctx, jobName, emitLog)
-			}
+			drainLogs(ctx, logs, emitLog)
 			failErr := r.describeJobFailure(ctx, jobName, curJob)
 			emitLog(LogEntry{
 				Level:   "error",
@@ -588,11 +570,21 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 			return failErr
 		}
 
-		select {
-		case <-ctx.Done():
-			r.deleteJobOnCancel(jobName, emitLog)
-			return ctx.Err()
-		case <-ticker.C:
+	waitForPoll:
+		for {
+			select {
+			case <-ctx.Done():
+				r.deleteJobOnCancel(jobName, emitLog)
+				return ctx.Err()
+			case <-ticker.C:
+				break waitForPoll
+			case line, ok := <-logs:
+				if !ok {
+					logs = nil
+					continue
+				}
+				emitLog(line)
+			}
 		}
 	}
 }
@@ -640,13 +632,18 @@ func (r *K8sJobRunner) findJobPod(ctx context.Context, jobName string) (*corev1.
 
 func (r *K8sJobRunner) streamPodLogs(ctx context.Context, podName string, emitLog func(LogEntry)) error {
 	req := r.client.CoreV1().Pods(r.namespace).GetLogs(podName, &corev1.PodLogOptions{
-		Follow: true,
+		Follow: true, Container: "step",
 	})
 	stream, err := req.Stream(ctx)
 	if err != nil {
 		return err
 	}
-	defer stream.Close()
+	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+	defer func() {
+		if stop() {
+			_ = stream.Close()
+		}
+	}()
 
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLogLineBytes)
@@ -659,15 +656,43 @@ func (r *K8sJobRunner) streamPodLogs(ctx context.Context, podName string, emitLo
 	return scanner.Err()
 }
 
-func (r *K8sJobRunner) tryFinalLogFlush(ctx context.Context, jobName string, emitLog func(LogEntry)) {
-	pod, err := r.findJobPod(ctx, jobName)
-	if err != nil || pod == nil {
+// The poller owns the callback; a stalled log connection cannot stall Job status.
+func (r *K8sJobRunner) logChannel(ctx context.Context, pod string) <-chan LogEntry {
+	ch := make(chan LogEntry, 64)
+	go func() {
+		defer close(ch)
+		send := func(line LogEntry) {
+			select {
+			case ch <- line:
+			case <-ctx.Done():
+			}
+		}
+		if err := r.streamPodLogs(ctx, pod, send); err != nil && ctx.Err() == nil {
+			send(LogEntry{Level: "warn", Message: fmt.Sprintf("[k8s-job] log stream %s: %v", pod, err)})
+		}
+	}()
+	return ch
+}
+
+func drainLogs(ctx context.Context, logs <-chan LogEntry, emit func(LogEntry)) {
+	if logs == nil {
 		return
 	}
-	if pod.Status.Phase == corev1.PodPending {
-		return
+	grace := time.NewTimer(250 * time.Millisecond)
+	defer grace.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-grace.C:
+			return
+		case line, ok := <-logs:
+			if !ok {
+				return
+			}
+			emit(line)
+		}
 	}
-	_ = r.streamPodLogs(ctx, pod.Name, emitLog)
 }
 
 func isJobFailed(job *batchv1.Job) bool {
@@ -686,7 +711,7 @@ func isJobFailed(job *batchv1.Job) bool {
 }
 
 func podWaitingReason(pod *corev1.Pod) string {
-	for _, cs := range pod.Status.ContainerStatuses {
+	for _, cs := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
 		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
 			if cs.State.Waiting.Message != "" {
 				return fmt.Sprintf("%s: %s", cs.State.Waiting.Reason, cs.State.Waiting.Message)
@@ -699,8 +724,8 @@ func podWaitingReason(pod *corev1.Pod) string {
 
 func (r *K8sJobRunner) describeJobFailure(ctx context.Context, jobName string, job *batchv1.Job) error {
 	if pod, err := r.findJobPod(ctx, jobName); err == nil && pod != nil {
-		for _, cs := range pod.Status.ContainerStatuses {
-			if term := cs.State.Terminated; term != nil {
+		for _, cs := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
+			if term := cs.State.Terminated; term != nil && term.ExitCode != 0 {
 				reason := term.Reason
 				if reason == "" {
 					reason = "Error"

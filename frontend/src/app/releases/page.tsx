@@ -1,5 +1,7 @@
 "use client";
 
+import ExecutionModeBadge from "@/components/ExecutionModeBadge";
+
 import { apiFetch, rollbackRelease } from "@/lib/api";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
@@ -170,8 +172,9 @@ function ReleasesListContent() {
                       {rel.app_code}
                     </Link>
                     <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
-                      {rel.environment}
+                      {rel.environment}{rel.cluster && ` · ${rel.cluster} / ${rel.namespace}`}
                     </span>
+                    <ExecutionModeBadge mode={rel.execution_mode} />
                     <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-xs text-indigo-300">
                       {STRATEGY_META[rel.strategy]?.short || rel.strategy}
                     </span>

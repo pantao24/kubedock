@@ -1,5 +1,7 @@
 "use client";
 
+import ExecutionModeBadge from "@/components/ExecutionModeBadge";
+
 import { apiFetch } from "@/lib/api";
 
 import React, { useEffect, useRef, useState } from "react";
@@ -259,17 +261,13 @@ export default function RunDetailPage() {
               <span className="rounded-full border border-sky-500/30 bg-sky-500/15 px-3 py-0.5 text-xs font-medium text-sky-300">
                 {run.status}
               </span>
-              {run.execution_mode === "k8s_live" && (
-                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
-                  ☸️ 真实 K8s Job 执行模式
-                </span>
-              )}
+              <ExecutionModeBadge mode={run.execution_mode} />
               <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs text-indigo-300">
                 生产策略：{STRATEGY_META[run.strategy]?.name || run.strategy}
               </span>
             </div>
             <p className="mt-1.5 font-mono text-xs text-slate-400">
-              分支：{run.branch} · Commit：{run.commit}
+              分支：{run.branch} · Commit：{run.commit || "未指定"} {run.artifact?.build_context === "demo-context" && "· 示例构建上下文"}
               {run.artifact ? ` · 制品镜像：${run.artifact.full_image}` : ""}
             </p>
           </div>

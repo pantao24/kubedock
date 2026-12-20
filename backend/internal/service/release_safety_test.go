@@ -139,6 +139,9 @@ func TestProdGuardrailsAtDeployment(t *testing.T) {
 
 func TestRollbackAuthorizationLockAndReleaseMode(t *testing.T) {
 	svc := newTestService()
+	// Bind the test release explicitly to the real client. Seed releases are previews.
+	svc.releases[0].ExecutionMode = "k8s_live"
+	findEnv(svc.apps["order-api"], "prod").Cluster = localCluster
 	target := svc.releases[0]
 	for _, actor := range []string{"auditor", "xiaoming"} {
 		if _, err := svc.RollbackRelease(target.ID, actor); err == nil {

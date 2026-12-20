@@ -181,7 +181,11 @@ func (s *KubeDockService) handleGitWebhook(provider, code string, h http.Header,
 	s.mu.Unlock()
 	var run *PipelineRun
 	if err == nil && trigger {
-		run, err = s.triggerRun(code, e.Branch, cd.StrategyBlueGreen, mode, "", simulator, simulator == "")
+		commit := e.Commit
+		if simulator != "" {
+			commit = ""
+		}
+		run, err = s.triggerRun(code, e.Branch, cd.StrategyBlueGreen, mode, "", simulator, simulator == "", commit)
 		if err == nil {
 			d.Status, d.Message = "triggered", "pipeline run triggered"
 			d.RunID, d.RunNumber = run.ID, run.RunNumber
@@ -215,7 +219,7 @@ func (s *KubeDockService) SimulateAppWebhook(code, provider, branch, message, mo
 		s.mu.Unlock()
 		return WebhookDelivery{}, nil, fmt.Errorf("权限不足，无法模拟该应用的 Webhook")
 	}
-	if (mode == "k8s_kaniko" || mode == "k8s_live") && (s.k8sCIRunner == nil || s.k8sDeployer == nil) {
+	if (mode == "k8s_kaniko" || mode == "k8s_live") && s.k8sCIRunner == nil {
 		s.mu.Unlock()
 		return WebhookDelivery{}, nil, fmt.Errorf("当前未连接真实 K8s 集群")
 	}

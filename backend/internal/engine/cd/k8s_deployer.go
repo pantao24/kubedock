@@ -311,7 +311,7 @@ func (d *K8sDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func(
 		namespace = "default"
 	}
 	replicas := spec.Replicas
-	if replicas <= 0 {
+	if replicas < 0 {
 		replicas = 2
 	}
 	spec.WorkloadName = name
@@ -378,6 +378,11 @@ func (d *K8sDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func(
 		}
 	}
 
+	if !manifest.EnableIngress {
+		if err := deleteManaged(ctx, d.client.NetworkingV1().Ingresses(namespace), name, appLabel); err != nil {
+			return nil, fmt.Errorf("清理已禁用的 Ingress: %w", err)
+		}
+	}
 	return &DeployResult{
 		NewActiveColor: nextColor,
 		RenderedYAML:   RenderDeploymentYAML(spec, nextColor),

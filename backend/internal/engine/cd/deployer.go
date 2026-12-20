@@ -136,7 +136,7 @@ func RenderDeploymentYAML(spec DeploySpec, targetColor string) string {
 		routingLabel = "color: " + targetColor
 	}
 	replicas := spec.Replicas
-	if replicas <= 0 {
+	if replicas < 0 {
 		replicas = 2
 	}
 

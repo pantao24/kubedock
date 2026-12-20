@@ -1,5 +1,7 @@
 "use client";
 
+import ExecutionModeBadge from "@/components/ExecutionModeBadge";
+
 import { apiFetch } from "@/lib/api";
 
 import React, { useEffect, useState } from "react";
@@ -49,7 +51,7 @@ export default function TriggerRunModal({
     app.environments.find((e) => e.code === "prod")?.strategy || "blue_green"
   );
   const [execMode, setExecMode] = useState<"k8s_live" | "k8s_kaniko" | "mock">(
-    runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock"
+    "mock"
   );
   const [pipelineImage, setPipelineImage] = useState(defaultImage || "nginx:1.27-alpine");
 
@@ -79,26 +81,32 @@ export default function TriggerRunModal({
       setDirectImage(defaultImage);
       setPipelineImage(defaultImage);
     }
-    setExecMode(runtimeStatus?.k8s_ci_ready ? "k8s_live" : "mock");
+    setExecMode("mock");
     setError("");
     setDirectLogs([]);
-  }, [open, defaultTab, defaultEnvCode, defaultImage, app, runtimeStatus?.k8s_ci_ready]);
+  }, [open, defaultTab, defaultEnvCode, defaultImage, app.code, app.default_branch, app.environments]);
 
   if (!open) return null;
+
+  const steps = app.pipeline_steps || [];
+  const needsCI = steps.some((s) => s.type === "container" || s.type === "kaniko_build");
+  const canRunLive = (!needsCI || runtimeStatus?.k8s_ci_ready) && runtimeStatus?.k8s_connected;
+  const targets = modeTab === "direct" ? [envCode] : Array.from(new Set(
+    steps.filter((s) => s.type === "k8s_deploy").map((s) => s.config?.env || "dev")
+  ));
 
   const handleRunPipeline = async () => {
     setSubmitting(true);
     setError("");
     try {
-      const effectiveMode = execMode !== "mock" && runtimeStatus?.k8s_connected ? execMode : "mock";
       const res = await apiFetch(`${API_BASE}/apps/${encodeURIComponent(app.code)}/runs`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...actorHeaders() },
         body: JSON.stringify({
           branch,
           strategy: prodStrategy,
-          mode: effectiveMode,
-          target_image: effectiveMode === "k8s_live" ? pipelineImage : undefined,
+          mode: execMode,
+          target_image: execMode === "k8s_live" ? pipelineImage : undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -112,6 +120,8 @@ export default function TriggerRunModal({
       if (data.id) {
         router.push(`/runs/${data.id}`);
       }
+    } catch {
+      setError("请求中断，请先核对运行或发布记录，避免重复提交。");
     } finally {
       setSubmitting(false);
     }
@@ -142,6 +152,8 @@ export default function TriggerRunModal({
       setDirectLogs(data.logs || []);
       await refreshGovernance();
       if (onDeployed) await onDeployed();
+    } catch {
+      setError("请求中断，请先核对运行或发布记录，避免重复提交。");
     } finally {
       setSubmitting(false);
     }
@@ -202,6 +214,17 @@ export default function TriggerRunModal({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto p-6">
+          <div className="space-y-2 rounded-xl border border-slate-700 p-3 text-xs text-slate-300">
+            <div className="flex items-center gap-2">
+              <ExecutionModeBadge mode={modeTab === "direct" ? "k8s_live" : execMode} />
+              {modeTab === "pipeline" && execMode === "mock" ? "仅演练，不修改集群及环境配置" : "将操作以下真实目标"}
+            </div>
+            {targets.length === 0 && <p>此流水线没有部署步骤</p>}
+            {targets.map((code) => {
+              const env = app.environments.find((e) => e.code === code);
+              return <p className="break-all" key={code}>{code} · {env ? `集群 ${env.cluster} · 命名空间 ${env.namespace}` : "环境未配置"}</p>;
+            })}
+          </div>
           {error && (
             <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
               <AlertCircle className="h-4 w-4 shrink-0" />
@@ -247,16 +270,16 @@ export default function TriggerRunModal({
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                   <button
                     type="button"
-                    disabled={!runtimeStatus?.k8s_connected}
+                    disabled={!canRunLive || !steps.some((s) => s.type === "kaniko_build")}
                     onClick={() => setExecMode("k8s_kaniko")}
                     className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${execMode === "k8s_kaniko" ? "border-amber-500 bg-amber-500/10" : "border-slate-800 bg-slate-900/50"}`}
                   >
-                    <div className="text-xs font-semibold text-white">真实 Kaniko 构建推送本地仓 (localhost:5001)</div>
-                    <div className="mt-1 text-[11px] text-slate-400">真实 rootless Kaniko K8s Job 构建镜像，记录 OCI digest 并部署</div>
+                    <div className="text-xs font-semibold text-white">真实 Kaniko · {runtimeStatus?.local_registry_host || "localhost:5001"}</div>
+                    <div className="mt-1 text-[11px] text-slate-400">{app.repo_url?.includes("github.com/acme/") ? "示例仓库，构建内置 nginx 示例镜像" : "从 Git 检出源码，构建、推送并校验镜像"}</div>
                   </button>
                   <button
                     type="button"
-                    disabled={!runtimeStatus?.k8s_ci_ready}
+                    disabled={!canRunLive}
                     onClick={() => setExecMode("k8s_live")}
                     className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${
                       execMode === "k8s_live"
@@ -265,10 +288,10 @@ export default function TriggerRunModal({
                     }`}
                   >
                     <div className="text-xs font-semibold text-white">
-                      ☸️ 真实 K8s Job + 真部署
+                      真实 K8s
                     </div>
                     <div className="mt-1 text-[11px] text-slate-400">
-                      在本地 K8s 创建真实 CI Job 并部署真实容器
+                      部署指定的已有镜像，不构建新镜像
                     </div>
                   </button>
                   <button
@@ -281,7 +304,7 @@ export default function TriggerRunModal({
                     }`}
                   >
                     <div className="text-xs font-semibold text-white">
-                      🧪 本地快速模拟 (Mock)
+                      Mock 演练
                     </div>
                     <div className="mt-1 text-[11px] text-slate-400">
                       毫秒级演示完整 DAG 编排、日志与审批流
@@ -290,7 +313,7 @@ export default function TriggerRunModal({
                 </div>
               </div>
 
-              {execMode === "k8s_live" && runtimeStatus?.k8s_ci_ready && (
+              {execMode === "k8s_live" && (
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-slate-300">
                     部署到 K8s 的可运行镜像（默认使用轻量 nginx 验证）

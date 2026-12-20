@@ -1,0 +1,95 @@
+package ci
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+)
+
+func IsDemoRepository(raw string) bool {
+	u, err := url.Parse(SanitizeRepository(raw))
+	return err == nil && strings.EqualFold(u.Hostname(), "github.com") && strings.HasPrefix(strings.ToLower(u.Path), "/acme/")
+}
+
+var commitSHA = regexp.MustCompile(`^([[:xdigit:]]{40}|[[:xdigit:]]{64})$`)
+
+func validateContext(spec StepSpec) error {
+	if IsDemoRepository(spec.Repository) {
+		if spec.DockerfileContent == "" {
+			return fmt.Errorf("missing demo Dockerfile")
+		}
+		return nil
+	}
+	u, err := url.Parse(SanitizeRepository(spec.Repository))
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Path == "" {
+		return fmt.Errorf("Git context requires an HTTP(S) repository")
+	}
+	if spec.Commit != "" && !commitSHA.MatchString(spec.Commit) {
+		return fmt.Errorf("Git checkout requires a full commit SHA")
+	}
+	if spec.Commit == "" && spec.Branch == "" {
+		return fmt.Errorf("missing Git branch or commit")
+	}
+	if spec.DockerfileContent == "" && spec.Dockerfile != "" && (!path.IsAbs(spec.Dockerfile) && (path.Clean(spec.Dockerfile) == ".." || strings.HasPrefix(path.Clean(spec.Dockerfile), "../")) || path.IsAbs(spec.Dockerfile) || strings.ContainsAny(spec.Dockerfile, " \n\t")) {
+		return fmt.Errorf("Dockerfile must be a relative path inside the repository")
+	}
+	return nil
+}
+
+func jobDeadlineSeconds() int64 {
+	v, err := strconv.ParseInt(os.Getenv("KUBEDOCK_CI_JOB_DEADLINE_SECONDS"), 10, 64)
+	if err != nil || v < 1 {
+		return 600
+	}
+	return v
+}
+
+func stepResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+	}
+}
+
+// All user input goes through quoted environment variables, never shell source.
+const checkoutScript = `cd /workspace
+export GIT_TERMINAL_PROMPT=0
+git init -q
+ref="$KUBEDOCK_COMMIT"
+if [ -z "$ref" ]; then
+  git check-ref-format "refs/heads/$KUBEDOCK_BRANCH"
+  ref="refs/heads/$KUBEDOCK_BRANCH"
+fi
+git -c http.followRedirects=false fetch --no-tags --depth=1 "$KUBEDOCK_REPOSITORY" "$ref"
+git checkout -q --detach FETCH_HEAD
+if [ -n "$KUBEDOCK_COMMIT" ]; then
+  test "$(git rev-parse HEAD)" = "$KUBEDOCK_COMMIT"
+fi
+git rev-parse HEAD
+rm -rf .git`
+
+func prepareContext(spec StepSpec, jobName string) ([]corev1.Container, []corev1.Volume) {
+	workspace := corev1.VolumeMount{Name: "workspace", MountPath: "/workspace"}
+	volumes := []corev1.Volume{{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	var init []corev1.Container
+	demo := IsDemoRepository(spec.Repository)
+	if !demo {
+		init = append(init, corev1.Container{Name: "git-checkout", Image: "alpine/git:2.47.2", Command: []string{"sh", "-ec", checkoutScript}, Env: buildStepEnvVars(spec), Resources: stepResources(), VolumeMounts: []corev1.VolumeMount{workspace}})
+	}
+	if spec.DockerfileContent != "" {
+		volumes = append(volumes, corev1.Volume{Name: "build-context", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: jobName + "-context"}}}})
+		script := "rm -rf /workspace/Dockerfile && cp -L /context-src/Dockerfile /workspace/Dockerfile"
+		if demo {
+			script = "cp -L /context-src/* /workspace/ && chmod 644 /workspace/*"
+		}
+		init = append(init, corev1.Container{Name: "prepare-context", Image: defaultRunnerImage, Command: []string{"sh", "-ec", script}, Resources: stepResources(), VolumeMounts: []corev1.VolumeMount{workspace, {Name: "build-context", MountPath: "/context-src", ReadOnly: true}}})
+	}
+	return init, volumes
+}

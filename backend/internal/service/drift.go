@@ -27,7 +27,8 @@ func (s *KubeDockService) driftSpec(appCode, envCode string) (cd.DeploySpec, *cd
 		return cd.DeploySpec{}, nil, fmt.Errorf("environment %q not found", envCode)
 	}
 	spec := cd.DeploySpec{AppCode: a.Code, Environment: e.Code, Namespace: e.Namespace, WorkloadName: a.Code, Image: e.CurrentImage, Strategy: e.Strategy, ActiveColor: e.ActiveColor, Replicas: e.Replicas, Manifest: e.Manifest}
-	return spec, s.k8sDeployer, nil
+	d, err := s.clusterLocked(e.Cluster, false)
+	return spec, d, err
 }
 
 func (s *KubeDockService) GetEnvDriftReport(ctx context.Context, appCode, envCode string) (*cd.DriftReport, error) {
@@ -68,16 +69,7 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
-	blocked := ""
-	if !s.canWriteAppLocked(actor, appCode) {
-		blocked = "当前用户无权同步配置"
-	} else if envCode == "prod" && role == RoleDeveloper {
-		blocked = "Developer 无权同步生产环境"
-	} else if envCode == "prod" && s.freeze.Enabled {
-		blocked = "全局生产封网生效中：禁止同步纠偏"
-	} else if envCode == "prod" && s.computeOrphanWarningLocked(app) != "" {
-		blocked = "孤儿服务拦截：" + s.computeOrphanWarningLocked(app)
-	}
+	blocked := s.driftGuardLocked(app, envCode, actor, role)
 	if blocked != "" {
 		s.recordAuditLocked(name, role, "sync_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", blocked)
 		s.mu.Unlock()
@@ -88,12 +80,21 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %s already has an active operation", envCode)
 	}
+	d, err := s.clusterLocked(env.Cluster, false)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	if d != nil && s.mockImageLocked(appCode, env.CurrentImage) {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("禁止将 Mock 演练镜像同步到真实集群")
+	}
 	s.activeEnv[key] = true
 	spec := cd.DeploySpec{AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, PreviousImage: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
 	deployer := s.cdDeployer
-	live := s.k8sDeployer != nil
+	live := d != nil
 	if live {
-		deployer = s.k8sDeployer
+		deployer = d
 	}
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.activeEnv, key); s.mu.Unlock() }()
@@ -110,7 +111,7 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		return nil, err
 	}
 	s.mu.Lock()
-	if current := findEnv(s.apps[appCode], envCode); current != nil {
+	if current := findEnv(s.apps[appCode], envCode); live && current != nil {
 		current.LiveYAML = res.RenderedYAML
 	}
 	s.recordAuditLocked(name, role, "sync_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "allowed", "按平台期望配置执行一键同步纠偏")
@@ -136,11 +137,7 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
-	if !s.canWriteAppLocked(actor, appCode) || envCode == "prod" && role == RoleDeveloper {
-		reason := "当前用户无权吸收线上配置"
-		if role == RoleDeveloper {
-			reason = "Developer 无权修改生产环境配置"
-		}
+	if reason := s.driftGuardLocked(app, envCode, actor, role); reason != "" {
 		s.recordAuditLocked(name, role, "adopt_live_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", reason)
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%s", reason)
@@ -150,9 +147,14 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %s already has an active operation", envCode)
 	}
+	d, err := s.clusterLocked(env.Cluster, false)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	s.activeEnv[key] = true
 	spec := cd.DeploySpec{AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
-	d := s.k8sDeployer
+
 	if d == nil {
 		s.recordAuditLocked(name, role, "adopt_live_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "allowed", "模拟模式下无实时集群状态，未修改平台配置")
 		delete(s.activeEnv, key)
@@ -203,4 +205,19 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 		return nil, e
 	}
 	return &SyncDriftResult{Report: report, Logs: []cd.LogEntry{}, LiveMode: true, SyncedAt: time.Now()}, nil
+}
+
+func (s *KubeDockService) driftGuardLocked(app *AppSummary, envCode, actor string, role Role) string {
+	appCode := app.Code
+	blocked := ""
+	if !s.canWriteAppLocked(actor, appCode) {
+		blocked = "当前用户无权修改环境配置"
+	} else if envCode == "prod" && role == RoleDeveloper {
+		blocked = "Developer 无权同步生产环境"
+	} else if envCode == "prod" && s.freeze.Enabled {
+		blocked = "全局生产封网生效中：禁止同步或吸收线上配置"
+	} else if envCode == "prod" && s.computeOrphanWarningLocked(app) != "" {
+		blocked = "孤儿服务拦截：" + s.computeOrphanWarningLocked(app)
+	}
+	return blocked
 }

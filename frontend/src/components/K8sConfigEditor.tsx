@@ -1,5 +1,7 @@
 "use client";
 
+import { useGovernance } from "@/components/UserContext";
+import { ClusterConfig } from "@/lib/types";
 import { apiFetch } from "@/lib/api";
 
 import React, { useEffect, useState } from "react";
@@ -71,6 +73,16 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   const currentEnv: EnvState | undefined =
     app.environments.find((e) => e.code === envCode) || app.environments[0];
 
+  const { currentUser } = useGovernance();
+  const admin = currentUser?.role === "platform_admin";
+  const [clusters, setClusters] = useState<ClusterConfig[]>([]);
+  useEffect(() => {
+    if (!admin) return;
+    const controller = new AbortController();
+    apiFetch(`${API_BASE}/clusters`, {signal: controller.signal})
+      .then((r) => r.json()).then((data) => setClusters(data.clusters || [])).catch(() => {});
+    return () => controller.abort();
+  }, [admin]);
   const [cluster, setCluster] = useState("");
   const [namespace, setNamespace] = useState("");
   const [strategy, setStrategy] = useState<Strategy>("rolling");
@@ -296,6 +308,14 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               2. 基础副本、端口与健康检查
             </div>
+            <label className="block text-xs text-slate-300">
+              目标集群（仅平台管理员可修改）
+              <select value={cluster} disabled={!admin} onChange={(e) => setCluster(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2">
+                {!clusters.some((c) => c.name === cluster) && <option value={cluster}>{cluster}</option>}
+                {clusters.map((c) => <option key={c.id} value={c.name}>{c.name} · {c.status === "connected" ? "已连通" : "未确认连接"}</option>)}
+              </select>
+            </label>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs text-slate-300">

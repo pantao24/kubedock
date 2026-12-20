@@ -30,6 +30,7 @@ type EnvironmentTemplate struct {
 
 // LaneService represents a single microservice deployed incrementally into a feature swimlane.
 type LaneService struct {
+	Cluster      string    `json:"cluster,omitempty"`
 	AppCode      string    `json:"app_code"`
 	AppName      string    `json:"app_name"`
 	Branch       string    `json:"branch"`
@@ -529,10 +530,6 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		s.mu.Unlock()
 		return nil, errors.New("权限不足，仅泳道负责人或管理员可以部署")
 	}
-	if liveK8s && s.k8sDeployer == nil {
-		s.mu.Unlock()
-		return nil, errors.New("当前未连接真实 K8s 集群，无法部署泳道")
-	}
 	for _, entry := range lane.Services {
 		if entry.AppCode == appCode && entry.LiveK8s && !liveK8s {
 			s.mu.Unlock()
@@ -557,7 +554,27 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		}
 	}
 	workloadName := fmt.Sprintf("%s-%s", app.Code, laneCode)
-	k8s := s.k8sDeployer
+	cluster := ""
+	var k8s *cd.K8sDeployer
+	if liveK8s {
+		if baseEnv == nil {
+			s.mu.Unlock()
+			return nil, errors.New("泳道基准环境不存在")
+		}
+		cluster = baseEnv.Cluster
+		for _, prev := range lane.Services {
+			if prev.AppCode == appCode && prev.LiveK8s && (laneCluster(prev) != cluster || prev.Namespace != ns) {
+				s.mu.Unlock()
+				return nil, errors.New("泳道实例的部署目标已变更，请先清理原实例")
+			}
+		}
+		client, err := s.clusterLocked(cluster, true)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		k8s = client
+	}
 	s.mu.Unlock()
 
 	deployedReal := false
@@ -590,7 +607,7 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 	if current == nil {
 		return nil, fmt.Errorf("泳道 %q 已变更", laneCode)
 	}
-	entry := LaneService{
+	entry := LaneService{Cluster: cluster,
 		AppCode:      app.Code,
 		AppName:      app.Name,
 		Branch:       branch,
@@ -634,7 +651,7 @@ func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 		s.mu.Unlock()
 		return errors.New("权限不足，仅泳道负责人或管理员可以删除")
 	}
-	k8s := s.k8sDeployer
+
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -646,8 +663,11 @@ func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 		if !svc.LiveK8s {
 			continue
 		}
-		if k8s == nil {
-			return errors.New("未连接真实集群，无法清理泳道资源")
+		s.mu.RLock()
+		k8s, err := s.clusterLocked(laneCluster(svc), true)
+		s.mu.RUnlock()
+		if err != nil {
+			return err
 		}
 		if err := k8s.DeleteWorkload(ctx, svc.Namespace, svc.WorkloadName); err != nil {
 			return fmt.Errorf("清理泳道实例 %s 失败: %w", svc.WorkloadName, err)
@@ -664,4 +684,11 @@ func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 		}
 	}
 	return fmt.Errorf("泳道 %q 已变更", laneCode)
+}
+
+func laneCluster(s LaneService) string {
+	if s.Cluster == "" {
+		return localCluster
+	}
+	return s.Cluster
 }

@@ -161,6 +161,8 @@ export interface AppSummary {
 }
 
 export interface Artifact {
+  execution_mode?: string;
+  build_context?: string;
   id: number;
   app_code: string;
   run_id: number;
@@ -173,6 +175,8 @@ export interface Artifact {
 }
 
 export interface ReleaseRecord {
+  cluster?: string;
+  namespace?: string;
   execution_mode?: string;
   id: number;
   app_code: string;
@@ -414,6 +418,7 @@ export const ROLE_META: Record<Role, { label: string; color: string; desc: strin
 };
 
 export interface RuntimeStatus {
+  local_registry_host?: string;
   mode: string;
   postgres_connected: boolean;
   postgres_dsn_masked?: string;

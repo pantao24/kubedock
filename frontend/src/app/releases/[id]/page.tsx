@@ -1,5 +1,7 @@
 "use client";
 
+import ExecutionModeBadge from "@/components/ExecutionModeBadge";
+
 import { apiFetch, rollbackRelease } from "@/lib/api";
 
 import React, { useEffect, useState } from "react";
@@ -109,7 +111,7 @@ export default function ReleaseDetailPage() {
             Release #{detail.id} · {detail.app_code} ({detail.environment})
           </h1>
           <span className="rounded-full bg-emerald-500/15 px-3 py-0.5 text-xs text-emerald-300">
-            {detail.action === "rollback" ? "版本回滚" : "正常发布"} · {detail.status}
+            <ExecutionModeBadge mode={detail.execution_mode} /> {detail.action === "rollback" ? "版本回滚" : "正常发布"} · {detail.status}
           </span>
           <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs text-indigo-300">
             {STRATEGY_META[detail.strategy]?.name || detail.strategy}

@@ -147,6 +147,9 @@ type LogRecord struct {
 }
 
 type Artifact struct {
+	ExecutionMode string `json:"execution_mode,omitempty"`
+	BuildContext  string `json:"build_context,omitempty"`
+
 	ID        int64     `json:"id"`
 	AppCode   string    `json:"app_code"`
 	RunID     int64     `json:"run_id"`
@@ -159,6 +162,9 @@ type Artifact struct {
 }
 
 type ReleaseRecord struct {
+	Cluster   string `json:"cluster,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+
 	ExecutionMode string      `json:"execution_mode,omitempty"`
 	ID            int64       `json:"id"`
 	AppCode       string      `json:"app_code"`
@@ -219,6 +225,8 @@ type KubeDockService struct {
 	artifacts         []Artifact
 	releases          []ReleaseRecord
 	clusters          []ClusterConfig
+	clusterSecrets    map[int64]string
+	clusterDeployers  map[int64]*cd.K8sDeployer
 	registries        []RegistryConfig
 	gitCreds          []GitCredential
 	notifications     []NotificationChannel
@@ -250,7 +258,8 @@ type KubeDockService struct {
 
 func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *realtime.Hub) *KubeDockService {
 	svc := &KubeDockService{
-		auth:            newAuthState(),
+		auth:           newAuthState(),
+		clusterSecrets: make(map[int64]string), clusterDeployers: make(map[int64]*cd.K8sDeployer),
 		nextDeliveryID:  1,
 		ciRunner:        ciRunner,
 		cdDeployer:      cdDeployer,
@@ -424,7 +433,7 @@ func (s *KubeDockService) seedDemoData() {
 		},
 	}
 
-	baseArt := Artifact{
+	baseArt := Artifact{ExecutionMode: "mock", BuildContext: "mock",
 		ID:        s.nextArtID,
 		AppCode:   "order-api",
 		RunID:     0,
@@ -438,7 +447,7 @@ func (s *KubeDockService) seedDemoData() {
 	s.nextArtID++
 	s.artifacts = append(s.artifacts, baseArt)
 
-	s.releases = append(s.releases, ReleaseRecord{
+	s.releases = append(s.releases, ReleaseRecord{ExecutionMode: "mock",
 		ID:            s.nextRelID,
 		AppCode:       "order-api",
 		Environment:   "prod",
@@ -567,7 +576,7 @@ func (s *KubeDockService) seedDemoData() {
 		},
 	}
 
-	portalArt := Artifact{
+	portalArt := Artifact{ExecutionMode: "mock", BuildContext: "mock",
 		ID:        s.nextArtID,
 		AppCode:   "web-portal",
 		RunID:     0,
@@ -581,7 +590,7 @@ func (s *KubeDockService) seedDemoData() {
 	s.nextArtID++
 	s.artifacts = append(s.artifacts, portalArt)
 
-	s.releases = append(s.releases, ReleaseRecord{
+	s.releases = append(s.releases, ReleaseRecord{ExecutionMode: "mock",
 		ID:            s.nextRelID,
 		AppCode:       "web-portal",
 		Environment:   "prod",
@@ -1168,6 +1177,9 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 	if role != RolePlatformAdmin && (changesScope || req.RequireApprove != env.RequireApprove) {
 		return nil, errors.New("权限不足，仅平台管理员可以更改集群、命名空间和审批要求")
 	}
+	if s.activeEnv[appCode+":"+envCode] {
+		return nil, errors.New("环境正在操作，暂时不能修改配置")
+	}
 	if cluster != "" {
 		env.Cluster = cluster
 	}
@@ -1507,10 +1519,10 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 }
 
 func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string) (*PipelineRun, error) {
-	return s.triggerRun(appCode, branch, prodStrategy, executionMode, targetImage, actorRaw, false)
+	return s.triggerRun(appCode, branch, prodStrategy, executionMode, targetImage, actorRaw, false, "")
 }
 
-func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string, verifiedWebhook bool) (*PipelineRun, error) {
+func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string, verifiedWebhook bool, pushedCommit string) (*PipelineRun, error) {
 	s.mu.Lock()
 	initiator, actorRole := s.resolveActorLocked(actorRaw)
 	if verifiedWebhook {
@@ -1543,17 +1555,73 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 		port = app.Environments[0].Manifest.Port
 	}
 
-	mode := "mock"
+	mode := executionMode
+	if mode == "" {
+		mode = "mock"
+	}
+	if !validBranch(branch) {
+		s.mu.Unlock()
+		return nil, errors.New("无效的 Git 分支")
+	}
 	activeCIRunner := s.ciRunner
-	activeDeployer := s.cdDeployer
-	if executionMode == "k8s_live" || executionMode == "k8s_kaniko" {
-		if s.k8sCIRunner == nil || s.k8sDeployer == nil {
+	repository := app.RepoURL
+	buildContext := "mock"
+	var localHost, pushHost, generated string
+	if mode != "mock" {
+		if mode != "k8s_live" && mode != "k8s_kaniko" {
 			s.mu.Unlock()
-			return nil, errors.New("当前未连接真实本地 K8s 集群，请先确认 OrbStack Kubernetes 已启动")
+			return nil, errors.New("不支持的执行模式")
 		}
-		mode = executionMode
 		activeCIRunner = s.k8sCIRunner
-		activeDeployer = s.k8sDeployer
+		hasBuild := false
+		for _, step := range app.PipelineSteps {
+			if step.Type == dag.StepTypeKanikoBuild {
+				hasBuild = true
+			}
+			if (step.Type == dag.StepTypeContainer || step.Type == dag.StepTypeKanikoBuild) && activeCIRunner == nil {
+				s.mu.Unlock()
+				return nil, errors.New("未连接真实 K8s CI 执行器")
+			}
+			if step.Type == dag.StepTypeK8sDeploy {
+				code := step.Config["env"]
+				if code == "" {
+					code = "dev"
+				}
+				env := findEnv(app, code)
+				if env == nil {
+					s.mu.Unlock()
+					return nil, fmt.Errorf("环境 %s 不存在", code)
+				}
+				if _, err := s.clusterLocked(env.Cluster, true); err != nil {
+					s.mu.Unlock()
+					return nil, err
+				}
+			}
+		}
+		buildContext = "existing-image"
+		if mode == "k8s_kaniko" {
+			if !hasBuild {
+				s.mu.Unlock()
+				return nil, errors.New("流水线缺少 Kaniko 构建步骤")
+			}
+			var err error
+			localHost, pushHost, err = registryHosts()
+			if err != nil {
+				s.mu.Unlock()
+				return nil, err
+			}
+			buildContext = "git"
+			if ci.IsDemoRepository(repository) {
+				buildContext = "demo-context"
+			} else if app.Dockerfile.Mode == "template" {
+				rendered, err := template.RenderDockerfile(app.Dockerfile)
+				if err != nil {
+					s.mu.Unlock()
+					return nil, err
+				}
+				generated = rendered.Content
+			}
+		}
 	}
 
 	dockerfileDesc := app.Dockerfile.DockerfilePath
@@ -1566,7 +1634,10 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 	s.nextRunID++
 	runNum := int(runID)
 	tag := fmt.Sprintf("v1.4.%d", runNum)
-	commit := fmt.Sprintf("%07x", time.Now().UnixNano()&0xfffffff)
+	commit := pushedCommit
+	if commit == "" && mode == "mock" {
+		commit = fmt.Sprintf("%07x", time.Now().UnixNano()&0xfffffff)
+	}
 	fullImage := fmt.Sprintf("%s:%s", app.ImageRepository, tag)
 	if mode == "k8s_live" {
 		if strings.TrimSpace(targetImage) != "" {
@@ -1578,9 +1649,13 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			tag = fullImage[idx+1:]
 		}
 	} else if mode == "k8s_kaniko" {
-		fullImage = fmt.Sprintf("localhost:5001/%s:%s", app.Code, tag)
+		fullImage = fmt.Sprintf("%s/%s:%s", localHost, app.Code, tag)
 	}
 
+	if mode != "mock" && s.mockImageLocked(appCode, fullImage) {
+		s.mu.Unlock()
+		return nil, errors.New("不能发布 Mock 演练镜像")
+	}
 	run := &PipelineRun{
 		ID:            runID,
 		RunNumber:     runNum,
@@ -1629,7 +1704,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				Image:         stepImage,
 				Branch:        branch,
 				Commit:        commit,
-				Repository:    app.RepoURL,
+				Repository:    repository,
 				Dockerfile:    dockerfileDesc,
 				TargetTag:     fullImage,
 				UseRealKaniko: mode == "k8s_kaniko" && step.Type == dag.StepTypeKanikoBuild,
@@ -1637,13 +1712,16 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
 						return ""
 					}
+					if buildContext == "git" {
+						return generated
+					}
 					return fmt.Sprintf(
 						"FROM nginx:1.27-alpine\nCOPY index.html /usr/share/nginx/html/index.html\nCOPY default.conf /etc/nginx/conf.d/default.conf\nEXPOSE %d\n",
 						port,
 					)
 				}(),
 				ContextFiles: func() map[string]string {
-					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
+					if buildContext != "demo-context" || step.Type != dag.StepTypeKanikoBuild {
 						return nil
 					}
 					listenLines := fmt.Sprintf("    listen %d;\n", port)
@@ -1660,7 +1738,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
 						return ""
 					}
-					return strings.Replace(fullImage, "localhost:5001", "host.internal:5001", 1)
+					return pushHost + strings.TrimPrefix(fullImage, localHost)
 				}(),
 			}, func(entry ci.LogEntry) {
 				appendLog(step.Key, entry.Level, entry.Message)
@@ -1669,11 +1747,13 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				return err
 			}
 			if step.Type == dag.StepTypeKanikoBuild {
-				digest := fmt.Sprintf("sha256:9f84c2a7e1d0b4431a8f0c7d9e3b2f%02d", runNum)
+				digest := ""
+				if mode == "mock" {
+					digest = fmt.Sprintf("sha256:9f84c2a7e1d0b4431a8f0c7d9e3b2f%02d", runNum)
+				}
 				if mode == "k8s_kaniko" {
 					info, e := s.regProvider.InspectImage(ctx, registry.Config{
-						Endpoint: "http://localhost:5001",
-						Insecure: true,
+						Endpoint: localHost,
 					}, fullImage)
 					if e != nil {
 						return fmt.Errorf("inspect pushed image: %w", e)
@@ -1685,7 +1765,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					appendLog(step.Key, "info", fmt.Sprintf("[oci-v2] Verified pushed image in local registry: %s (%s)", fullImage, digest))
 				}
 				s.mu.Lock()
-				art := Artifact{
+				art := Artifact{ExecutionMode: mode, BuildContext: buildContext,
 					ID:        s.nextArtID,
 					AppCode:   app.Code,
 					RunID:     runID,
@@ -1733,6 +1813,19 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					return err
 				}
 			}
+			activeDeployer := s.cdDeployer
+			if mode != "mock" {
+				d, err := s.clusterLocked(env.Cluster, true)
+				if err != nil {
+					s.mu.Unlock()
+					return err
+				}
+				activeDeployer = d
+				if mode == "k8s_kaniko" && run.Artifact == nil {
+					s.mu.Unlock()
+					return errors.New("Kaniko 制品尚未验证，不能部署")
+				}
+			}
 			s.activeEnv[lockKey] = true
 			relID := s.nextRelID
 			s.nextRelID++
@@ -1770,13 +1863,15 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				s.mu.Unlock()
 				return fmt.Errorf("environment %q no longer exists", envCode)
 			}
-			env.Strategy = spec.Strategy
-			env.CurrentImage = fullImage
-			env.ActiveColor = res.NewActiveColor
-			env.LiveYAML = res.RenderedYAML
+			if mode != "mock" {
+				env.Strategy = spec.Strategy
+				env.CurrentImage = fullImage
+				env.ActiveColor = res.NewActiveColor
+				env.LiveYAML = res.RenderedYAML
+			}
 			run.RenderedYAML = res.RenderedYAML
 			relRec := ReleaseRecord{
-				ExecutionMode: mode,
+				ExecutionMode: mode, Cluster: spec.ClusterName, Namespace: spec.Namespace,
 				ID:            relID,
 				AppCode:       app.Code,
 				Environment:   envCode,
@@ -1823,7 +1918,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				Status:      "waiting_approval",
 				Actor:       initiator,
 				Summary:     fmt.Sprintf("Run #%d（分支 %s，镜像 %s）已到达审批节点，请前往审批中心或运行页处理。", runNum, branch, fullImage),
-				DetailURL:   fmt.Sprintf("http://localhost:3000/runs/%d", runID),
+				DetailURL:   publicURL(fmt.Sprintf("/runs/%d", runID)),
 				Timestamp:   time.Now(),
 			})
 		}
@@ -1862,6 +1957,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			Type: "run_update",
 			Data: finalSnap,
 		})
+		s.notifyRunEnd(finalSnap, stepsSnapshot, fullImage)
 	}()
 
 	return initialSnap, nil
@@ -1991,16 +2087,22 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 	}
 	mode := target.ExecutionMode
 	deployer := s.cdDeployer
-	if mode != "mock" && s.k8sDeployer != nil {
-		deployer = s.k8sDeployer
-		if mode == "" {
-			mode = "k8s_live"
+	if mode != "mock" {
+		if (target.Cluster != "" && target.Cluster != env.Cluster) || (target.Namespace != "" && target.Namespace != env.Namespace) {
+			s.mu.Unlock()
+			return nil, errors.New("环境部署目标已变更，无法跨目标回滚")
 		}
-	} else if mode != "" && mode != "mock" {
-		s.mu.Unlock()
-		return nil, errors.New("原发布使用真实集群，当前未连接，无法回滚")
-	} else {
-		mode = "mock"
+		d, err := s.clusterLocked(env.Cluster, mode != "")
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		if d != nil {
+			deployer = d
+			mode = "k8s_live"
+		} else {
+			mode = "mock"
+		}
 	}
 	s.activeEnv[lockKey] = true
 	defer func() { s.mu.Lock(); delete(s.activeEnv, lockKey); s.mu.Unlock() }()
@@ -2036,10 +2138,12 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %q no longer exists", target.Environment)
 	}
-	env.CurrentImage = target.Image
-	env.ActiveColor = res.NewActiveColor
-	env.LiveYAML = res.RenderedYAML
-	rec := ReleaseRecord{
+	if mode != "mock" {
+		env.CurrentImage = target.Image
+		env.ActiveColor = res.NewActiveColor
+		env.LiveYAML = res.RenderedYAML
+	}
+	rec := ReleaseRecord{Cluster: spec.ClusterName, Namespace: spec.Namespace,
 		ExecutionMode: mode,
 		ID:            newRelID,
 		AppCode:       app.Code,
