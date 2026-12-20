@@ -477,18 +477,18 @@ export default function AppsOverviewPage() {
                       )}
                     </td>
 
-                    <td className="px-5 py-4 text-right">
-                      <div className="inline-flex items-center gap-2">
+                    <td className="px-5 py-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2 whitespace-nowrap">
                         <button
                           onClick={() => setTriggerApp(app)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-sky-500 hover:text-sky-300"
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-sky-500 hover:text-sky-300"
                         >
                           <Play className="h-3 w-3" />
                           运行
                         </button>
                         <Link
                           href={`/apps/${app.code}`}
-                          className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-slate-950"
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-slate-950"
                         >
                           进入工作台
                           <ArrowRight className="h-3 w-3" />
