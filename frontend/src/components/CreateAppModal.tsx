@@ -12,6 +12,7 @@ import {
   Rocket,
   Check,
   AlertCircle,
+  Copy,
   Cpu,
   Globe,
 } from "lucide-react";
@@ -96,6 +97,61 @@ function formatTotalMem(mi: number): string {
   return `${Math.round(mi)} Mi`;
 }
 
+interface EnvResourceDraft {
+  replicas: number;
+  strategy: Strategy;
+  cpu_request: string;
+  cpu_limit: string;
+  memory_request: string;
+  memory_limit: string;
+  enable_ingress: boolean;
+  ingress_host: string;
+  ingress_tls: boolean;
+}
+
+function defaultEnvDraft(envCode: string, appCode: string, stack: string): EnvResourceDraft {
+  const hostSlug = appCode || "my-app";
+  if (envCode === "prod") {
+    const isJava = stack === "java";
+    const isStatic = stack === "static";
+    return {
+      replicas: 2,
+      strategy: "blue_green",
+      cpu_request: isJava ? "1000m" : isStatic ? "250m" : "500m",
+      cpu_limit: isJava ? "2000m" : isStatic ? "500m" : "1000m",
+      memory_request: isJava ? "1Gi" : isStatic ? "256Mi" : "512Mi",
+      memory_limit: isJava ? "2Gi" : isStatic ? "512Mi" : "1Gi",
+      enable_ingress: true,
+      ingress_host: `${hostSlug}.acme.dev`,
+      ingress_tls: true,
+    };
+  }
+  if (envCode === "staging") {
+    return {
+      replicas: 2,
+      strategy: "blue_green",
+      cpu_request: "500m",
+      cpu_limit: "1000m",
+      memory_request: "512Mi",
+      memory_limit: "1Gi",
+      enable_ingress: true,
+      ingress_host: `${hostSlug}.staging.local`,
+      ingress_tls: false,
+    };
+  }
+  return {
+    replicas: 1,
+    strategy: "rolling",
+    cpu_request: "250m",
+    cpu_limit: "500m",
+    memory_request: "256Mi",
+    memory_limit: "512Mi",
+    enable_ingress: envCode === "dev",
+    ingress_host: `${hostSlug}.${envCode}.local`,
+    ingress_tls: false,
+  };
+}
+
 export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [stacks, setStacks] = useState<StackTemplateMeta[]>([]);
@@ -104,6 +160,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [envCatalog, setEnvCatalog] = useState<EnvironmentTemplate[]>([]);
   const [enabledEnvs, setEnabledEnvs] = useState<string[]>(["dev", "qa", "prod"]);
+  const [activeEnvTab, setActiveEnvTab] = useState<string>("dev");
 
   // Step 1: Ownership & Repo
   const [name, setName] = useState("用户中心服务");
@@ -132,23 +189,19 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   });
   const [dfPreview, setDfPreview] = useState<RenderedDockerfile | null>(null);
 
-  // Step 3: K8s CPU / Memory / Replicas / Network
-  const [devReplicas, setDevReplicas] = useState<number>(1);
-  const [prodReplicas, setProdReplicas] = useState<number>(2);
-  const [cpuRequest, setCpuRequest] = useState("500m");
-  const [cpuLimit, setCpuLimit] = useState("1000m");
-  const [memoryRequest, setMemoryRequest] = useState("512Mi");
-  const [memoryLimit, setMemoryLimit] = useState("1Gi");
+  // Step 3: Shared Port/Health + Per-Environment CPU / Memory / Replicas / Strategy / Ingress
   const [containerPort, setContainerPort] = useState<number>(8080);
   const [healthPath, setHealthPath] = useState("/healthz");
-  const [enableIngress, setEnableIngress] = useState<boolean>(false);
-  const [ingressHost, setIngressHost] = useState<string>("user-center.acme.dev");
-  const [ingressTLS, setIngressTLS] = useState<boolean>(true);
+  const [envConfigs, setEnvConfigs] = useState<Record<string, EnvResourceDraft>>(() => ({
+    dev: defaultEnvDraft("dev", "user-center", "go"),
+    qa: defaultEnvDraft("qa", "user-center", "go"),
+    staging: defaultEnvDraft("staging", "user-center", "go"),
+    prod: defaultEnvDraft("prod", "user-center", "go"),
+  }));
 
-  // Step 4: Pipeline & Strategy
+  // Step 4: Pipeline Preset
   const [pipelinePreset, setPipelinePreset] = useState<"standard" | "fast">("standard");
-  const [devStrategy, setDevStrategy] = useState<Strategy>("rolling");
-  const [prodStrategy, setProdStrategy] = useState<Strategy>("blue_green");
+  const [copiedAllHint, setCopiedAllHint] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -209,6 +262,60 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
 
   if (!open) return null;
 
+  const getEnvConfig = (envCode: string): EnvResourceDraft =>
+    envConfigs[envCode] || defaultEnvDraft(envCode, code, dfConfig.stack);
+
+  const updateEnvConfig = (envCode: string, patch: Partial<EnvResourceDraft>) => {
+    setEnvConfigs((prev) => ({
+      ...prev,
+      [envCode]: {
+        ...(prev[envCode] || defaultEnvDraft(envCode, code, dfConfig.stack)),
+        ...patch,
+      },
+    }));
+  };
+
+  const handleToggleEnv = (envCode: string) => {
+    setEnabledEnvs((prev) => {
+      if (prev.includes(envCode)) {
+        if (prev.length <= 1) return prev;
+        const next = prev.filter((c) => c !== envCode);
+        if (activeEnvTab === envCode) setActiveEnvTab(next[0]);
+        return next;
+      }
+      if (!envConfigs[envCode]) {
+        setEnvConfigs((cur) => ({
+          ...cur,
+          [envCode]: defaultEnvDraft(envCode, code, dfConfig.stack),
+        }));
+      }
+      setActiveEnvTab(envCode);
+      return [...prev, envCode];
+    });
+  };
+
+  const handleCopyActiveToAll = () => {
+    const src = getEnvConfig(activeEnvTab);
+    setEnvConfigs((prev) => {
+      const next = { ...prev };
+      for (const ec of enabledEnvs) {
+        if (ec === activeEnvTab) continue;
+        const existing = prev[ec] || defaultEnvDraft(ec, code, dfConfig.stack);
+        next[ec] = {
+          ...existing,
+          cpu_request: src.cpu_request,
+          cpu_limit: src.cpu_limit,
+          memory_request: src.memory_request,
+          memory_limit: src.memory_limit,
+          replicas: src.replicas,
+        };
+      }
+      return next;
+    });
+    setCopiedAllHint(`已将 ${activeEnvTab} 的 CPU/内存/副本复制到全部已选环境`);
+    setTimeout(() => setCopiedAllHint(""), 2200);
+  };
+
   const handleCodeChange = (val: string) => {
     const clean = val.toLowerCase().replace(/[^a-z0-9-]/g, "");
     setCode(clean);
@@ -216,7 +323,16 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     if (clean) {
       setRepoURL(`https://github.com/acme/${clean}.git`);
       setImageRepo(`${reg.prefix}/${clean}`);
-      setIngressHost(`${clean}.acme.dev`);
+      setEnvConfigs((prev) => {
+        const next: Record<string, EnvResourceDraft> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          next[k] = {
+            ...v,
+            ingress_host: k === "prod" ? `${clean}.acme.dev` : `${clean}.${k}.local`,
+          };
+        }
+        return next;
+      });
     }
   };
 
@@ -231,16 +347,21 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   const handleSelectStack = (meta: StackTemplateMeta) => {
     setDfConfig({ ...meta.defaults, mode: "template" });
     setContainerPort(meta.defaults.port || 8080);
+    // Smartly adjust prod preset for Java (heavier) or Static (lighter) without forcing dev to be heavy
     if (meta.id === "java") {
-      setCpuRequest("1000m");
-      setCpuLimit("2000m");
-      setMemoryRequest("1Gi");
-      setMemoryLimit("2Gi");
+      updateEnvConfig("prod", {
+        cpu_request: "1000m",
+        cpu_limit: "2000m",
+        memory_request: "1Gi",
+        memory_limit: "2Gi",
+      });
     } else if (meta.id === "static") {
-      setCpuRequest("250m");
-      setCpuLimit("500m");
-      setMemoryRequest("256Mi");
-      setMemoryLimit("512Mi");
+      updateEnvConfig("prod", {
+        cpu_request: "250m",
+        cpu_limit: "500m",
+        memory_request: "256Mi",
+        memory_limit: "512Mi",
+      });
     }
   };
 
@@ -251,6 +372,13 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
       const owners = [primaryOwner, backupOwner].filter(
         (v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx
       );
+      const selectedEnvConfigs: Record<string, EnvResourceDraft> = {};
+      for (const ec of enabledEnvs) {
+        selectedEnvConfigs[ec] = getEnvConfig(ec);
+      }
+      const devCfg = getEnvConfig("dev");
+      const prodCfg = getEnvConfig("prod");
+
       const res = await apiFetch(`${API_BASE}/apps`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -271,19 +399,20 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           dockerfile: { ...dfConfig, port: containerPort },
           pipeline_preset: pipelinePreset,
           enabled_envs: enabledEnvs,
-          dev_strategy: devStrategy,
-          prod_strategy: prodStrategy,
-          dev_replicas: devReplicas,
-          prod_replicas: prodReplicas,
+          env_configs: selectedEnvConfigs,
+          dev_strategy: devCfg.strategy,
+          prod_strategy: prodCfg.strategy,
+          dev_replicas: devCfg.replicas,
+          prod_replicas: prodCfg.replicas,
           container_port: containerPort,
           health_path: healthPath,
-          cpu_request: cpuRequest,
-          cpu_limit: cpuLimit,
-          memory_request: memoryRequest,
-          memory_limit: memoryLimit,
-          enable_ingress: enableIngress,
-          ingress_host: ingressHost,
-          ingress_tls: ingressTLS,
+          cpu_request: prodCfg.cpu_request,
+          cpu_limit: prodCfg.cpu_limit,
+          memory_request: prodCfg.memory_request,
+          memory_limit: prodCfg.memory_limit,
+          enable_ingress: prodCfg.enable_ingress,
+          ingress_host: prodCfg.ingress_host,
+          ingress_tls: prodCfg.ingress_tls,
         }),
       });
       const data = await res.json();
@@ -301,8 +430,11 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     }
   };
 
-  const prodTotalCPULim = parseMilliCPU(cpuLimit) * prodReplicas;
-  const prodTotalMemLim = parseMiMemory(memoryLimit) * prodReplicas;
+  const focusedEnvCode = enabledEnvs.includes(activeEnvTab) ? activeEnvTab : enabledEnvs[0] || "dev";
+  const focusedEnvCfg = getEnvConfig(focusedEnvCode);
+  const focusedEnvTpl = envCatalog.find((e) => e.code === focusedEnvCode);
+  const focusedTotalCPULim = parseMilliCPU(focusedEnvCfg.cpu_limit) * focusedEnvCfg.replicas;
+  const focusedTotalMemLim = parseMiMemory(focusedEnvCfg.memory_limit) * focusedEnvCfg.replicas;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
@@ -676,15 +808,43 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
             </div>
           )}
 
-          {/* STEP 3: Select SRE Standard Environments + K8s Resources */}
+          {/* STEP 3: Select SRE Standard Environments + Per-Environment Resources */}
           {step === 3 && (
-            <div className="space-y-5">
+            <div className="space-y-4">
+              {/* Shared Port & Health Path */}
+              <div className="grid gap-3 rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    应用容器监听端口（各环境共用）
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={containerPort}
+                    onChange={(e) => setContainerPort(Number(e.target.value) || 8080)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    HTTP 健康检查路径（各环境共用）
+                  </label>
+                  <input
+                    value={healthPath}
+                    onChange={(e) => setHealthPath(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white"
+                    placeholder="/healthz"
+                  />
+                </div>
+              </div>
+
               {/* Opt-in Standard Environments managed by SRE */}
               {envCatalog.length > 0 && (
                 <div>
                   <div className="mb-2 flex items-center justify-between text-xs">
                     <span className="font-medium text-slate-300">
-                      0. 勾选需要部署的标准环境（由运维预配集群、Namespace 与审批红线）
+                      1. 勾选启用的标准环境（已按环境特性自动配好默认规格，可逐个微调）
                     </span>
                     <span className="text-[11px] text-slate-500">
                       已选 {enabledEnvs.length} 个环境
@@ -693,23 +853,16 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {envCatalog.map((tpl) => {
                       const checked = enabledEnvs.includes(tpl.code);
+                      const cfg = getEnvConfig(tpl.code);
                       return (
                         <button
                           key={tpl.code}
                           type="button"
-                          onClick={() =>
-                            setEnabledEnvs((prev) =>
-                              prev.includes(tpl.code)
-                                ? prev.length > 1
-                                  ? prev.filter((c) => c !== tpl.code)
-                                  : prev
-                                : [...prev, tpl.code]
-                            )
-                          }
+                          onClick={() => handleToggleEnv(tpl.code)}
                           className={`rounded-xl border p-2.5 text-left transition ${
                             checked
                               ? "border-sky-500 bg-sky-500/15"
-                              : "border-slate-800 bg-slate-900/50 opacity-75 hover:opacity-100"
+                              : "border-slate-800 bg-slate-900/50 opacity-70 hover:opacity-100"
                           }`}
                         >
                           <div className="flex items-center justify-between">
@@ -718,8 +871,10 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                               {checked ? "✓" : "+"} {tpl.code}
                             </span>
                           </div>
-                          <div className="mt-1 truncate font-mono text-[10px] text-slate-400">
-                            {tpl.cluster}
+                          <div className="mt-1 font-mono text-[10px] text-slate-400">
+                            {checked
+                              ? `${cfg.replicas}副本 · ${cfg.cpu_limit} / ${cfg.memory_limit}`
+                              : tpl.cluster}
                           </div>
                         </button>
                       );
@@ -728,189 +883,231 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                 </div>
               )}
 
-              {/* Resource Tier Presets */}
-              <div>
-                <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                  <Cpu className="h-3.5 w-3.5 text-sky-400" />
-                  1. 单 Pod 容器规格档位（选预设后也可在下方精确微调）
+              {/* Per-Environment Tab Bar + Editor */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {enabledEnvs.map((ec) => {
+                      const tpl = envCatalog.find((e) => e.code === ec);
+                      const active = focusedEnvCode === ec;
+                      return (
+                        <button
+                          key={ec}
+                          type="button"
+                          onClick={() => setActiveEnvTab(ec)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                            active
+                              ? "bg-sky-500 text-white"
+                              : "border border-slate-800 bg-slate-900 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {tpl?.name || ec} ({ec})
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {enabledEnvs.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleCopyActiveToAll}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:border-sky-500 hover:text-white"
+                    >
+                      <Copy className="h-3 w-3" />
+                      将此环境规格复制到全部已选环境
+                    </button>
+                  )}
                 </div>
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  {RESOURCE_PRESETS.map((preset) => {
-                    const active =
-                      cpuLimit === preset.cpu_limit && memoryLimit === preset.memory_limit;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setCpuRequest(preset.cpu_request);
-                          setCpuLimit(preset.cpu_limit);
-                          setMemoryRequest(preset.memory_request);
-                          setMemoryLimit(preset.memory_limit);
-                        }}
-                        className={`rounded-xl border p-3 text-left transition ${
-                          active
-                            ? "border-sky-500 bg-sky-500/15"
-                            : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
-                        }`}
-                      >
-                        <div className="text-xs font-semibold text-white">{preset.label}</div>
-                        <div className="mt-1 font-mono text-[11px] text-emerald-300">
-                          CPU {preset.cpu_request}~{preset.cpu_limit} · 内存 {preset.memory_request}~
-                          {preset.memory_limit}
-                        </div>
-                        <div className="mt-1 text-[11px] text-slate-400">{preset.desc}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
 
-              {/* Exact CPU/Memory + Replicas */}
-              <div className="grid gap-3 sm:grid-cols-4">
-                <div>
-                  <label className="mb-1 block text-xs text-slate-300">CPU 保障 (Request)</label>
-                  <input
-                    value={cpuRequest}
-                    onChange={(e) => setCpuRequest(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                    placeholder="500m"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-300">CPU 上限 (Limit)</label>
-                  <input
-                    value={cpuLimit}
-                    onChange={(e) => setCpuLimit(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                    placeholder="1000m"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-300">内存保障 (Request)</label>
-                  <input
-                    value={memoryRequest}
-                    onChange={(e) => setMemoryRequest(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                    placeholder="512Mi"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-300">内存上限 (Limit)</label>
-                  <input
-                    value={memoryLimit}
-                    onChange={(e) => setMemoryLimit(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                    placeholder="1Gi"
-                  />
-                </div>
-              </div>
+                {copiedAllHint && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+                    ✓ {copiedAllHint}
+                  </div>
+                )}
 
-              {/* Dev & Prod Replicas + Live Quota Estimator */}
-              <div className="grid gap-4 sm:grid-cols-2">
+                {/* Quick Tier Presets for focused env */}
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
-                    开发环境副本数 (Dev Replicas)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={devReplicas}
-                    onChange={(e) => setDevReplicas(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                  />
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
+                      <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                      {focusedEnvTpl?.name || focusedEnvCode} 单 Pod 规格档位
+                    </span>
+                    {focusedEnvTpl && (
+                      <span className="font-mono text-[11px] text-slate-400">
+                        运维上限：≤ {focusedEnvTpl.max_cpu_limit} / {focusedEnvTpl.max_memory_limit} · 最多 {focusedEnvTpl.max_replicas} 副本
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {RESOURCE_PRESETS.map((preset) => {
+                      const active =
+                        focusedEnvCfg.cpu_limit === preset.cpu_limit &&
+                        focusedEnvCfg.memory_limit === preset.memory_limit;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            updateEnvConfig(focusedEnvCode, {
+                              cpu_request: preset.cpu_request,
+                              cpu_limit: preset.cpu_limit,
+                              memory_request: preset.memory_request,
+                              memory_limit: preset.memory_limit,
+                            })
+                          }
+                          className={`rounded-lg border p-2.5 text-left transition ${
+                            active
+                              ? "border-sky-500 bg-sky-500/15"
+                              : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="text-xs font-semibold text-white">{preset.label}</div>
+                          <div className="mt-0.5 font-mono text-[11px] text-emerald-300">
+                            {preset.cpu_request}~{preset.cpu_limit} · {preset.memory_request}~
+                            {preset.memory_limit}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-300">
-                    生产环境副本数 (Prod Replicas · 建议 ≥ 2 高可用)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={prodReplicas}
-                    onChange={(e) => setProdReplicas(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                  />
-                </div>
-              </div>
 
-              <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-200">
-                📊 <strong>生产环境预计总资源配额</strong>：{prodReplicas} 副本 × (上限 CPU{" "}
-                <span className="font-mono">{cpuLimit}</span> / 内存{" "}
-                <span className="font-mono">{memoryLimit}</span>) = 最高占用{" "}
-                <strong className="font-mono">{formatTotalCPU(prodTotalCPULim)}</strong> CPU、
-                <strong className="font-mono">{formatTotalMem(prodTotalMemLim)}</strong> 内存
-                （蓝绿发布切换瞬间会临时占用双倍资源，请确保集群余量充足）。
-              </div>
-
-              {/* Port, Health & Ingress */}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs text-slate-300">容器监听端口</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={containerPort}
-                    onChange={(e) => setContainerPort(Number(e.target.value) || 8080)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-300">
-                    HTTP 健康检查路径（自动生成就绪/存活探针）
-                  </label>
-                  <input
-                    value={healthPath}
-                    onChange={(e) => setHealthPath(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                    placeholder="/healthz"
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                    <Globe className="h-3.5 w-3.5 text-sky-400" />
-                    自动生成外网域名访问（K8s Ingress）
-                  </span>
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                {/* Exact CPU / Memory / Replicas / Strategy for focused env */}
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">CPU 保障</label>
                     <input
-                      type="checkbox"
-                      checked={enableIngress}
-                      onChange={(e) => setEnableIngress(e.target.checked)}
-                      className="h-4 w-4 accent-sky-500"
+                      value={focusedEnvCfg.cpu_request}
+                      onChange={(e) =>
+                        updateEnvConfig(focusedEnvCode, { cpu_request: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
                     />
-                    开启域名访问
-                  </label>
-                </div>
-                {enableIngress && (
-                  <div className="mt-3 flex flex-wrap items-center gap-3">
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">CPU 上限</label>
                     <input
-                      value={ingressHost}
-                      onChange={(e) => setIngressHost(e.target.value)}
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white"
-                      placeholder="例如：user-center.acme.dev"
+                      value={focusedEnvCfg.cpu_limit}
+                      onChange={(e) =>
+                        updateEnvConfig(focusedEnvCode, { cpu_limit: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
                     />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">内存保障</label>
+                    <input
+                      value={focusedEnvCfg.memory_request}
+                      onChange={(e) =>
+                        updateEnvConfig(focusedEnvCode, { memory_request: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">内存上限</label>
+                    <input
+                      value={focusedEnvCfg.memory_limit}
+                      onChange={(e) =>
+                        updateEnvConfig(focusedEnvCode, { memory_limit: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">
+                      {focusedEnvTpl?.name || focusedEnvCode} 副本数 (Replicas)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={focusedEnvTpl?.max_replicas || 50}
+                      value={focusedEnvCfg.replicas}
+                      onChange={(e) =>
+                        updateEnvConfig(focusedEnvCode, {
+                          replicas: Math.max(1, Number(e.target.value) || 1),
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">
+                      {focusedEnvTpl?.name || focusedEnvCode} 发布策略
+                    </label>
+                    <select
+                      value={focusedEnvCfg.strategy}
+                      onChange={(e) =>
+                        updateEnvConfig(focusedEnvCode, { strategy: e.target.value as Strategy })
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="rolling">滚动发布 (Rolling)</option>
+                      <option value="blue_green">蓝绿发布 (Blue-Green · 秒级切流)</option>
+                      <option value="canary">金丝雀发布 (Canary · 灰度放量)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Per-Environment Ingress */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-300">
+                      <Globe className="h-3.5 w-3.5 text-sky-400" />
+                      {focusedEnvTpl?.name || focusedEnvCode} 域名访问 (Ingress)
+                    </span>
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
                       <input
                         type="checkbox"
-                        checked={ingressTLS}
-                        onChange={(e) => setIngressTLS(e.target.checked)}
-                        className="h-4 w-4 accent-sky-500"
+                        checked={focusedEnvCfg.enable_ingress}
+                        onChange={(e) =>
+                          updateEnvConfig(focusedEnvCode, { enable_ingress: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 accent-sky-500"
                       />
-                      启用 HTTPS (TLS)
+                      开启域名
                     </label>
                   </div>
-                )}
+                  {focusedEnvCfg.enable_ingress && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                      <input
+                        value={focusedEnvCfg.ingress_host}
+                        onChange={(e) =>
+                          updateEnvConfig(focusedEnvCode, { ingress_host: e.target.value })
+                        }
+                        className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
+                      />
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={focusedEnvCfg.ingress_tls}
+                          onChange={(e) =>
+                            updateEnvConfig(focusedEnvCode, { ingress_tls: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 accent-sky-500"
+                        />
+                        HTTPS (TLS)
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Quota Estimator for focused env */}
+                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
+                  📊 <strong>{focusedEnvTpl?.name || focusedEnvCode} 预计总配额</strong>：
+                  {focusedEnvCfg.replicas} 副本 × (CPU <span className="font-mono">{focusedEnvCfg.cpu_limit}</span> / 内存{" "}
+                  <span className="font-mono">{focusedEnvCfg.memory_limit}</span>) = 最高{" "}
+                  <strong className="font-mono">{formatTotalCPU(focusedTotalCPULim)}</strong> CPU、
+                  <strong className="font-mono">{formatTotalMem(focusedTotalMemLim)}</strong> 内存
+                  {focusedEnvCfg.strategy === "blue_green" ? "（蓝绿切流瞬间临时占用双倍资源）" : ""}
+                </div>
               </div>
             </div>
           )}
 
-          {/* STEP 4: Pipeline Preset & Final Review */}
+          {/* STEP 4: Pipeline Preset & Final Per-Env Review */}
           {step === 4 && (
             <div className="space-y-5">
               <div>
@@ -951,40 +1148,15 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                 </div>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    开发环境发布策略
-                  </label>
-                  <select
-                    value={devStrategy}
-                    onChange={(e) => setDevStrategy(e.target.value as Strategy)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="rolling">滚动发布 (Rolling · 推荐开发环境)</option>
-                    <option value="blue_green">蓝绿发布 (Blue-Green)</option>
-                    <option value="canary">金丝雀发布 (Canary)</option>
-                  </select>
+              {/* Final Review Summary Card with Per-Environment Breakdown */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-white">创建前各环境差异化配置总览</span>
+                  <span className="text-slate-400">
+                    端口 <span className="font-mono text-slate-200">{containerPort}</span> · 探针{" "}
+                    <span className="font-mono text-slate-200">{healthPath}</span>
+                  </span>
                 </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    生产环境发布策略
-                  </label>
-                  <select
-                    value={prodStrategy}
-                    onChange={(e) => setProdStrategy(e.target.value as Strategy)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="blue_green">蓝绿发布 (Blue-Green · 毫秒切流/回滚)</option>
-                    <option value="canary">金丝雀发布 (Canary · 灰度渐进放量)</option>
-                    <option value="rolling">滚动发布 (Rolling · 平滑逐批替换)</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Final Review Summary Card */}
-              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
-                <div className="mb-2 font-semibold text-white">创建前配置总览确认</div>
                 <div className="grid gap-2 text-slate-300 sm:grid-cols-2">
                   <div>
                     应用：<span className="font-semibold text-white">{name}</span>（
@@ -997,12 +1169,46 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                     {primaryOwner || "张伟"}
                     {backupOwner ? ` / 备：${backupOwner}` : ""}
                   </div>
-                  <div>
-                    单 Pod 配额：<span className="font-mono text-emerald-300">CPU {cpuRequest}~{cpuLimit} / 内存 {memoryRequest}~{memoryLimit}</span>
-                  </div>
-                  <div>
-                    副本与端口：Dev {devReplicas} 副本 / Prod {prodReplicas} 副本 · 端口 {containerPort}（探针 {healthPath}）
-                  </div>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-slate-800">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-950/60 text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2">环境</th>
+                        <th className="px-3 py-2">副本</th>
+                        <th className="px-3 py-2">CPU (保/限)</th>
+                        <th className="px-3 py-2">内存 (保/限)</th>
+                        <th className="px-3 py-2">策略</th>
+                        <th className="px-3 py-2">域名</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80">
+                      {enabledEnvs.map((ec) => {
+                        const cfg = getEnvConfig(ec);
+                        const tpl = envCatalog.find((e) => e.code === ec);
+                        return (
+                          <tr key={ec}>
+                            <td className="px-3 py-2 font-medium text-white">
+                              {tpl?.name || ec} <span className="font-mono text-slate-400">({ec})</span>
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-200">{cfg.replicas}</td>
+                            <td className="px-3 py-2 font-mono text-emerald-300">
+                              {cfg.cpu_request} / {cfg.cpu_limit}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-emerald-300">
+                              {cfg.memory_request} / {cfg.memory_limit}
+                            </td>
+                            <td className="px-3 py-2 text-slate-300">{cfg.strategy}</td>
+                            <td className="px-3 py-2 font-mono text-slate-400">
+                              {cfg.enable_ingress
+                                ? `${cfg.ingress_tls ? "https://" : "http://"}${cfg.ingress_host}`
+                                : "仅集群内访问"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>

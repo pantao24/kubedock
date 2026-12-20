@@ -64,6 +64,18 @@ type EnvState struct {
 	LiveYAML       string            `json:"live_yaml"`
 }
 
+type EnvResourceSpec struct {
+	Replicas      int32       `json:"replicas"`
+	Strategy      cd.Strategy `json:"strategy"`
+	CPURequest    string      `json:"cpu_request"`
+	CPULimit      string      `json:"cpu_limit"`
+	MemoryRequest string      `json:"memory_request"`
+	MemoryLimit   string      `json:"memory_limit"`
+	EnableIngress bool        `json:"enable_ingress"`
+	IngressHost   string      `json:"ingress_host"`
+	IngressTLS    bool        `json:"ingress_tls"`
+}
+
 type CreateAppRequest struct {
 	Code            string                    `json:"code"`
 	Name            string                    `json:"name"`
@@ -82,6 +94,7 @@ type CreateAppRequest struct {
 	PipelinePreset  string                    `json:"pipeline_preset"` // "standard" or "fast"
 	PipelineSteps   []dag.StepDef             `json:"pipeline_steps"`
 	EnabledEnvs     []string                  `json:"enabled_envs"` // SRE standard env codes e.g. ["dev","qa","prod"]
+	EnvConfigs      map[string]EnvResourceSpec `json:"env_configs,omitempty"`
 	DevStrategy     cd.Strategy               `json:"dev_strategy"`
 	ProdStrategy    cd.Strategy               `json:"prod_strategy"`
 	DevReplicas     int32                     `json:"dev_replicas"`
@@ -987,6 +1000,43 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 				reps = prodReplicas
 			}
 		}
+
+		// Apply explicit per-environment overrides when provided by the wizard/API
+		if cfg, hasCfg := req.EnvConfigs[tpl.Code]; hasCfg {
+			if cfg.Strategy != "" {
+				if !isValidStrategy(cfg.Strategy) {
+					return nil, fmt.Errorf("环境 %s 不支持的发布策略: %s", tpl.Code, cfg.Strategy)
+				}
+				st = cfg.Strategy
+			}
+			if cfg.Replicas > 0 {
+				reps = cfg.Replicas
+			}
+			if tpl.MaxReplicas > 0 && reps > tpl.MaxReplicas {
+				return nil, fmt.Errorf("环境「%s (%s)」副本数 %d 超过运维上限 %d", tpl.Name, tpl.Code, reps, tpl.MaxReplicas)
+			}
+			if strings.TrimSpace(cfg.CPURequest) != "" {
+				m.CPURequest = strings.TrimSpace(cfg.CPURequest)
+			}
+			if strings.TrimSpace(cfg.CPULimit) != "" {
+				m.CPULimit = strings.TrimSpace(cfg.CPULimit)
+			}
+			if strings.TrimSpace(cfg.MemoryRequest) != "" {
+				m.MemoryRequest = strings.TrimSpace(cfg.MemoryRequest)
+			}
+			if strings.TrimSpace(cfg.MemoryLimit) != "" {
+				m.MemoryLimit = strings.TrimSpace(cfg.MemoryLimit)
+			}
+			m.EnableIngress = cfg.EnableIngress
+			m.IngressHost = strings.TrimSpace(cfg.IngressHost)
+			m.IngressTLS = cfg.IngressTLS
+			if tpl.Code == "prod" {
+				m.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: "production"}}
+			} else {
+				m.EnvVars = []cd.EnvVarSpec{{Key: "APP_ENV", Value: tpl.Code}}
+			}
+		}
+
 		rendered := cd.RenderDeploymentYAML(cd.DeploySpec{
 			AppCode:      code,
 			Environment:  tpl.Code,

@@ -418,3 +418,76 @@ func TestSplitTeamWithTransitionCollabAndDetachedOwnerReassign(t *testing.T) {
 		t.Fatalf("expected source team-trade retained as transitional collab team, got %v", app.CollabTeamIDs)
 	}
 }
+
+func TestCreateAppPerEnvironmentResourceConfigs(t *testing.T) {
+	svc := newTestService()
+
+	app, err := svc.CreateApp(CreateAppRequest{
+		Code:        "inventory-svc",
+		Name:        "库存服务",
+		ProjectCode: "trade-center",
+		EnabledEnvs: []string{"dev", "qa", "prod"},
+		ContainerPort: 8080,
+		HealthPath:  "/healthz",
+		EnvConfigs: map[string]EnvResourceSpec{
+			"dev": {
+				Replicas:      1,
+				Strategy:      cd.StrategyRolling,
+				CPURequest:    "250m",
+				CPULimit:      "500m",
+				MemoryRequest: "256Mi",
+				MemoryLimit:   "512Mi",
+				EnableIngress: false,
+			},
+			"qa": {
+				Replicas:      1,
+				Strategy:      cd.StrategyRolling,
+				CPURequest:    "250m",
+				CPULimit:      "500m",
+				MemoryRequest: "256Mi",
+				MemoryLimit:   "512Mi",
+				EnableIngress: true,
+				IngressHost:   "inventory.qa.local",
+				IngressTLS:    false,
+			},
+			"prod": {
+				Replicas:      3,
+				Strategy:      cd.StrategyCanary,
+				CPURequest:    "1000m",
+				CPULimit:      "2000m",
+				MemoryRequest: "1Gi",
+				MemoryLimit:   "2Gi",
+				EnableIngress: true,
+				IngressHost:   "inventory.acme.dev",
+				IngressTLS:    true,
+			},
+		},
+	}, "zhangwei")
+	if err != nil {
+		t.Fatalf("CreateApp with EnvConfigs failed: %v", err)
+	}
+	if len(app.Environments) != 3 {
+		t.Fatalf("expected 3 environments, got %d", len(app.Environments))
+	}
+	devEnv := findEnv(app, "dev")
+	prodEnv := findEnv(app, "prod")
+	if devEnv.Replicas != 1 || devEnv.Manifest.CPULimit != "500m" || devEnv.Manifest.MemoryLimit != "512Mi" || devEnv.Manifest.EnableIngress {
+		t.Fatalf("unexpected dev config: %+v", devEnv)
+	}
+	if prodEnv.Replicas != 3 || prodEnv.Strategy != cd.StrategyCanary || prodEnv.Manifest.CPULimit != "2000m" || prodEnv.Manifest.MemoryLimit != "2Gi" || !prodEnv.Manifest.IngressTLS {
+		t.Fatalf("unexpected prod config: %+v", prodEnv)
+	}
+
+	// Exceeding SRE dev max replicas (4) should be rejected
+	if _, err := svc.CreateApp(CreateAppRequest{
+		Code:        "too-big-dev",
+		Name:        "超限测试",
+		ProjectCode: "trade-center",
+		EnabledEnvs: []string{"dev"},
+		EnvConfigs: map[string]EnvResourceSpec{
+			"dev": {Replicas: 9, CPURequest: "250m", CPULimit: "500m", MemoryRequest: "256Mi", MemoryLimit: "512Mi"},
+		},
+	}, "zhangwei"); err == nil {
+		t.Fatal("expected dev replicas exceeding SRE max_replicas=4 to fail")
+	}
+}
