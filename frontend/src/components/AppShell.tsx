@@ -49,11 +49,11 @@ const GOVERNANCE_NAV = [
 ];
 
 const SETTINGS_NAV = [
-  { href: "/settings/environments", label: "标准环境目录", icon: Layers },
-  { href: "/settings/clusters", label: "K8s 集群管理", icon: Server },
-  { href: "/settings/registries", label: "镜像仓库管理", icon: Package },
-  { href: "/settings/git", label: "Git 与 Webhook", icon: GitBranch },
-  { href: "/settings/notifications", label: "消息通知渠道", icon: Bell },
+  { href: "/clusters", label: "K8s 集群管理", icon: Server, match: (p: string) => p.startsWith("/clusters") },
+  { href: "/settings/environments", label: "标准环境目录", icon: Layers, match: (p: string) => p === "/settings/environments" },
+  { href: "/settings/registries", label: "镜像仓库管理", icon: Package, match: (p: string) => p === "/settings/registries" },
+  { href: "/settings/git", label: "Git 与 Webhook", icon: GitBranch, match: (p: string) => p === "/settings/git" },
+  { href: "/settings/notifications", label: "消息通知渠道", icon: Bell, match: (p: string) => p === "/settings/notifications" },
 ];
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -225,7 +225,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   item.href === "/settings/environments"
               ).map((item) => {
                 const Icon = item.icon;
-                const active = pathname === item.href;
+                const active = item.match(pathname);
                 return (
                   <Link
                     key={item.href}

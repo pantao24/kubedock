@@ -119,7 +119,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
       { id: "nav:members", group: "页面导航", title: "成员与交接 (RBAC)", subtitle: "/governance/members", keywords: "members rbac 成员 离职 交接 权限", icon: Users, action: () => go("/governance/members") },
       { id: "nav:audit", group: "页面导航", title: "孤儿巡检与封网审计", subtitle: "/governance/audit", keywords: "orphan freeze audit 孤儿 封网 审计", icon: FileSearch, action: () => go("/governance/audit") },
       { id: "nav:envs", group: "页面导航", title: "标准环境目录 (SRE)", subtitle: "/settings/environments", keywords: "environments sre 标准 环境 目录 namespace", icon: Layers, action: () => go("/settings/environments") },
-      { id: "nav:clusters", group: "页面导航", title: "K8s 集群管理", subtitle: "/settings/clusters", keywords: "clusters k8s 集群 kubeconfig", icon: Server, action: () => go("/settings/clusters") },
+      { id: "nav:clusters", group: "页面导航", title: "K8s 集群管理控制台", subtitle: "/clusters", keywords: "clusters k8s 集群 节点 pod namespace kubeconfig", icon: Server, action: () => go("/clusters") },
       { id: "nav:registries", group: "页面导航", title: "镜像仓库管理 (OCI V2)", subtitle: "/settings/registries", keywords: "registries oci harbor ghcr acr 镜像 仓库", icon: Package, action: () => go("/settings/registries") },
       { id: "nav:git", group: "页面导航", title: "Git 凭据与 Webhook", subtitle: "/settings/git", keywords: "git webhook github gitlab gitea 凭据", icon: GitBranch, action: () => go("/settings/git") },
       { id: "nav:notify", group: "页面导航", title: "消息通知渠道", subtitle: "/settings/notifications", keywords: "notifications feishu dingtalk slack 通知 飞书 钉钉", icon: Bell, action: () => go("/settings/notifications") },

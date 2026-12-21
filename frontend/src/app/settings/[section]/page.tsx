@@ -681,13 +681,21 @@ export default function SettingsSectionPage() {
                   <div className="font-mono text-[11px] text-slate-500">凭据：{c.auth_masked}</div>
                 </div>
                 <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
-                  <button
-                    onClick={() => handleTest(`${API_BASE}/clusters/${c.id}/test`)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
-                  >
-                    <Wifi className="h-3.5 w-3.5" />
-                    测试集群连通性
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href={`/clusters/${c.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
+                    >
+                      进入集群控制台 →
+                    </Link>
+                    <button
+                      onClick={() => handleTest(`${API_BASE}/clusters/${c.id}/test`)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
+                    >
+                      <Wifi className="h-3.5 w-3.5" />
+                      连通测试
+                    </button>
+                  </div>
                   <button
                     onClick={() => handleDelete(`${API_BASE}/clusters/${c.id}`)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"

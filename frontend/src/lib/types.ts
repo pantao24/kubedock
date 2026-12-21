@@ -511,5 +511,155 @@ export interface Swimlane {
   created_at: string;
 }
 
+export interface ClusterOverview {
+  k8s_version: string;
+  node_count: number;
+  ready_node_count: number;
+  namespace_count: number;
+  deployment_count: number;
+  pod_total: number;
+  pod_running: number;
+  pod_pending: number;
+  pod_failed: number;
+  cpu_capacity_millis: number;
+  cpu_allocatable_millis: number;
+  cpu_requested_millis: number;
+  cpu_limit_millis: number;
+  memory_capacity_bytes: number;
+  memory_allocatable_bytes: number;
+  memory_requested_bytes: number;
+  memory_limit_bytes: number;
+  warning_events: number;
+  checked_at: string;
+}
+
+export interface ClusterNodeInfo {
+  name: string;
+  status: string;
+  unschedulable: boolean;
+  roles: string[];
+  internal_ip: string;
+  kubelet_version: string;
+  os_image: string;
+  container_runtime: string;
+  architecture: string;
+  pod_count: number;
+  pod_capacity: number;
+  cpu_capacity_millis: number;
+  cpu_allocatable_millis: number;
+  cpu_requested_millis: number;
+  memory_capacity_bytes: number;
+  memory_allocatable_bytes: number;
+  memory_requested_bytes: number;
+  created_at: string;
+}
+
+export interface ClusterDetailResponse {
+  cluster: ClusterConfig;
+  bound_envs: string[];
+  live: boolean;
+  error?: string;
+  overview?: ClusterOverview;
+  nodes: ClusterNodeInfo[];
+}
+
+export interface ClusterNamespaceInfo {
+  name: string;
+  status: string;
+  labels?: Record<string, string>;
+  pod_count: number;
+  deployment_count: number;
+  is_system: boolean;
+  created_at: string;
+}
+
+export interface ClusterDeploymentInfo {
+  namespace: string;
+  name: string;
+  images: string[];
+  desired_replicas: number;
+  ready_replicas: number;
+  available_replicas: number;
+  strategy: string;
+  managed_by_kubedock: boolean;
+  labels?: Record<string, string>;
+  created_at: string;
+}
+
+export interface ClusterPodInfo {
+  namespace: string;
+  name: string;
+  phase: string;
+  ready: boolean;
+  ready_count: string;
+  restarts: number;
+  node_name: string;
+  pod_ip: string;
+  images: string[];
+  containers: string[];
+  cpu_request_millis: number;
+  memory_request_bytes: number;
+  reason: string;
+  diagnosis: string;
+  suggestion: string;
+  created_at: string;
+}
+
+export interface ClusterServiceInfo {
+  namespace: string;
+  name: string;
+  type: string;
+  cluster_ip: string;
+  ports: string[];
+  selector?: Record<string, string>;
+  created_at: string;
+}
+
+export interface ClusterIngressInfo {
+  namespace: string;
+  name: string;
+  class_name?: string;
+  hosts: string[];
+  paths: string[];
+  tls: boolean;
+  created_at: string;
+}
+
+export interface ClusterConfigMapInfo {
+  namespace: string;
+  name: string;
+  data_keys: string[];
+  data?: Record<string, string>;
+  created_at: string;
+}
+
+export interface ClusterSecretInfo {
+  namespace: string;
+  name: string;
+  type: string;
+  data_keys: string[];
+  key_count: number;
+  created_at: string;
+}
+
+export interface ClusterNetworkConfig {
+  services: ClusterServiceInfo[];
+  ingresses: ClusterIngressInfo[];
+  configmaps: ClusterConfigMapInfo[];
+  secrets: ClusterSecretInfo[];
+}
+
+export interface ClusterEventInfo {
+  namespace: string;
+  type: string;
+  reason: string;
+  object_kind: string;
+  object_name: string;
+  message: string;
+  diagnosis: string;
+  count: number;
+  last_timestamp: string;
+}
+
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE || "/api/v1";

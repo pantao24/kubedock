@@ -121,6 +121,19 @@ func (s *Server) routes() {
 	s.route("POST /api/v1/clusters", s.handleAddCluster)
 	s.route("DELETE /api/v1/clusters/{id}", s.handleDeleteCluster)
 	s.route("POST /api/v1/clusters/{id}/test", s.handleTestCluster)
+	s.route("GET /api/v1/clusters/{id}/overview", s.handleClusterOverview)
+	s.route("PUT /api/v1/clusters/{id}/nodes/{nodeName}/cordon", s.handleClusterNodeCordon)
+	s.route("GET /api/v1/clusters/{id}/namespaces", s.handleClusterNamespaces)
+	s.route("POST /api/v1/clusters/{id}/namespaces", s.handleClusterCreateNamespace)
+	s.route("GET /api/v1/clusters/{id}/workloads", s.handleClusterWorkloads)
+	s.route("PUT /api/v1/clusters/{id}/deployments/{namespace}/{name}/scale", s.handleClusterScaleDeployment)
+	s.route("POST /api/v1/clusters/{id}/deployments/{namespace}/{name}/restart", s.handleClusterRestartDeployment)
+	s.route("GET /api/v1/clusters/{id}/deployments/{namespace}/{name}/yaml", s.handleClusterDeploymentYAML)
+	s.route("GET /api/v1/clusters/{id}/pods/{namespace}/{podName}/logs", s.handleClusterPodLogs)
+	s.route("GET /api/v1/clusters/{id}/pods/{namespace}/{podName}/yaml", s.handleClusterPodYAML)
+	s.route("DELETE /api/v1/clusters/{id}/pods/{namespace}/{podName}", s.handleClusterDeletePod)
+	s.route("GET /api/v1/clusters/{id}/network", s.handleClusterNetwork)
+	s.route("GET /api/v1/clusters/{id}/events", s.handleClusterEvents)
 
 	s.route("GET /api/v1/registries", s.handleListRegistries)
 	s.route("POST /api/v1/registries", s.handleAddRegistry)
@@ -334,6 +347,228 @@ func (s *Server) handleTestCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func writeClusterErr(w http.ResponseWriter, err error) {
+	if service.IsPermissionDeniedErr(err) {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeError(w, http.StatusBadRequest, err.Error())
+}
+
+func (s *Server) handleClusterOverview(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	res, err := s.svc.GetClusterOverview(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleClusterNodeCordon(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	var req struct {
+		Cordoned bool `json:"cordoned"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	info, err := s.svc.SetClusterNodeCordoned(r.Context(), id, r.PathValue("nodeName"), req.Cordoned, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleClusterNamespaces(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	items, err := s.svc.ListClusterNamespaces(r.Context(), id)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"namespaces": items})
+}
+
+func (s *Server) handleClusterCreateNamespace(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	created, err := s.svc.CreateClusterNamespace(r.Context(), id, req.Name, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleClusterWorkloads(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	ns := r.URL.Query().Get("namespace")
+	deps, pods, err := s.svc.ListClusterWorkloads(r.Context(), id, ns)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deployments": deps, "pods": pods})
+}
+
+func (s *Server) handleClusterScaleDeployment(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	var req struct {
+		Replicas int32 `json:"replicas"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	dep, err := s.svc.ScaleClusterDeployment(r.Context(), id, r.PathValue("namespace"), r.PathValue("name"), req.Replicas, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dep)
+}
+
+func (s *Server) handleClusterRestartDeployment(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	if err := s.svc.RestartClusterDeployment(r.Context(), id, r.PathValue("namespace"), r.PathValue("name"), principal(r).Username); err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "restarted"})
+}
+
+func (s *Server) handleClusterDeploymentYAML(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	out, err := s.svc.GetClusterDeploymentYAML(r.Context(), id, r.PathValue("namespace"), r.PathValue("name"))
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"yaml": out})
+}
+
+func (s *Server) handleClusterPodLogs(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	tail := int64(200)
+	if v := r.URL.Query().Get("tail"); v != "" {
+		if n, parseErr := strconv.ParseInt(v, 10, 64); parseErr == nil && n > 0 {
+			tail = n
+		}
+	}
+	logs, err := s.svc.GetClusterPodLogs(r.Context(), id, r.PathValue("namespace"), r.PathValue("podName"), r.URL.Query().Get("container"), tail, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"logs": logs})
+}
+
+func (s *Server) handleClusterPodYAML(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	out, err := s.svc.GetClusterPodYAML(r.Context(), id, r.PathValue("namespace"), r.PathValue("podName"))
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"yaml": out})
+}
+
+func (s *Server) handleClusterDeletePod(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	if err := s.svc.DeleteClusterPod(r.Context(), id, r.PathValue("namespace"), r.PathValue("podName"), principal(r).Username); err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleClusterNetwork(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	res, err := s.svc.ListClusterNetworkConfig(r.Context(), id, r.URL.Query().Get("namespace"))
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleClusterEvents(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	limit := 100
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, parseErr := strconv.Atoi(v); parseErr == nil && n > 0 {
+			limit = n
+		}
+	}
+	items, err := s.svc.ListClusterEvents(r.Context(), id, r.URL.Query().Get("namespace"), limit)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": items})
 }
 
 func (s *Server) handleListRegistries(w http.ResponseWriter, r *http.Request) {
