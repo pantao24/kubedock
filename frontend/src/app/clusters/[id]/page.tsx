@@ -466,6 +466,13 @@ export default function ClusterDetailPage() {
         </div>
       </div>
 
+      {/* Read-only Role Notice */}
+      {!isAdmin && currentUser && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          当前身份为 <strong>{currentUser.display_name}</strong>（集群只读模式）：节点禁止调度、新建命名空间、扩缩容、滚动重启、Pod 日志与重建仅限 <strong>平台管理员（如：张伟）</strong> 操作。
+        </div>
+      )}
+
       {/* Notice Banner */}
       {notice && (
         <div
