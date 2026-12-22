@@ -142,7 +142,7 @@ export default function ApprovalsCenterPage() {
           onClick={() => setFilter("all")}
           className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
             filter === "all"
-              ? "bg-sky-500 text-slate-950"
+              ? "bg-sky-500 text-white"
               : "border border-slate-700 bg-slate-900 text-slate-300"
           }`}
         >

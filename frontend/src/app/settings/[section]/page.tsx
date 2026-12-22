@@ -302,7 +302,7 @@ export default function SettingsSectionPage() {
         </div>
         <button
           onClick={() => setShowForm((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-400"
         >
           <Plus className="h-4 w-4" />
           {section === "environments"
@@ -367,8 +367,11 @@ export default function SettingsSectionPage() {
       {/* --- SRE GLOBAL ENVIRONMENT CATALOG --- */}
       {section === "environments" && (
         <div className="space-y-4">
-          <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs leading-5 text-sky-200">
-            🛡️ <strong>运维/研发职责分离</strong>：全公司标准环境由 <strong>运维（Platform Admin）</strong> 在此统一维护集群绑定、Namespace 规范、审批红线与资源上限；<strong>研发</strong>在新建和管理应用时，只需一键勾选“启用哪些环境”，无需关心底层集群且无法绕过安全护栏。
+          <div className="flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs leading-5 text-sky-200">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+            <div>
+              <strong>运维/研发职责分离</strong>：全公司标准环境由 <strong>运维（Platform Admin）</strong> 在此统一维护集群绑定、Namespace 规范、审批红线与资源上限；<strong>研发</strong>在新建和管理应用时，只需一键勾选“启用哪些环境”，无需关心底层集群且无法绕过安全护栏。
+            </div>
           </div>
 
           {showForm && (
@@ -865,7 +868,7 @@ export default function SettingsSectionPage() {
                       <button
                         onClick={() => handleBrowseTags(r.id, browseRepo)}
                         disabled={browseLoading}
-                        className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                        className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-50"
                       >
                         {browseLoading ? "查询中..." : "拉取真实 Tag"}
                       </button>

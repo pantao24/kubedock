@@ -188,7 +188,7 @@ export default function TriggerRunModal({
             }}
             className={`inline-flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition ${
               modeTab === "pipeline"
-                ? "bg-sky-500 text-slate-950"
+                ? "bg-sky-500 text-white"
                 : "border border-slate-800 bg-slate-900 text-slate-300 hover:text-white"
             }`}
           >
@@ -409,7 +409,7 @@ export default function TriggerRunModal({
               type="button"
               onClick={handleRunPipeline}
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-50"
             >
               {submitting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

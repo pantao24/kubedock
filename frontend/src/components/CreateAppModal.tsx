@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Copy,
   Cpu,
+  Gauge,
   Globe,
 } from "lucide-react";
 import {
@@ -1095,13 +1096,16 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                 </div>
 
                 {/* Live Quota Estimator for focused env */}
-                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
-                  📊 <strong>{focusedEnvTpl?.name || focusedEnvCode} 预计总配额</strong>：
-                  {focusedEnvCfg.replicas} 副本 × (CPU <span className="font-mono">{focusedEnvCfg.cpu_limit}</span> / 内存{" "}
-                  <span className="font-mono">{focusedEnvCfg.memory_limit}</span>) = 最高{" "}
-                  <strong className="font-mono">{formatTotalCPU(focusedTotalCPULim)}</strong> CPU、
-                  <strong className="font-mono">{formatTotalMem(focusedTotalMemLim)}</strong> 内存
-                  {focusedEnvCfg.strategy === "blue_green" ? "（蓝绿切流瞬间临时占用双倍资源）" : ""}
+                <div className="flex items-start gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-200">
+                  <Gauge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+                  <div>
+                    <strong>{focusedEnvTpl?.name || focusedEnvCode} 预计总配额</strong>：
+                    {focusedEnvCfg.replicas} 副本 × (CPU <span className="font-mono">{focusedEnvCfg.cpu_limit}</span> / 内存{" "}
+                    <span className="font-mono">{focusedEnvCfg.memory_limit}</span>) = 最高{" "}
+                    <strong className="font-mono">{formatTotalCPU(focusedTotalCPULim)}</strong> CPU、
+                    <strong className="font-mono">{formatTotalMem(focusedTotalMemLim)}</strong> 内存
+                    {focusedEnvCfg.strategy === "blue_green" ? "（蓝绿切流瞬间临时占用双倍资源）" : ""}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1228,7 +1232,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           {step < 4 ? (
             <button
               onClick={() => setStep((step + 1) as 2 | 3 | 4)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-white hover:bg-sky-400"
             >
               下一步
               <ChevronRight className="h-4 w-4" />

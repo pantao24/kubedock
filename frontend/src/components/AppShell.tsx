@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -26,6 +26,8 @@ import {
   Layers,
   Building2,
   Search,
+  ChevronRight,
+  Database,
 } from "lucide-react";
 import CreateAppModal from "@/components/CreateAppModal";
 import CommandPalette from "@/components/CommandPalette";
@@ -56,6 +58,69 @@ const SETTINGS_NAV = [
   { href: "/settings/notifications", label: "消息通知渠道", icon: Bell, match: (p: string) => p === "/settings/notifications" },
 ];
 
+function resolveBreadcrumbs(pathname: string): { section: string; page: string; detail?: string; pageHref: string } {
+  if (pathname.startsWith("/apps/")) {
+    return {
+      section: "交付工作台",
+      page: "应用总览",
+      pageHref: "/apps",
+      detail: decodeURIComponent(pathname.slice("/apps/".length)),
+    };
+  }
+  if (pathname === "/apps") return { section: "交付工作台", page: "应用总览", pageHref: "/apps" };
+  if (pathname.startsWith("/swimlanes")) return { section: "交付工作台", page: "特性泳道", pageHref: "/swimlanes" };
+  if (pathname.startsWith("/approvals")) return { section: "交付工作台", page: "审批中心", pageHref: "/approvals" };
+  if (pathname.startsWith("/runs/")) {
+    return {
+      section: "交付工作台",
+      page: "流水线记录",
+      pageHref: "/runs",
+      detail: `#${pathname.slice("/runs/".length)}`,
+    };
+  }
+  if (pathname.startsWith("/runs")) return { section: "交付工作台", page: "流水线记录", pageHref: "/runs" };
+  if (pathname.startsWith("/releases/")) {
+    return {
+      section: "交付工作台",
+      page: "发布与回滚",
+      pageHref: "/releases",
+      detail: `发布单 #${pathname.slice("/releases/".length)}`,
+    };
+  }
+  if (pathname.startsWith("/releases")) return { section: "交付工作台", page: "发布与回滚", pageHref: "/releases" };
+  if (pathname.startsWith("/clusters/")) {
+    return {
+      section: "基础设施",
+      page: "K8s 集群管理",
+      pageHref: "/clusters",
+      detail: `集群 #${pathname.slice("/clusters/".length)}`,
+    };
+  }
+  if (pathname === "/clusters") return { section: "基础设施", page: "K8s 集群管理", pageHref: "/clusters" };
+  if (pathname.startsWith("/governance/")) {
+    const map: Record<string, string> = {
+      teams: "部门与团队",
+      projects: "项目与业务线",
+      members: "成员与交接",
+      audit: "孤儿巡检与审计",
+    };
+    const key = pathname.slice("/governance/".length);
+    return { section: "组织与治理", page: map[key] || "治理中心", pageHref: pathname };
+  }
+  if (pathname.startsWith("/settings/")) {
+    const map: Record<string, string> = {
+      environments: "标准环境目录",
+      clusters: "K8s 集群管理",
+      registries: "镜像仓库管理",
+      git: "Git 与 Webhook",
+      notifications: "消息通知渠道",
+    };
+    const key = pathname.slice("/settings/".length);
+    return { section: "基础设施", page: map[key] || "平台设置", pageHref: pathname };
+  }
+  return { section: "KubeDock", page: "控制台", pageHref: "/apps" };
+}
+
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/apps";
   const router = useRouter();
@@ -73,6 +138,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     runtimeStatus,
     pendingApprovalCount,
   } = useGovernance();
+
+  const crumb = useMemo(() => resolveBreadcrumbs(pathname), [pathname]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -93,33 +160,33 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const navRowClass = (active: boolean) =>
     `flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition ${
       active
-        ? "bg-slate-800 text-white"
+        ? "kd-nav-active text-white"
         : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-100"
     }`;
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between overflow-y-auto border-r border-slate-800/80 bg-[#0b1120]">
       <div>
-        {/* Minimal Linear Brand Bar */}
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5">
+        {/* Minimal Precision Brand Bar */}
+        <div className="flex h-12 items-center justify-between border-b border-slate-800/80 px-4">
           <Link
             href="/apps"
             onClick={() => setMobileOpen(false)}
             className="flex items-center gap-2.5"
           >
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-sky-500 text-[11px] font-bold tracking-tight text-white">
+            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-sky-500 font-mono text-[11px] font-bold tracking-tight text-white">
               K
             </div>
             <span className="text-[14px] font-semibold tracking-tight text-white">
               KubeDock
             </span>
             <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-              v0.8
+              v0.9
             </span>
           </Link>
         </div>
 
-        {/* Linear Quick Search (⌘K) + Create Action */}
+        {/* Quick Search (⌘K) + Primary CTA */}
         <div className="space-y-2 px-3 pt-3">
           <button
             type="button"
@@ -130,7 +197,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-400 transition hover:border-slate-700 hover:text-slate-200"
           >
             <span className="inline-flex items-center gap-2">
-              <Search className="h-3.5 w-3.5" />
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
               搜索或跳转…
             </span>
             <kbd className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
@@ -146,15 +213,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             }}
             className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-400"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             新建应用
           </button>
         </div>
 
-        {/* Compact Navigation Groups */}
-        <nav className="mt-4 space-y-5 px-2.5 pb-4">
+        {/* Navigation Groups */}
+        <nav className="mt-4 space-y-5 px-2.5 pb-4" aria-label="主导航">
           <div>
-            <div className="mb-1 px-2.5 text-[11px] font-medium text-slate-500">
+            <div className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
               交付工作台
             </div>
             <div className="space-y-0.5">
@@ -169,11 +236,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     className={navRowClass(active)}
                   >
                     <span className="inline-flex items-center gap-2.5">
-                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
                       {item.label}
                     </span>
                     {item.badge && pendingApprovalCount > 0 && (
-                      <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                      <span
+                        role="status"
+                        aria-atomic="true"
+                        aria-label={`${pendingApprovalCount} 项待审批`}
+                        className="kd-num rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300"
+                      >
                         {pendingApprovalCount}
                       </span>
                     )}
@@ -184,7 +256,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div>
-            <div className="mb-1 px-2.5 text-[11px] font-medium text-slate-500">
+            <div className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
               组织与治理
             </div>
             <div className="space-y-0.5">
@@ -199,7 +271,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     className={navRowClass(active)}
                   >
                     <span className="inline-flex items-center gap-2.5">
-                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
                       {item.label}
                     </span>
                     {item.href === "/governance/audit" && freeze?.enabled && (
@@ -214,7 +286,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div>
-            <div className="mb-1 px-2.5 text-[11px] font-medium text-slate-500">
+            <div className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
               基础设施
             </div>
             <div className="space-y-0.5">
@@ -234,7 +306,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     className={navRowClass(active)}
                   >
                     <span className="inline-flex items-center gap-2.5">
-                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
                       {item.label}
                     </span>
                   </Link>
@@ -245,41 +317,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </div>
 
-      {/* Bottom Controls: Runtime Health + Auth + Theme */}
+      {/* Compact Footer: Auth Switcher + Segmented Theme */}
       <div className="space-y-2 border-t border-slate-800/80 p-3">
-        {runtimeStatus && (
-          <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-[11px]">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">PostgreSQL</span>
-              <span
-                className={
-                  runtimeStatus.postgres_connected
-                    ? "font-medium text-emerald-400"
-                    : "text-slate-500"
-                }
-              >
-                {runtimeStatus.postgres_connected ? "● 已连接" : "○ 内存"}
-              </span>
-            </div>
-            <div className="mt-1 flex items-center justify-between">
-              <span className="text-slate-400">Kubernetes</span>
-              <span
-                className={
-                  runtimeStatus.k8s_connected
-                    ? "font-mono text-[10px] font-medium text-emerald-400"
-                    : "text-slate-500"
-                }
-              >
-                {runtimeStatus.k8s_connected ? `● ${runtimeStatus.k8s_version}` : "○ Mock"}
-              </span>
-            </div>
-          </div>
-        )}
-
         {currentUser && (
           <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
             <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium text-slate-400">
-              <UserCheck className="h-3 w-3 text-slate-400" />
+              <UserCheck className="h-3 w-3 text-slate-400" aria-hidden="true" />
               {demoAuthEnabled ? "演示身份切换" : "已登录账号"}
             </div>
             {demoAuthEnabled ? (
@@ -287,7 +330,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 aria-label="演示身份切换"
                 value={currentUser.username}
                 onChange={(e) => setCurrentUsername(e.target.value)}
-                className="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
               >
                 {members
                   .filter((m) => (m.status || "active") === "active")
@@ -299,10 +342,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               </select>
             ) : (
               <div className="flex items-center justify-between gap-2 text-xs text-slate-200">
-                <span>
+                <span className="truncate">
                   {currentUser.display_name}（{ROLE_META[currentUser.role]?.label}）
                 </span>
-                <button className="text-sky-300 hover:underline" onClick={logout}>
+                <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={logout}>
                   退出
                 </button>
               </div>
@@ -310,7 +353,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        {/* Restrained Light / Dark Segmented Toggle */}
         <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-0.5">
           <button
             type="button"
@@ -321,7 +363,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Sun className="h-3 w-3" />
+            <Sun className="h-3 w-3" aria-hidden="true" />
             亮色
           </button>
           <button
@@ -333,7 +375,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Moon className="h-3 w-3" />
+            <Moon className="h-3 w-3" aria-hidden="true" />
             暗色
           </button>
         </div>
@@ -344,14 +386,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen bg-[#090d16] text-slate-100">
       {/* Desktop Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">
+      <aside className="sticky top-0 hidden h-screen w-[232px] shrink-0 lg:block">
         {sidebarContent}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="w-60">{sidebarContent}</div>
+          <div className="w-[232px]">{sidebarContent}</div>
           <div
             className="flex-1 bg-black/60 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
@@ -359,13 +401,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {/* Main Area */}
+      {/* Main Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Global Freeze Banner */}
         {freeze?.enabled && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-6 py-2 text-xs text-rose-200">
             <span className="inline-flex items-center gap-2 font-medium">
-              <Lock className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <Lock className="h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
               全局生产封网生效中：{freeze.reason}（紧急回滚仍放行）
             </span>
             <Link href="/governance/audit" className="underline hover:text-white">
@@ -374,33 +416,108 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
+        {/* Desktop Precision Context Topbar */}
+        <header className="kd-topbar sticky top-0 z-30 hidden items-center justify-between px-6 lg:flex">
+          <nav aria-label="面包屑导航" className="flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500">{crumb.section}</span>
+            <ChevronRight className="h-3 w-3 text-slate-500" aria-hidden="true" />
+            <Link
+              href={crumb.pageHref}
+              className={
+                crumb.detail
+                  ? "text-slate-400 transition hover:text-white"
+                  : "font-medium text-white"
+              }
+            >
+              {crumb.page}
+            </Link>
+            {crumb.detail && (
+              <>
+                <ChevronRight className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                <span className="font-mono font-medium text-white">{crumb.detail}</span>
+              </>
+            )}
+          </nav>
+
+          <div className="flex items-center gap-2">
+            {runtimeStatus && (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-[11px] text-slate-300">
+                  <Database className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      runtimeStatus.postgres_connected ? "bg-emerald-400" : "bg-slate-500"
+                    }`}
+                  />
+                  <span>{runtimeStatus.postgres_connected ? "PostgreSQL" : "内存模式"}</span>
+                </span>
+                <Link
+                  href="/clusters"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/70 px-2.5 py-1 font-mono text-[11px] text-slate-300 transition hover:border-slate-700 hover:text-white"
+                  title="查看 K8s 集群控制台"
+                >
+                  <Server className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      runtimeStatus.k8s_connected ? "bg-emerald-400" : "bg-amber-400"
+                    }`}
+                  />
+                  <span>
+                    {runtimeStatus.k8s_connected
+                      ? runtimeStatus.k8s_version || "K8s Live"
+                      : "K8s Mock"}
+                  </span>
+                </Link>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+              title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-800 bg-slate-900/70 text-slate-400 transition hover:border-slate-700 hover:text-white"
+            >
+              {theme === "dark" ? (
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </header>
+
         {/* Mobile Header */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-800/80 bg-[#0d1322]/90 px-4 py-2.5 backdrop-blur lg:hidden">
+        <header className="kd-topbar sticky top-0 z-30 flex items-center justify-between px-4 lg:hidden">
           <button
+            type="button"
+            aria-label={mobileOpen ? "关闭侧边栏" : "打开侧边栏"}
             onClick={() => setMobileOpen((v) => !v)}
             className="rounded-lg border border-slate-700 p-1.5 text-slate-300"
           >
-            {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            {mobileOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <Menu className="h-4 w-4" aria-hidden="true" />}
           </button>
-          <span className="text-sm font-semibold text-white">KubeDock</span>
+          <span className="text-sm font-semibold text-white">{crumb.page}</span>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              aria-label="打开命令面板"
               onClick={() => setCmdOpen(true)}
               className="rounded-lg border border-slate-700 p-1.5 text-slate-300"
               title="命令面板 (⌘K)"
             >
-              <Search className="h-4 w-4" />
+              <Search className="h-4 w-4" aria-hidden="true" />
             </button>
             <button
               type="button"
+              aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
               onClick={toggleTheme}
               className="rounded-lg border border-slate-700 p-1.5 text-slate-300"
               title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
             >
-              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {theme === "dark" ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </button>
             <button
+              type="button"
               onClick={() => setShowCreateModal(true)}
               className="rounded-lg bg-sky-500 px-2.5 py-1 text-xs font-medium text-white"
             >
@@ -409,7 +526,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-6 sm:px-8">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-6 sm:px-7">
           {children}
         </main>
       </div>

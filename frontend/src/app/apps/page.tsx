@@ -156,7 +156,7 @@ export default function AppsOverviewPage() {
         </div>
         <button
           onClick={() => setShowCreate(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-sky-400"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-400"
         >
           <Plus className="h-4 w-4" />
           新建应用
@@ -319,7 +319,7 @@ export default function AppsOverviewPage() {
             onClick={() => setViewMode("table")}
             className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
               viewMode === "table"
-                ? "bg-sky-500 text-slate-950"
+                ? "bg-sky-500 text-white"
                 : "text-slate-400 hover:text-white"
             }`}
           >
@@ -331,7 +331,7 @@ export default function AppsOverviewPage() {
             onClick={() => setViewMode("cards")}
             className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
               viewMode === "cards"
-                ? "bg-sky-500 text-slate-950"
+                ? "bg-sky-500 text-white"
                 : "text-slate-400 hover:text-white"
             }`}
           >
@@ -488,7 +488,7 @@ export default function AppsOverviewPage() {
                         </button>
                         <Link
                           href={`/apps/${app.code}`}
-                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-slate-950"
+                          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-white"
                         >
                           进入工作台
                           <ArrowRight className="h-3 w-3" />

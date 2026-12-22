@@ -8,6 +8,7 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
+  AlertTriangle,
   ArrowLeft,
   Ban,
   Check,
@@ -181,7 +182,7 @@ export default function RunDetailPage() {
         <p className="text-sm text-slate-300">未找到流水线运行 #{runId}。</p>
         <Link
           href="/runs"
-          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" /> 返回流水线列表
         </Link>
@@ -247,8 +248,9 @@ export default function RunDetailPage() {
 
       {/* Run Summary Banner */}
       {actionError && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-          ⚠️ {actionError}
+        <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+          <span>{actionError}</span>
         </div>
       )}
       <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">

@@ -142,25 +142,31 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
   const actorHeaders = useCallback((): Record<string, string> =>
     demo && user ? { "X-KubeDock-User": user.username } : {}, [demo, user]);
 
-  if (busy) return <main className="p-10 text-center text-slate-300">正在验证登录状态…</main>;
+  if (busy) return <main className="grid min-h-screen place-items-center bg-[#090d16] p-10 text-xs text-slate-400">正在验证登录状态…</main>;
   if (!user) return (
-    <main className="grid min-h-screen place-items-center bg-slate-950 p-6">
-      <form className="w-full max-w-sm space-y-5 rounded-2xl border border-slate-800 bg-slate-900 p-7 text-slate-100"
+    <main className="grid min-h-screen place-items-center bg-[#090d16] p-6">
+      <form className="w-full max-w-sm space-y-5 rounded-2xl border border-slate-800 bg-[#0f1629] p-7 text-slate-100 shadow-xl"
         onSubmit={(event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
           void login(String(form.get("username")).trim(), String(form.get("password") || ""));
         }}>
-        <h1 className="text-xl font-semibold">KubeDock · {demo ? "演示身份登录" : "登录"}</h1>
-        {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
-        {demo === null ? <button type="button" onClick={() => location.reload()}>重新连接</button> : <>
-          <label className="block text-sm">用户名
-            <input className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-3" name="username" autoComplete="username" required />
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-sky-500 font-mono text-xs font-bold text-white">K</div>
+          <div>
+            <h1 className="text-base font-semibold tracking-tight text-white">KubeDock · {demo ? "演示身份登录" : "平台登录"}</h1>
+            <p className="text-[11px] text-slate-400">Kubernetes 原生一站式 CI/CD 与集群运维平台</p>
+          </div>
+        </div>
+        {error && <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{error}</p>}
+        {demo === null ? <button type="button" className="w-full rounded-lg border border-slate-700 py-2 text-xs text-slate-200 hover:bg-slate-800" onClick={() => location.reload()}>重新连接</button> : <>
+          <label className="block text-xs font-medium text-slate-300">用户名
+            <input className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" name="username" autoComplete="username" required />
           </label>
-          {!demo && <label className="block text-sm">密码
-            <input className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 p-3" type="password" name="password" autoComplete="current-password" required />
+          {!demo && <label className="block text-xs font-medium text-slate-300">密码
+            <input className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" type="password" name="password" autoComplete="current-password" required />
           </label>}
-          <button type="submit" className="w-full rounded-lg bg-sky-500 p-3 text-sm font-semibold text-slate-950">登录</button>
+          <button type="submit" className="w-full rounded-lg bg-sky-500 py-2.5 text-xs font-semibold text-white hover:bg-sky-400">登录控制台</button>
         </>}
       </form>
     </main>

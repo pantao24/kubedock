@@ -121,7 +121,7 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
             onClick={() => setCfg((p) => ({ ...p, mode: "template" }))}
             className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
               cfg.mode === "template"
-                ? "bg-sky-500 text-slate-950"
+                ? "bg-sky-500 text-white"
                 : "border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
             }`}
           >
@@ -131,7 +131,7 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
             onClick={() => setCfg((p) => ({ ...p, mode: "repo" }))}
             className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
               cfg.mode === "repo"
-                ? "bg-sky-500 text-slate-950"
+                ? "bg-sky-500 text-white"
                 : "border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
             }`}
           >

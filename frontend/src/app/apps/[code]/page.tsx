@@ -321,7 +321,7 @@ export default function AppWorkbenchPage() {
         <p className="text-sm text-slate-300">未找到应用 `{code}`。</p>
         <Link
           href="/apps"
-          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" /> 返回应用管理
         </Link>
@@ -471,7 +471,7 @@ export default function AppWorkbenchPage() {
             </button>
             <button
               onClick={() => openTriggerModal("pipeline")}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-sky-400"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-400"
             >
               <Play className="h-3.5 w-3.5" />
               运行 CI/CD 流水线
@@ -644,7 +644,7 @@ export default function AppWorkbenchPage() {
                       }}
                       className={`rounded-lg px-4 py-1.5 text-xs font-medium transition ${
                         active
-                          ? "bg-sky-500 text-slate-950"
+                          ? "bg-sky-500 text-white"
                           : "text-slate-400 hover:text-white"
                       }`}
                     >
@@ -726,7 +726,7 @@ export default function AppWorkbenchPage() {
           <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div><h3 className="text-sm font-semibold text-white">配置一致性巡检（Drift Detection）</h3><p className="mt-1 text-xs text-slate-400">{statusError || driftReport?.summary || "正在读取集群配置…"}</p></div>
-              <div className="flex flex-wrap items-center gap-2"><span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${driftReport?.sync_status==="Synced"?"bg-emerald-500/15 text-emerald-300":driftReport?.sync_status==="Missing"?"bg-rose-500/15 text-rose-300":"bg-amber-500/15 text-amber-300"}`}>{!driftReport ? (loadingStatus ? "巡检中…" : "暂无结果") : driftReport.sync_status==="Synced"?"● Synced · 平台与线上一致":driftReport?.sync_status==="Missing"?"● Missing · 集群未部署":`⚠ OutOfSync · 发现 ${driftReport?.drifts?.length||0} 项线上漂移`}</span><button onClick={loadWorkloadStatus} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300">重新巡检</button>{driftReport&&driftReport.sync_status!=="Synced"&&<button disabled={syncingDrift} onClick={() => reconcileDrift("sync")} className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50">{syncingDrift?"同步中…":driftReport.sync_status==="Missing"?"按平台配置首次部署":"一键同步纠偏（以平台为准）"}</button>}{driftReport?.sync_status==="OutOfSync"&&<button disabled={syncingDrift} onClick={() => reconcileDrift("adopt")} className="rounded-lg border border-emerald-600/60 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 disabled:opacity-50">吸收线上配置（以线上为准）</button>}</div>
+              <div className="flex flex-wrap items-center gap-2"><span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${driftReport?.sync_status==="Synced"?"bg-emerald-500/15 text-emerald-300":driftReport?.sync_status==="Missing"?"bg-rose-500/15 text-rose-300":"bg-amber-500/15 text-amber-300"}`}>{!driftReport ? (loadingStatus ? "巡检中…" : "暂无结果") : driftReport.sync_status==="Synced"?"● Synced · 平台与线上一致":driftReport?.sync_status==="Missing"?"● Missing · 集群未部署":`● OutOfSync · 发现 ${driftReport?.drifts?.length||0} 项线上漂移`}</span><button onClick={loadWorkloadStatus} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800">重新巡检</button>{driftReport&&driftReport.sync_status!=="Synced"&&<button disabled={syncingDrift} onClick={() => reconcileDrift("sync")} className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-400 disabled:opacity-50">{syncingDrift?"同步中…":driftReport.sync_status==="Missing"?"按平台配置首次部署":"一键同步纠偏（以平台为准）"}</button>}{driftReport?.sync_status==="OutOfSync"&&<button disabled={syncingDrift} onClick={() => reconcileDrift("adopt")} className="rounded-lg border border-emerald-600/60 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50">吸收线上配置（以线上为准）</button>}</div>
             </div>
             {syncFeedback&&<div className="mt-3 rounded-lg border border-slate-700 bg-slate-900/60 px-3 py-2 text-xs text-slate-200">{syncFeedback}</div>}
             {!!driftReport?.drifts?.length&&<div className="mt-4 overflow-x-auto rounded-xl border border-slate-800"><table className="w-full text-left text-xs"><thead className="bg-slate-900/60 text-slate-400"><tr><th className="px-4 py-3">配置项</th><th className="px-4 py-3">平台期望配置</th><th className="px-4 py-3">线上集群实际值</th></tr></thead><tbody>{driftReport.drifts.map((d,i)=><tr key={`${d.field}-${i}`} className="border-t border-slate-800"><td className="px-4 py-3 font-medium text-white">{d.label}<div className="mt-1 font-normal text-slate-400">{d.summary}</div></td><td className="px-4 py-3 font-mono text-emerald-300">{d.desired}</td><td className="px-4 py-3 font-mono text-amber-300">{d.actual}</td></tr>)}</tbody></table></div>}
@@ -947,7 +947,7 @@ export default function AppWorkbenchPage() {
                     <button
                       disabled={art.execution_mode === "mock"}
                       onClick={() => openTriggerModal("direct", focusedEnv?.code, art.full_image)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-slate-950"
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-white"
                     >
                       <Rocket className="h-3.5 w-3.5" />
                       {art.execution_mode === "mock" ? "演练制品不可部署" : "一键部署 / 晋级"}
@@ -968,7 +968,7 @@ export default function AppWorkbenchPage() {
               onClick={() => setCiSubTab("dockerfile")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
                 ciSubTab === "dockerfile"
-                  ? "bg-sky-500 text-slate-950"
+                  ? "bg-sky-500 text-white"
                   : "text-slate-400 hover:text-white"
               }`}
             >
@@ -979,14 +979,14 @@ export default function AppWorkbenchPage() {
               onClick={() => setCiSubTab("pipeline")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
                 ciSubTab === "pipeline"
-                  ? "bg-sky-500 text-slate-950"
+                  ? "bg-sky-500 text-white"
                   : "text-slate-400 hover:text-white"
               }`}
             >
               <Workflow className="h-3.5 w-3.5" />
               DAG 流水线步骤编排
             </button>
-            <button onClick={()=>setCiSubTab("webhook")} className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${ciSubTab==="webhook"?"bg-sky-500 text-slate-950":"text-slate-400 hover:text-white"}`}>
+            <button onClick={()=>setCiSubTab("webhook")} className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${ciSubTab==="webhook"?"bg-sky-500 text-white":"text-slate-400 hover:text-white"}`}>
               <GitFork className="h-3.5 w-3.5" /> Git Webhook 触发
             </button>
           </div>
@@ -997,7 +997,7 @@ export default function AppWorkbenchPage() {
             <PipelineEditor app={app} onSaved={setApp} />
           ) : <div className="space-y-5">
             <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"><h3 className="font-semibold text-white">Webhook 接入地址</h3><p className="mt-1 text-xs text-slate-400">将对应地址配置到 Git 服务的 Push 事件 Webhook。</p><div className="mt-4 space-y-2">{["github","gitlab","gitea"].map(p=>{const url=`${API_BASE}/webhooks/${p}/${encodeURIComponent(code)}`;return <div key={p} className="flex flex-wrap items-center gap-3 rounded-lg bg-slate-900/70 p-3"><span className="w-14 text-xs font-semibold uppercase text-sky-300">{p}</span><code className="min-w-0 flex-1 break-all text-xs text-slate-300">{url}</code><button onClick={()=>copyWebhook(url)} className="rounded-md border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"><Copy className="mr-1 inline h-3 w-3"/>复制</button></div>})}</div><div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-800 pt-4"><span className="text-xs text-slate-400">签名密钥</span><code className="rounded bg-slate-950 px-3 py-2 text-xs text-slate-200">{webhookInfo?.secret_masked||"加载中…"} {webhookInfo?.secret_hint}</code><button disabled={webhookBusy} onClick={rotateWebhook} className="rounded-lg border border-rose-800 px-3 py-2 text-xs text-rose-300 disabled:opacity-50">重置签名密钥</button></div>{webhookResult?.secret&&<div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-700 bg-amber-950/30 p-3"><code className="flex-1 break-all text-xs text-amber-200">{webhookResult.secret}</code><button onClick={()=>copyWebhook(webhookResult.secret!)} className="text-xs text-amber-100"><Copy className="mr-1 inline h-3 w-3"/>复制</button></div>}</section>
-            <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"><h3 className="font-semibold text-white">本地模拟真实 Webhook 测试</h3><p className="mt-1 text-xs text-slate-400">服务端会用此应用的密钥签名并执行相同验签流程。</p><div className="mt-4 grid gap-3 md:grid-cols-2"><label className="text-xs text-slate-400">Git 提供商<select value={webhookProvider} onChange={e=>setWebhookProvider(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"><option value="github">GitHub</option><option value="gitlab">GitLab</option><option value="gitea">Gitea</option></select></label><label className="text-xs text-slate-400">分支<input value={webhookBranch} onChange={e=>setWebhookBranch(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"/></label><label className="text-xs text-slate-400">Commit Message<input value={webhookMessage} onChange={e=>setWebhookMessage(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"/></label><label className="text-xs text-slate-400">执行模式<select value={webhookMode} onChange={e=>setWebhookMode(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"><option value="mock">mock 本地模拟</option><option value="k8s_live">k8s_live 真实 K8s Job</option><option value="k8s_kaniko">k8s_kaniko 真实 Kaniko 构建推送</option></select></label></div><button disabled={webhookBusy} onClick={simulateWebhook} className="mt-4 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 disabled:opacity-50">{webhookBusy?"发送中…":"模拟发送签名 Webhook"}</button>{webhookResult&&<div className="mt-3 rounded-lg border border-slate-700 p-3 text-sm text-slate-200">{webhookResult.message} {webhookResult.runId&&<Link className="ml-2 text-sky-300 hover:underline" href={`/runs/${webhookResult.runId}`}>查看 Run →</Link>}</div>}</section>
+            <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"><h3 className="font-semibold text-white">本地模拟真实 Webhook 测试</h3><p className="mt-1 text-xs text-slate-400">服务端会用此应用的密钥签名并执行相同验签流程。</p><div className="mt-4 grid gap-3 md:grid-cols-2"><label className="text-xs text-slate-400">Git 提供商<select value={webhookProvider} onChange={e=>setWebhookProvider(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"><option value="github">GitHub</option><option value="gitlab">GitLab</option><option value="gitea">Gitea</option></select></label><label className="text-xs text-slate-400">分支<input value={webhookBranch} onChange={e=>setWebhookBranch(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"/></label><label className="text-xs text-slate-400">Commit Message<input value={webhookMessage} onChange={e=>setWebhookMessage(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"/></label><label className="text-xs text-slate-400">执行模式<select value={webhookMode} onChange={e=>setWebhookMode(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"><option value="mock">mock 本地模拟</option><option value="k8s_live">k8s_live 真实 K8s Job</option><option value="k8s_kaniko">k8s_kaniko 真实 Kaniko 构建推送</option></select></label></div><button disabled={webhookBusy} onClick={simulateWebhook} className="mt-4 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{webhookBusy?"发送中…":"模拟发送签名 Webhook"}</button>{webhookResult&&<div className="mt-3 rounded-lg border border-slate-700 p-3 text-sm text-slate-200">{webhookResult.message} {webhookResult.runId&&<Link className="ml-2 text-sky-300 hover:underline" href={`/runs/${webhookResult.runId}`}>查看 Run →</Link>}</div>}</section>
             <section className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0f1629]"><div className="border-b border-slate-800 p-5"><h3 className="font-semibold text-white">Webhook 投递历史</h3></div><div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="text-slate-400"><tr>{["提供商 / 事件","分支","Commit","签名校验","结果","运行"].map(x=><th key={x} className="px-4 py-3">{x}</th>)}</tr></thead><tbody>{webhookInfo?.deliveries?.length?webhookInfo.deliveries.map(d=><tr key={d.id} className="border-t border-slate-800 text-slate-300"><td className="px-4 py-3"><span className="uppercase text-sky-300">{d.provider}</span><div className="mt-1 text-slate-500">{d.event_type}</div></td><td className="px-4 py-3">{d.branch||"—"}</td><td className="px-4 py-3 font-mono">{d.commit?d.commit.slice(0,8):"—"}</td><td className="px-4 py-3"><span className={d.signature_valid?"text-emerald-400":"text-rose-400"}>{d.signature_valid?"验签通过":"验签失败"}</span></td><td className="px-4 py-3"><span className={d.status==="triggered"?"text-emerald-300":"text-slate-400"}>{d.status}</span><div className="mt-1 text-slate-500">{d.message}</div></td><td className="px-4 py-3">{d.run_id?<Link className="text-sky-300 hover:underline" href={`/runs/${d.run_id}`}>Run #{d.run_number} →</Link>:"—"}</td></tr>):<tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">暂无投递记录</td></tr>}</tbody></table></div></section>
           </div>}
         </div>

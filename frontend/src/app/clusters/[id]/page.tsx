@@ -45,6 +45,7 @@ import {
   ClusterPodInfo,
 } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
+import CapacityGauge from "@/components/CapacityGauge";
 
 type TabId = "overview" | "namespaces" | "workloads" | "network" | "events";
 
@@ -578,53 +579,25 @@ export default function ClusterDetailPage() {
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>CPU 申请配额 (Request)</span>
-                    <Cpu className="h-3.5 w-3.5 text-slate-500" />
-                  </div>
-                  <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-lg font-semibold text-white">
-                      {formatCores(ov.cpu_requested_millis)}
-                    </span>
-                    <span className="font-mono text-xs text-slate-400">
-                      / {formatCores(ov.cpu_allocatable_millis)} ({pct(ov.cpu_requested_millis, ov.cpu_allocatable_millis)}%)
-                    </span>
-                  </div>
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-sky-500"
-                      style={{ width: `${pct(ov.cpu_requested_millis, ov.cpu_allocatable_millis)}%` }}
-                    />
-                  </div>
-                  <div className="mt-1.5 text-[11px] text-slate-500">
-                    上限总计 (Limit)：{formatCores(ov.cpu_limit_millis)}
-                  </div>
-                </div>
+                <CapacityGauge
+                  percent={pct(ov.cpu_requested_millis, ov.cpu_allocatable_millis)}
+                  label="CPU 申请配额"
+                  usedText={formatCores(ov.cpu_requested_millis)}
+                  totalText={formatCores(ov.cpu_allocatable_millis)}
+                  subText={`上限 ${formatCores(ov.cpu_limit_millis)}`}
+                  tone="accent"
+                  icon={<Cpu className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />}
+                />
 
-                <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>内存申请配额 (Request)</span>
-                    <HardDrive className="h-3.5 w-3.5 text-slate-500" />
-                  </div>
-                  <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-lg font-semibold text-white">
-                      {formatBytes(ov.memory_requested_bytes)}
-                    </span>
-                    <span className="font-mono text-xs text-slate-400">
-                      / {formatBytes(ov.memory_allocatable_bytes)} ({pct(ov.memory_requested_bytes, ov.memory_allocatable_bytes)}%)
-                    </span>
-                  </div>
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-indigo-500"
-                      style={{ width: `${pct(ov.memory_requested_bytes, ov.memory_allocatable_bytes)}%` }}
-                    />
-                  </div>
-                  <div className="mt-1.5 text-[11px] text-slate-500">
-                    上限总计 (Limit)：{formatBytes(ov.memory_limit_bytes)}
-                  </div>
-                </div>
+                <CapacityGauge
+                  percent={pct(ov.memory_requested_bytes, ov.memory_allocatable_bytes)}
+                  label="内存申请配额"
+                  usedText={formatBytes(ov.memory_requested_bytes)}
+                  totalText={formatBytes(ov.memory_allocatable_bytes)}
+                  subText={`上限 ${formatBytes(ov.memory_limit_bytes)}`}
+                  tone="emerald"
+                  icon={<HardDrive className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />}
+                />
 
                 <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
                   <div className="flex items-center justify-between text-xs text-slate-400">

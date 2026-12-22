@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   FileCode2,
   HeartPulse,
+  Lightbulb,
   RotateCcw,
   ShieldCheck,
 } from "lucide-react";
@@ -65,7 +66,7 @@ export default function ReleaseDetailPage() {
         <p className="text-sm text-slate-300">未找到发布单 #{id}。</p>
         <Link
           href="/releases"
-          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" /> 返回发布列表
         </Link>
@@ -144,7 +145,10 @@ export default function ReleaseDetailPage() {
             </div>
           ))}
         </div>
-        <p className="mt-3 text-xs text-slate-400">💡 建议：{detail.diagnostic.suggestion}</p>
+        <p className="mt-3 flex items-center gap-1.5 text-xs text-slate-400">
+          <Lightbulb className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+          <span>建议：{detail.diagnostic.suggestion}</span>
+        </p>
       </section>
 
       {/* Frozen K8s YAML Snapshot */}

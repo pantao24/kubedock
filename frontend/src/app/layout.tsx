@@ -1,13 +1,28 @@
 import type { Metadata } from "next";
+import { IBM_Plex_Sans, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import AppShell from "@/components/AppShell";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { GovernanceProvider } from "@/components/UserContext";
 
+const ibmPlexSans = IBM_Plex_Sans({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-ibm-plex-sans",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-jetbrains-mono",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
   title: "KubeDock — Kubernetes-Native CI/CD Platform",
   description:
-    "Lightweight Kubernetes-native CI/CD platform with visual DAG pipelines, real-time SSE logs, and Rolling / Blue-Green / Canary deployments.",
+    "Lightweight Kubernetes-native CI/CD platform with visual DAG pipelines, real-time SSE logs, cluster ops console, and Rolling / Blue-Green / Canary deployments.",
 };
 
 const themeInitScript = `
@@ -28,11 +43,16 @@ const themeInitScript = `
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="zh-CN" data-theme="dark" suppressHydrationWarning>
+    <html
+      lang="zh-CN"
+      data-theme="dark"
+      className={`${ibmPlexSans.variable} ${jetbrainsMono.variable}`}
+      suppressHydrationWarning
+    >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body className="antialiased">
+      <body className="font-sans antialiased">
         <ThemeProvider>
           <GovernanceProvider>
             <AppShell>{children}</AppShell>

@@ -16,6 +16,7 @@ import {
   FolderKanban,
   GitFork,
   GitMerge,
+  Lightbulb,
   Lock,
   Plus,
   ShieldAlert,
@@ -577,7 +578,7 @@ export default function GovernanceSectionPage() {
                   setShowMergeForm(false);
                   setShowSplitForm(false);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-400"
               >
                 <Plus className="h-4 w-4" />
                 新建小组
@@ -587,7 +588,7 @@ export default function GovernanceSectionPage() {
           {section === "projects" && (
             <button
               onClick={() => setShowForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-400"
             >
               <Plus className="h-4 w-4" />
               新建业务线项目
@@ -610,7 +611,7 @@ export default function GovernanceSectionPage() {
                   setShowForm((v) => !v);
                   setShowHandoverForm(false);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-400"
               >
                 <Plus className="h-4 w-4" />
                 添加成员授权
@@ -669,9 +670,12 @@ export default function GovernanceSectionPage() {
         <div className="space-y-5">
           {/* Explainer Banner */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
-            <div>
-              💡 <strong>为什么改组名、调部门、合并小组不会丢服务？</strong>
-              每个服务底层绑定的是<strong>不变的团队 ID</strong>（如 <code className="font-mono text-sky-300">team-trade</code>），更名或调部门自动全局联动；使用「合并小组」可将源小组名下所有主责/协责服务及成员一键无损迁移。
+            <div className="flex items-start gap-2">
+              <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+              <div>
+                <strong>为什么改组名、调部门、合并小组不会丢服务？</strong>
+                每个服务底层绑定的是<strong>不变的团队 ID</strong>（如 <code className="font-mono text-sky-300">team-trade</code>），更名或调部门自动全局联动；使用「合并小组」可将源小组名下所有主责/协责服务及成员一键无损迁移。
+              </div>
             </div>
             {orphans.length > 0 && (
               <Link

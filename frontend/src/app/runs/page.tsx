@@ -72,7 +72,7 @@ export default function RunsListPage() {
         </div>
         <Link
           href="/apps"
-          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-400"
         >
           <PlayCircle className="h-4 w-4" />
           去应用总览触发运行
