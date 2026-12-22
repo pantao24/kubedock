@@ -1037,8 +1037,8 @@ func (d *K8sDeployer) ListClusterNetworkAndConfig(ctx context.Context, namespace
 		safeData := make(map[string]string, len(cm.Data))
 		for k, v := range cm.Data {
 			keys = append(keys, k)
-			if len(v) > 4096 {
-				safeData[k] = v[:4096] + "\n...[已截断]"
+			if len(v) > 65536 {
+				safeData[k] = v[:65536] + "\n...[已截断]"
 			} else {
 				safeData[k] = v
 			}

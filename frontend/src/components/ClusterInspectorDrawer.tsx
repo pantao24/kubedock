@@ -1115,7 +1115,17 @@ export default function ClusterInspectorDrawer({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setCmEditing(true)}
+                        onClick={() => {
+                          const keys = target.data.data_keys.length
+                            ? target.data.data_keys
+                            : Object.keys(target.data.data || {});
+                          setCmRows(
+                            keys.length > 0
+                              ? keys.map((k) => ({ key: k, value: target.data.data?.[k] ?? "" }))
+                              : [{ key: "", value: "" }]
+                          );
+                          setCmEditing(true);
+                        }}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-500/50"
                       >
                         <Edit3 className="h-3 w-3" />
@@ -1128,35 +1138,44 @@ export default function ClusterInspectorDrawer({
 
               {cmEditing ? (
                 <div className="space-y-2.5">
-                  {cmRows.map((row, idx) => (
-                    <div key={idx} className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={row.key}
+                  {cmRows.map((row, idx) => {
+                    const lineCount = row.value ? row.value.split("\n").length : 1;
+                    const rows = Math.min(12, Math.max(3, lineCount + 1));
+                    return (
+                      <div key={idx} className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+                        <div className="flex items-center gap-2">
+                          <span className="shrink-0 text-[10px] font-medium text-slate-400">Key</span>
+                          <input
+                            value={row.key}
+                            onChange={(e) =>
+                              setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
+                            }
+                            placeholder="配置项键名（例如 application.yaml）"
+                            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-sky-300"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setCmRows((prev) => prev.filter((_, i) => i !== idx))}
+                            className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                            title="删除该配置项"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="text-[10px] font-medium text-slate-400">配置值（Value）</div>
+                        <textarea
+                          rows={rows}
+                          value={row.value}
                           onChange={(e) =>
-                            setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
+                            setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
                           }
-                          placeholder="Key"
-                          className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-sky-300"
+                          placeholder="输入配置内容..."
+                          spellCheck={false}
+                          className="w-full rounded-lg border border-slate-700 bg-[#070b14] p-2.5 font-mono text-[11px] leading-5 text-slate-200"
                         />
-                        <button
-                          type="button"
-                          onClick={() => setCmRows((prev) => prev.filter((_, i) => i !== idx))}
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
                       </div>
-                      <textarea
-                        rows={3}
-                        value={row.value}
-                        onChange={(e) =>
-                          setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
-                        }
-                        className="w-full rounded-lg border border-slate-700 bg-[#070b14] p-2.5 font-mono text-[11px] text-slate-200"
-                      />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : target.data.data_keys.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-slate-500">
