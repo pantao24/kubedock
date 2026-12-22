@@ -434,12 +434,12 @@ func (s *Server) handleClusterWorkloads(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ns := r.URL.Query().Get("namespace")
-	deps, pods, err := s.svc.ListClusterWorkloads(r.Context(), id, ns)
+	bundle, err := s.svc.ListClusterWorkloadsBundle(r.Context(), id, ns)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deployments": deps, "pods": pods})
+	writeJSON(w, http.StatusOK, bundle)
 }
 
 func (s *Server) handleClusterScaleDeployment(w http.ResponseWriter, r *http.Request) {
@@ -563,7 +563,14 @@ func (s *Server) handleClusterEvents(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	items, err := s.svc.ListClusterEvents(r.Context(), id, r.URL.Query().Get("namespace"), limit)
+	items, err := s.svc.ListClusterEventsFiltered(
+		r.Context(),
+		id,
+		r.URL.Query().Get("namespace"),
+		r.URL.Query().Get("object_kind"),
+		r.URL.Query().Get("object_name"),
+		limit,
+	)
 	if err != nil {
 		writeClusterErr(w, err)
 		return

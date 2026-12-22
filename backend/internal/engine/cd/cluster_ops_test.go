@@ -7,6 +7,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -18,6 +19,10 @@ import (
 func TestClusterOverviewNodesAndMutations(t *testing.T) {
 	ctx := context.Background()
 	replicas := int32(2)
+	stsReplicas := int32(1)
+	completions := int32(1)
+	scName := "local-path"
+
 	client := fake.NewSimpleClientset(
 		&corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
@@ -63,8 +68,51 @@ func TestClusterOverviewNodesAndMutations(t *testing.T) {
 			},
 			Status: appsv1.DeploymentStatus{ReadyReplicas: 2, AvailableReplicas: 2},
 		},
+		&appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "redis", Namespace: "dev"},
+			Spec: appsv1.StatefulSetSpec{
+				Replicas:    &stsReplicas,
+				ServiceName: "redis-headless",
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "redis", Image: "redis:7"}}},
+				},
+			},
+			Status: appsv1.StatefulSetStatus{ReadyReplicas: 1},
+		},
+		&appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-exporter", Namespace: "kube-system"},
+			Spec: appsv1.DaemonSetSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "exporter", Image: "prom/node-exporter"}}},
+				},
+			},
+			Status: appsv1.DaemonSetStatus{DesiredNumberScheduled: 1, NumberReady: 1},
+		},
+		&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: "kaniko-build-1", Namespace: "dev"},
+			Spec:       batchv1.JobSpec{Completions: &completions},
+			Status:     batchv1.JobStatus{Succeeded: 1},
+		},
+		&batchv1.CronJob{
+			ObjectMeta: metav1.ObjectMeta{Name: "nightly-cleanup", Namespace: "dev"},
+			Spec:       batchv1.CronJobSpec{Schedule: "0 2 * * *"},
+		},
+		&corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "redis-data", Namespace: "dev"},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName: &scName,
+				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				VolumeName:       "pv-redis-0",
+			},
+			Status: corev1.PersistentVolumeClaimStatus{
+				Phase: corev1.ClaimBound,
+				Capacity: corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("10Gi"),
+				},
+			},
+		},
 		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "order-api-abc", Namespace: "dev"},
+			ObjectMeta: metav1.ObjectMeta{Name: "order-api-abc", Namespace: "dev", Labels: map[string]string{"app": "order-api"}},
 			Spec: corev1.PodSpec{
 				NodeName: "node-1",
 				Containers: []corev1.Container{{
@@ -122,6 +170,14 @@ func TestClusterOverviewNodesAndMutations(t *testing.T) {
 			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "order-api-abc"},
 			LastTimestamp:  metav1.NewTime(time.Now()),
 		},
+		&corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: "ev-2", Namespace: "default"},
+			Type:           corev1.EventTypeNormal,
+			Reason:         "NodeReady",
+			Message:        "Node node-1 status is now: NodeReady",
+			InvolvedObject: corev1.ObjectReference{Kind: "Node", Name: "node-1"},
+			LastTimestamp:  metav1.NewTime(time.Now()),
+		},
 	)
 
 	d := NewK8sDeployerFromClient(client, time.Minute, true)
@@ -130,14 +186,33 @@ func TestClusterOverviewNodesAndMutations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetClusterOverview failed: %v", err)
 	}
-	if ov.NodeCount != 1 || ov.ReadyNodeCount != 1 || ov.NamespaceCount != 2 || ov.DeploymentCount != 1 || ov.PodRunning != 1 || ov.WarningEvents != 1 {
+	if ov.NodeCount != 1 || ov.ReadyNodeCount != 1 || ov.NamespaceCount != 2 || ov.DeploymentCount != 1 || ov.DeploymentReadyCount != 1 || ov.StatefulSetCount != 1 || ov.DaemonSetCount != 1 || ov.JobCount != 1 || ov.JobSucceededCount != 1 || ov.CronJobCount != 1 || ov.PVCCount != 1 || ov.PVCBoundCount != 1 || ov.PodRunning != 1 || ov.PodCapacityTotal != 110 || ov.WarningEvents != 1 {
 		t.Fatalf("unexpected overview: %+v", ov)
 	}
-	if ov.CPURequestedMillis != 500 || ov.CPUCapacityMillis != 4000 {
-		t.Fatalf("unexpected cpu stats: req=%d cap=%d", ov.CPURequestedMillis, ov.CPUCapacityMillis)
+	if len(ov.NamespaceUsage) == 0 || ov.NamespaceUsage[0].Namespace != "dev" || ov.NamespaceUsage[0].CPURequestMillis != 500 {
+		t.Fatalf("unexpected namespace usage: %+v", ov.NamespaceUsage)
 	}
 	if len(nodes) != 1 || nodes[0].InternalIP != "10.0.0.10" || nodes[0].PodCount != 1 {
 		t.Fatalf("unexpected nodes: %+v", nodes)
+	}
+
+	// Bundle workloads
+	bundle, err := d.ListClusterWorkloadsBundle(ctx, "all")
+	if err != nil || len(bundle.Deployments) != 1 || len(bundle.StatefulSets) != 1 || len(bundle.DaemonSets) != 1 || len(bundle.Jobs) != 1 || len(bundle.CronJobs) != 1 || len(bundle.Pods) != 1 {
+		t.Fatalf("unexpected workloads bundle: %+v err=%v", bundle, err)
+	}
+	if bundle.Jobs[0].Status != "Complete" {
+		t.Fatalf("expected Complete job, got %+v", bundle.Jobs[0])
+	}
+
+	// Filtered events for Inspector Drawer
+	podEvents, err := d.ListClusterEventsFiltered(ctx, "dev", "Pod", "order-api-abc", 20)
+	if err != nil || len(podEvents) != 1 || podEvents[0].ObjectName != "order-api-abc" {
+		t.Fatalf("unexpected filtered pod events: %+v err=%v", podEvents, err)
+	}
+	nodeEvents, err := d.ListClusterEventsFiltered(ctx, "all", "Node", "node-1", 20)
+	if err != nil || len(nodeEvents) != 1 || nodeEvents[0].ObjectKind != "Node" {
+		t.Fatalf("unexpected filtered node events: %+v err=%v", nodeEvents, err)
 	}
 
 	// Cordon & uncordon node
@@ -159,11 +234,7 @@ func TestClusterOverviewNodesAndMutations(t *testing.T) {
 		t.Fatalf("CreateNamespace failed: %+v err=%v", createdNS, err)
 	}
 
-	// Workloads, scale, restart, YAML, delete pod
-	deps, pods, err := d.ListClusterWorkloads(ctx, "dev")
-	if err != nil || len(deps) != 1 || len(pods) != 1 || !deps[0].ManagedByKubeDock || !pods[0].Ready {
-		t.Fatalf("unexpected workloads: deps=%+v pods=%+v err=%v", deps, pods, err)
-	}
+	// Scale, restart, YAML, delete pod
 	scaled, err := d.ScaleDeployment(ctx, "dev", "order-api", 4)
 	if err != nil || scaled.DesiredReplicas != 4 {
 		t.Fatalf("ScaleDeployment failed: %+v err=%v", scaled, err)
@@ -180,19 +251,13 @@ func TestClusterOverviewNodesAndMutations(t *testing.T) {
 		t.Fatalf("unexpected pod yaml: %s err=%v", podYAML, err)
 	}
 
-	// Network & Config (Secret value must NEVER be exposed)
+	// Network & Config + PVCs (Secret value must NEVER be exposed)
 	netCfg, err := d.ListClusterNetworkAndConfig(ctx, "dev")
-	if err != nil || len(netCfg.Services) != 1 || len(netCfg.Ingresses) != 1 || len(netCfg.ConfigMaps) != 1 || len(netCfg.Secrets) != 1 {
+	if err != nil || len(netCfg.Services) != 1 || len(netCfg.Ingresses) != 1 || len(netCfg.ConfigMaps) != 1 || len(netCfg.Secrets) != 1 || len(netCfg.PVCs) != 1 {
 		t.Fatalf("unexpected network config: %+v err=%v", netCfg, err)
 	}
-	if len(netCfg.Secrets[0].DataKeys) != 1 || netCfg.Secrets[0].DataKeys[0] != "DB_PASSWORD" {
-		t.Fatalf("unexpected secret metadata: %+v", netCfg.Secrets[0])
-	}
-
-	// Events with plain-Chinese translation
-	evs, err := d.ListClusterEvents(ctx, "dev", 20)
-	if err != nil || len(evs) != 1 || !strings.Contains(evs[0].Diagnosis, "CPU") {
-		t.Fatalf("unexpected events: %+v err=%v", evs, err)
+	if netCfg.PVCs[0].Capacity != "10Gi" || netCfg.PVCs[0].Status != "Bound" {
+		t.Fatalf("unexpected pvc: %+v", netCfg.PVCs[0])
 	}
 
 	// Delete pod

@@ -10,14 +10,43 @@ import (
 	"github.com/kubedock/kubedock/internal/engine/cd"
 )
 
+// ClusterMetricPoint records one real sampled cluster utilization point for trend charts.
+type ClusterMetricPoint struct {
+	Timestamp            time.Time `json:"timestamp"`
+	Label                string    `json:"label"`
+	CPURequestPct        float64   `json:"cpu_request_pct"`
+	CPULimitPct          float64   `json:"cpu_limit_pct"`
+	MemoryRequestPct     float64   `json:"memory_request_pct"`
+	MemoryLimitPct       float64   `json:"memory_limit_pct"`
+	PodUsagePct          float64   `json:"pod_usage_pct"`
+	PodsRunning          int       `json:"pods_running"`
+	PodsPending          int       `json:"pods_pending"`
+	PodsFailed           int       `json:"pods_failed"`
+	WarningEvents        int       `json:"warning_events"`
+	CPURequestedMillis   int64     `json:"cpu_requested_millis"`
+	MemoryRequestedBytes int64     `json:"memory_requested_bytes"`
+}
+
 // ClusterDetailResponse combines stored cluster metadata, SRE bindings, and live K8s telemetry.
 type ClusterDetailResponse struct {
-	Cluster   ClusterConfig       `json:"cluster"`
-	BoundEnvs []string            `json:"bound_envs"`
-	Live      bool                `json:"live"`
-	Error     string              `json:"error,omitempty"`
-	Overview  *cd.ClusterOverview `json:"overview,omitempty"`
-	Nodes     []cd.NodeInfo       `json:"nodes"`
+	Cluster   ClusterConfig        `json:"cluster"`
+	BoundEnvs []string             `json:"bound_envs"`
+	Live      bool                 `json:"live"`
+	Error     string               `json:"error,omitempty"`
+	Overview  *cd.ClusterOverview  `json:"overview,omitempty"`
+	Nodes     []cd.NodeInfo        `json:"nodes"`
+	History   []ClusterMetricPoint `json:"history"`
+}
+
+func roundPct(used, total int64) float64 {
+	if total <= 0 {
+		return 0
+	}
+	v := float64(used) * 100.0 / float64(total)
+	if v > 200 {
+		v = 200
+	}
+	return float64(int(v*10+0.5)) / 10.0
 }
 
 func (s *KubeDockService) clusterByIDLocked(id int64) (ClusterConfig, *cd.K8sDeployer, error) {
@@ -60,6 +89,7 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64) (*Cl
 		Cluster:   cfg,
 		BoundEnvs: bound,
 		Nodes:     []cd.NodeInfo{},
+		History:   []ClusterMetricPoint{},
 	}
 	if d == nil {
 		resp.Live = false
@@ -79,7 +109,23 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64) (*Cl
 	resp.Overview = ov
 	resp.Nodes = nodes
 
-	// Sync freshly observed version and node count back onto cluster metadata.
+	point := ClusterMetricPoint{
+		Timestamp:            ov.CheckedAt,
+		Label:                ov.CheckedAt.Format("15:04:05"),
+		CPURequestPct:        roundPct(ov.CPURequestedMillis, ov.CPUAllocatableMillis),
+		CPULimitPct:          roundPct(ov.CPULimitMillis, ov.CPUAllocatableMillis),
+		MemoryRequestPct:     roundPct(ov.MemoryRequestedBytes, ov.MemoryAllocatableBytes),
+		MemoryLimitPct:       roundPct(ov.MemoryLimitBytes, ov.MemoryAllocatableBytes),
+		PodUsagePct:          roundPct(int64(ov.PodTotal), ov.PodCapacityTotal),
+		PodsRunning:          ov.PodRunning,
+		PodsPending:          ov.PodPending,
+		PodsFailed:           ov.PodFailed,
+		WarningEvents:        ov.WarningEvents,
+		CPURequestedMillis:   ov.CPURequestedMillis,
+		MemoryRequestedBytes: ov.MemoryRequestedBytes,
+	}
+
+	// Sync freshly observed version and node count back onto cluster metadata and append telemetry sample.
 	s.mu.Lock()
 	for i := range s.clusters {
 		if s.clusters[i].ID == id {
@@ -93,6 +139,18 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64) (*Cl
 			break
 		}
 	}
+	if s.clusterMetrics == nil {
+		s.clusterMetrics = make(map[int64][]ClusterMetricPoint)
+	}
+	hist := s.clusterMetrics[id]
+	if len(hist) == 0 || point.Timestamp.Sub(hist[len(hist)-1].Timestamp) >= 4*time.Second {
+		hist = append(hist, point)
+		if len(hist) > 36 {
+			hist = hist[len(hist)-36:]
+		}
+		s.clusterMetrics[id] = hist
+	}
+	resp.History = append([]ClusterMetricPoint(nil), hist...)
 	s.mu.Unlock()
 	return resp, nil
 }
@@ -184,6 +242,19 @@ func (s *KubeDockService) ListClusterWorkloads(ctx context.Context, id int64, na
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	return d.ListClusterWorkloads(qctx, namespace)
+}
+
+// ListClusterWorkloadsBundle lists Deployments, StatefulSets, DaemonSets, Jobs, CronJobs, and Pods.
+func (s *KubeDockService) ListClusterWorkloadsBundle(ctx context.Context, id int64, namespace string) (*cd.ClusterWorkloadsBundle, error) {
+	s.mu.RLock()
+	_, d, err := s.clusterByIDLocked(id)
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return d.ListClusterWorkloadsBundle(qctx, namespace)
 }
 
 // ScaleClusterDeployment scales a Deployment inside a live cluster (Platform Admin only).
@@ -326,8 +397,13 @@ func (s *KubeDockService) ListClusterNetworkConfig(ctx context.Context, id int64
 	return d.ListClusterNetworkAndConfig(qctx, namespace)
 }
 
-// ListClusterEvents lists recent cluster events with Chinese hints.
+// ListClusterEvents lists recent cluster events with Chinese hints, optionally filtered by object.
 func (s *KubeDockService) ListClusterEvents(ctx context.Context, id int64, namespace string, limit int) ([]cd.ClusterEventInfo, error) {
+	return s.ListClusterEventsFiltered(ctx, id, namespace, "", "", limit)
+}
+
+// ListClusterEventsFiltered lists recent cluster events filtered by involved object kind and name.
+func (s *KubeDockService) ListClusterEventsFiltered(ctx context.Context, id int64, namespace, objectKind, objectName string, limit int) ([]cd.ClusterEventInfo, error) {
 	s.mu.RLock()
 	_, d, err := s.clusterByIDLocked(id)
 	s.mu.RUnlock()
@@ -336,7 +412,7 @@ func (s *KubeDockService) ListClusterEvents(ctx context.Context, id int64, names
 	}
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return d.ListClusterEvents(qctx, namespace, limit)
+	return d.ListClusterEventsFiltered(qctx, namespace, objectKind, objectName, limit)
 }
 
 // FormatClusterActionErr extracts HTTP status hint for cluster console errors.

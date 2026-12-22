@@ -511,16 +511,53 @@ export interface Swimlane {
   created_at: string;
 }
 
+export interface NamespaceUsage {
+  namespace: string;
+  pod_count: number;
+  deployment_count: number;
+  cpu_request_millis: number;
+  memory_request_bytes: number;
+  is_system: boolean;
+}
+
+export interface ClusterMetricPoint {
+  timestamp: string;
+  label: string;
+  cpu_request_pct: number;
+  cpu_limit_pct: number;
+  memory_request_pct: number;
+  memory_limit_pct: number;
+  pod_usage_pct: number;
+  pods_running: number;
+  pods_pending: number;
+  pods_failed: number;
+  warning_events: number;
+  cpu_requested_millis: number;
+  memory_requested_bytes: number;
+}
+
 export interface ClusterOverview {
   k8s_version: string;
   node_count: number;
   ready_node_count: number;
   namespace_count: number;
   deployment_count: number;
+  deployment_ready_count: number;
+  statefulset_count: number;
+  statefulset_ready_count: number;
+  daemonset_count: number;
+  daemonset_ready_count: number;
+  job_count: number;
+  job_succeeded_count: number;
+  cronjob_count: number;
+  pvc_count: number;
+  pvc_bound_count: number;
   pod_total: number;
   pod_running: number;
   pod_pending: number;
+  pod_succeeded: number;
   pod_failed: number;
+  pod_capacity_total: number;
   cpu_capacity_millis: number;
   cpu_allocatable_millis: number;
   cpu_requested_millis: number;
@@ -530,6 +567,7 @@ export interface ClusterOverview {
   memory_requested_bytes: number;
   memory_limit_bytes: number;
   warning_events: number;
+  namespace_usage?: NamespaceUsage[];
   checked_at: string;
 }
 
@@ -538,6 +576,7 @@ export interface ClusterNodeInfo {
   status: string;
   unschedulable: boolean;
   roles: string[];
+  labels?: Record<string, string>;
   internal_ip: string;
   kubelet_version: string;
   os_image: string;
@@ -561,6 +600,7 @@ export interface ClusterDetailResponse {
   error?: string;
   overview?: ClusterOverview;
   nodes: ClusterNodeInfo[];
+  history?: ClusterMetricPoint[];
 }
 
 export interface ClusterNamespaceInfo {
@@ -586,6 +626,57 @@ export interface ClusterDeploymentInfo {
   created_at: string;
 }
 
+export interface ClusterStatefulSetInfo {
+  namespace: string;
+  name: string;
+  service_name: string;
+  images: string[];
+  desired_replicas: number;
+  ready_replicas: number;
+  created_at: string;
+}
+
+export interface ClusterDaemonSetInfo {
+  namespace: string;
+  name: string;
+  images: string[];
+  desired_number_scheduled: number;
+  number_ready: number;
+  created_at: string;
+}
+
+export interface ClusterJobInfo {
+  namespace: string;
+  name: string;
+  active: number;
+  succeeded: number;
+  failed: number;
+  completions: number;
+  status: string;
+  created_at: string;
+}
+
+export interface ClusterCronJobInfo {
+  namespace: string;
+  name: string;
+  schedule: string;
+  suspend: boolean;
+  active_count: number;
+  last_schedule_time?: string;
+  created_at: string;
+}
+
+export interface ClusterPVCInfo {
+  namespace: string;
+  name: string;
+  status: string;
+  volume_name: string;
+  storage_class: string;
+  capacity: string;
+  access_modes: string[];
+  created_at: string;
+}
+
 export interface ClusterPodInfo {
   namespace: string;
   name: string;
@@ -597,12 +688,24 @@ export interface ClusterPodInfo {
   pod_ip: string;
   images: string[];
   containers: string[];
+  labels?: Record<string, string>;
   cpu_request_millis: number;
+  cpu_limit_millis?: number;
   memory_request_bytes: number;
+  memory_limit_bytes?: number;
   reason: string;
   diagnosis: string;
   suggestion: string;
   created_at: string;
+}
+
+export interface ClusterWorkloadsBundle {
+  deployments: ClusterDeploymentInfo[];
+  statefulsets: ClusterStatefulSetInfo[];
+  daemonsets: ClusterDaemonSetInfo[];
+  jobs: ClusterJobInfo[];
+  cronjobs: ClusterCronJobInfo[];
+  pods: ClusterPodInfo[];
 }
 
 export interface ClusterServiceInfo {
@@ -647,6 +750,7 @@ export interface ClusterNetworkConfig {
   ingresses: ClusterIngressInfo[];
   configmaps: ClusterConfigMapInfo[];
   secrets: ClusterSecretInfo[];
+  pvcs?: ClusterPVCInfo[];
 }
 
 export interface ClusterEventInfo {

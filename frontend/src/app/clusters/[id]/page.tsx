@@ -12,8 +12,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
-  Cpu,
+  Clock,
+  Database,
   FileCode2,
   FolderOpen,
   Globe,
@@ -28,29 +28,39 @@ import {
   RotateCcw,
   Search,
   Server,
+  Shield,
   SlidersHorizontal,
   Terminal,
   Trash2,
   Wifi,
+  Workflow,
   X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import {
   API_BASE,
+  ClusterCronJobInfo,
+  ClusterDaemonSetInfo,
   ClusterDeploymentInfo,
   ClusterDetailResponse,
   ClusterEventInfo,
+  ClusterJobInfo,
   ClusterNamespaceInfo,
   ClusterNetworkConfig,
   ClusterPodInfo,
+  ClusterStatefulSetInfo,
 } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
-import CapacityGauge from "@/components/CapacityGauge";
+import ClusterCharts from "@/components/ClusterCharts";
+import ClusterInspectorDrawer, {
+  InspectedTarget,
+} from "@/components/ClusterInspectorDrawer";
 
 type TabId = "overview" | "namespaces" | "workloads" | "network" | "events";
+type WorkloadSubTab = "all" | "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods";
 
 function formatCores(millis: number): string {
-  if (!millis) return "0 Core";
+  if (!millis) return "0m";
   if (millis < 1000) return `${millis}m`;
   return `${(millis / 1000).toFixed(2).replace(/\.?0+$/, "")} Core`;
 }
@@ -86,9 +96,16 @@ export default function ClusterDetailPage() {
   const isAdmin = currentUser?.role === "platform_admin";
 
   const [tab, setTab] = useState<TabId>("overview");
+  const [workloadSubTab, setWorkloadSubTab] = useState<WorkloadSubTab>("all");
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
+
   const [detail, setDetail] = useState<ClusterDetailResponse | null>(null);
   const [namespaces, setNamespaces] = useState<ClusterNamespaceInfo[]>([]);
   const [deployments, setDeployments] = useState<ClusterDeploymentInfo[]>([]);
+  const [statefulsets, setStatefulsets] = useState<ClusterStatefulSetInfo[]>([]);
+  const [daemonsets, setDaemonsets] = useState<ClusterDaemonSetInfo[]>([]);
+  const [jobs, setJobs] = useState<ClusterJobInfo[]>([]);
+  const [cronjobs, setCronjobs] = useState<ClusterCronJobInfo[]>([]);
   const [pods, setPods] = useState<ClusterPodInfo[]>([]);
   const [networkCfg, setNetworkCfg] = useState<ClusterNetworkConfig | null>(null);
   const [events, setEvents] = useState<ClusterEventInfo[]>([]);
@@ -107,16 +124,10 @@ export default function ClusterDetailPage() {
   const [newNsName, setNewNsName] = useState("");
   const [creatingNs, setCreatingNs] = useState(false);
 
-  // Modals: YAML viewer, Pod logs viewer, Scale deployment
-  const [yamlModal, setYamlModal] = useState<{ title: string; content: string; loading: boolean } | null>(null);
-  const [logModal, setLogModal] = useState<{
-    namespace: string;
-    pod: string;
-    containers: string[];
-    container: string;
-    tail: number;
-    content: string;
-    loading: boolean;
+  // Lens Slide-Over Inspector Drawer + Scale Modal
+  const [inspected, setInspected] = useState<{
+    target: InspectedTarget;
+    tab: "overview" | "events" | "logs" | "yaml";
   } | null>(null);
   const [scaleModal, setScaleModal] = useState<{
     dep: ClusterDeploymentInfo;
@@ -124,30 +135,37 @@ export default function ClusterDetailPage() {
     saving: boolean;
   } | null>(null);
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/overview`);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setNotice({ kind: "err", text: data.error || "加载集群详情失败" });
-        setDetail(null);
-        return;
-      }
-      setDetail(data);
-      if (data.live) {
-        const nsRes = await apiFetch(`${API_BASE}/clusters/${clusterId}/namespaces`);
-        if (nsRes.ok) {
-          const nsData = await nsRes.json().catch(() => ({}));
-          setNamespaces(nsData.namespaces || []);
+  const loadOverview = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/overview`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (!silent) {
+            setNotice({ kind: "err", text: data.error || "加载集群详情失败" });
+            setDetail(null);
+          }
+          return;
         }
+        setDetail(data);
+        if (data.live && !silent) {
+          const nsRes = await apiFetch(`${API_BASE}/clusters/${clusterId}/namespaces`);
+          if (nsRes.ok) {
+            const nsData = await nsRes.json().catch(() => ({}));
+            setNamespaces(nsData.namespaces || []);
+          }
+        }
+      } catch {
+        if (!silent) {
+          setNotice({ kind: "err", text: "请求后端失败，请确认 API 服务 (:8080) 正在运行" });
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } catch {
-      setNotice({ kind: "err", text: "请求后端失败，请确认 API 服务 (:8080) 正在运行" });
-    } finally {
-      setLoading(false);
-    }
-  }, [clusterId]);
+    },
+    [clusterId]
+  );
 
   const loadTabData = useCallback(
     async (activeTab: TabId, ns: string) => {
@@ -164,6 +182,10 @@ export default function ClusterDetailPage() {
           const data = await res.json().catch(() => ({}));
           if (res.ok) {
             setDeployments(data.deployments || []);
+            setStatefulsets(data.statefulsets || []);
+            setDaemonsets(data.daemonsets || []);
+            setJobs(data.jobs || []);
+            setCronjobs(data.cronjobs || []);
             setPods(data.pods || []);
           }
         } else if (activeTab === "network") {
@@ -183,8 +205,17 @@ export default function ClusterDetailPage() {
   );
 
   useEffect(() => {
-    loadOverview();
+    loadOverview(false);
   }, [loadOverview]);
+
+  // 10s Live Telemetry Polling for Overview Dashboard
+  useEffect(() => {
+    if (!detail?.live || !autoRefresh || tab !== "overview") return;
+    const timer = window.setInterval(() => {
+      void loadOverview(true);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [detail?.live, autoRefresh, tab, loadOverview]);
 
   useEffect(() => {
     if (detail?.live && tab !== "overview") {
@@ -194,7 +225,7 @@ export default function ClusterDetailPage() {
 
   const handleRefresh = async () => {
     setNotice(null);
-    await loadOverview();
+    await loadOverview(false);
     if (detail?.live && tab !== "overview") {
       await loadTabData(tab, selectedNs);
     }
@@ -206,7 +237,7 @@ export default function ClusterDetailPage() {
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) {
       setNotice({ kind: "ok", text: `${data.message}（耗时 ${data.latency_ms}ms）` });
-      await loadOverview();
+      await loadOverview(false);
     } else {
       setNotice({ kind: "err", text: data.message || data.error || "连通性测试失败" });
     }
@@ -231,7 +262,8 @@ export default function ClusterDetailPage() {
       return;
     }
     setNotice({ kind: "ok", text: `节点 ${nodeName} 已${label}` });
-    await loadOverview();
+    setInspected(null);
+    await loadOverview(false);
   };
 
   const handleCreateNamespace = async (e: React.FormEvent) => {
@@ -253,7 +285,7 @@ export default function ClusterDetailPage() {
       setNewNsName("");
       setNotice({ kind: "ok", text: `已新建命名空间 ${data.name}` });
       await loadTabData("namespaces", selectedNs);
-      await loadOverview();
+      await loadOverview(true);
     } finally {
       setCreatingNs(false);
     }
@@ -299,55 +331,6 @@ export default function ClusterDetailPage() {
     await loadTabData("workloads", selectedNs);
   };
 
-  const openYAML = async (kind: "deployment" | "pod", ns: string, name: string) => {
-    setYamlModal({ title: `${kind === "deployment" ? "Deployment" : "Pod"} · ${ns}/${name}`, content: "", loading: true });
-    const segment = kind === "deployment" ? "deployments" : "pods";
-    const res = await apiFetch(
-      `${API_BASE}/clusters/${clusterId}/${segment}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/yaml`
-    );
-    const data = await res.json().catch(() => ({}));
-    setYamlModal({
-      title: `${kind === "deployment" ? "Deployment" : "Pod"} · ${ns}/${name}`,
-      content: res.ok ? data.yaml || "" : `# 加载失败：${data.error || "未知错误"}`,
-      loading: false,
-    });
-  };
-
-  const fetchPodLogs = async (ns: string, pod: string, container: string, tail: number) => {
-    setLogModal((prev) => (prev ? { ...prev, container, tail, loading: true } : prev));
-    const q = new URLSearchParams({ tail: String(tail) });
-    if (container) q.set("container", container);
-    const res = await apiFetch(
-      `${API_BASE}/clusters/${clusterId}/pods/${encodeURIComponent(ns)}/${encodeURIComponent(pod)}/logs?${q.toString()}`
-    );
-    const data = await res.json().catch(() => ({}));
-    setLogModal((prev) =>
-      prev
-        ? {
-            ...prev,
-            container,
-            tail,
-            loading: false,
-            content: res.ok ? data.logs || "(该容器暂无输出日志)" : `读取日志失败：${data.error || "权限不足或容器尚未就绪"}`,
-          }
-        : null
-    );
-  };
-
-  const openPodLogs = (p: ClusterPodInfo) => {
-    const defaultContainer = p.containers?.[0] || "";
-    setLogModal({
-      namespace: p.namespace,
-      pod: p.name,
-      containers: p.containers || [],
-      container: defaultContainer,
-      tail: 200,
-      content: "",
-      loading: true,
-    });
-    fetchPodLogs(p.namespace, p.name, defaultContainer, 200);
-  };
-
   const handleDeletePod = async (p: ClusterPodInfo) => {
     if (!window.confirm(`确认删除并重建 Pod「${p.namespace}/${p.name}」吗？控制器会自动拉起新实例。`)) {
       return;
@@ -363,6 +346,7 @@ export default function ClusterDetailPage() {
       return;
     }
     setNotice({ kind: "ok", text: `已删除 Pod ${p.namespace}/${p.name}，等待控制器重建` });
+    setInspected(null);
     await loadTabData("workloads", selectedNs);
   };
 
@@ -432,7 +416,9 @@ export default function ClusterDetailPage() {
                   detail?.live ? "bg-emerald-400" : "bg-amber-400"
                 }`}
               />
-              {detail?.live ? `实时已连通 · ${ov?.k8s_version || detail.cluster.k8s_version}` : "未接入真实集群"}
+              {detail?.live
+                ? `实时已连通 · ${ov?.k8s_version || detail.cluster.k8s_version}`
+                : "未接入真实集群"}
             </span>
           </div>
           {detail?.cluster && (
@@ -523,14 +509,14 @@ export default function ClusterDetailPage() {
       {/* Connected Console */}
       {detail?.live && ov && (
         <>
-          {/* 5 Tabs */}
+          {/* 5 Main Tabs */}
           <div className="flex flex-wrap items-center gap-1 border-b border-slate-800 pb-2">
             {(
               [
-                { id: "overview", label: `概览与节点 (${ov.node_count})`, icon: Server },
+                { id: "overview", label: `监控大屏与节点 (${ov.node_count})`, icon: Server },
                 { id: "namespaces", label: `命名空间 (${ov.namespace_count})`, icon: FolderOpen },
                 { id: "workloads", label: `工作负载与 Pod (${ov.pod_total})`, icon: Box },
-                { id: "network", label: "网络与配置", icon: Globe },
+                { id: "network", label: "网络、配置与存储", icon: Globe },
                 {
                   id: "events",
                   label: ov.warning_events > 0 ? `集群事件 (${ov.warning_events} 告警)` : "集群事件",
@@ -558,77 +544,30 @@ export default function ClusterDetailPage() {
             })}
           </div>
 
-          {/* TAB 1: OVERVIEW & NODES */}
+          {/* TAB 1: LENS + KUBESPHERE VISUAL DASHBOARD & NODES */}
           {tab === "overview" && (
             <div className="space-y-5">
-              {/* 4 Capacity KPIs */}
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>节点健康度</span>
-                    <Server className="h-3.5 w-3.5 text-slate-500" />
-                  </div>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <span className="text-2xl font-semibold text-white">
-                      {ov.ready_node_count}/{ov.node_count}
-                    </span>
-                    <span className="text-xs text-emerald-400">Ready</span>
-                  </div>
-                  <div className="mt-2 text-[11px] text-slate-500">
-                    命名空间 {ov.namespace_count} · Deployment {ov.deployment_count}
-                  </div>
-                </div>
+              <ClusterCharts
+                overview={ov}
+                history={detail.history || []}
+                autoRefresh={autoRefresh}
+                onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
+                onJumpWorkloads={({ namespace, onlyUnhealthy: unhealthy, subTab }) => {
+                  if (namespace) setSelectedNs(namespace);
+                  if (typeof unhealthy === "boolean") setOnlyUnhealthy(unhealthy);
+                  if (subTab) setWorkloadSubTab(subTab);
+                  setTab("workloads");
+                }}
+                onJumpNetwork={() => setTab("network")}
+              />
 
-                <CapacityGauge
-                  percent={pct(ov.cpu_requested_millis, ov.cpu_allocatable_millis)}
-                  label="CPU 申请配额"
-                  usedText={formatCores(ov.cpu_requested_millis)}
-                  totalText={formatCores(ov.cpu_allocatable_millis)}
-                  subText={`上限 ${formatCores(ov.cpu_limit_millis)}`}
-                  tone="accent"
-                  icon={<Cpu className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />}
-                />
-
-                <CapacityGauge
-                  percent={pct(ov.memory_requested_bytes, ov.memory_allocatable_bytes)}
-                  label="内存申请配额"
-                  usedText={formatBytes(ov.memory_requested_bytes)}
-                  totalText={formatBytes(ov.memory_allocatable_bytes)}
-                  subText={`上限 ${formatBytes(ov.memory_limit_bytes)}`}
-                  tone="cyan"
-                  icon={<HardDrive className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />}
-                />
-
-                <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>Pod 实例与事件</span>
-                    <Activity className="h-3.5 w-3.5 text-slate-500" />
-                  </div>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <span className="text-2xl font-semibold text-white">{ov.pod_running}</span>
-                    <span className="text-xs text-slate-400">/ {ov.pod_total} Running</span>
-                  </div>
-                  <div className="mt-2 flex items-center gap-3 text-[11px]">
-                    <span className={ov.pod_pending > 0 ? "text-amber-300" : "text-slate-500"}>
-                      Pending {ov.pod_pending}
-                    </span>
-                    <span className={ov.pod_failed > 0 ? "text-rose-300" : "text-slate-500"}>
-                      Failed {ov.pod_failed}
-                    </span>
-                    <span className={ov.warning_events > 0 ? "text-amber-300" : "text-emerald-400"}>
-                      告警事件 {ov.warning_events}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Nodes Table */}
+              {/* Nodes Table (click any row to open Lens Inspector Drawer) */}
               <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
                 <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
                   <div>
                     <h2 className="text-sm font-semibold text-white">集群节点列表 (Nodes)</h2>
                     <p className="text-[11px] text-slate-400">
-                      实时展示每个节点的健康状态、IP、Kubelet 版本、CPU/内存申请率与调度开关。
+                      点击任意节点行即可在右侧滑出 Lens 风格检查器（查看节点 Labels、资源水位与关联事件）。
                     </p>
                   </div>
                 </div>
@@ -647,7 +586,13 @@ export default function ClusterDetailPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-800/80">
                       {detail.nodes.map((n) => (
-                        <tr key={n.name} className="hover:bg-slate-800/30">
+                        <tr
+                          key={n.name}
+                          onClick={() =>
+                            setInspected({ target: { kind: "Node", data: n }, tab: "overview" })
+                          }
+                          className="cursor-pointer hover:bg-slate-800/30"
+                        >
                           <td className="px-4 py-3">
                             <div className="font-mono font-medium text-white">{n.name}</div>
                             <div className="mt-1 flex flex-wrap gap-1">
@@ -661,7 +606,7 @@ export default function ClusterDetailPage() {
                               ))}
                             </div>
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="whitespace-nowrap px-4 py-3">
                             <div className="flex flex-col items-start gap-1">
                               <span
                                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
@@ -679,38 +624,41 @@ export default function ClusterDetailPage() {
                               )}
                             </div>
                           </td>
-                          <td className="px-4 py-3 font-mono text-[11px] text-slate-300">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-300">
                             <div>{n.internal_ip || "—"}</div>
                             <div className="text-slate-500">
                               {n.kubelet_version} · {n.architecture}
                             </div>
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="whitespace-nowrap px-4 py-3">
                             <div className="font-mono text-[11px] text-slate-200">
                               {formatCores(n.cpu_requested_millis)} / {formatCores(n.cpu_allocatable_millis)}
                             </div>
-                            <div className="mt-1 h-1 w-28 overflow-hidden rounded-full bg-slate-800">
+                            <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-slate-800">
                               <div
-                                className="h-full bg-sky-500"
+                                className="h-full rounded-full bg-[#2563eb]"
                                 style={{ width: `${pct(n.cpu_requested_millis, n.cpu_allocatable_millis)}%` }}
                               />
                             </div>
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="whitespace-nowrap px-4 py-3">
                             <div className="font-mono text-[11px] text-slate-200">
                               {formatBytes(n.memory_requested_bytes)} / {formatBytes(n.memory_allocatable_bytes)}
                             </div>
-                            <div className="mt-1 h-1 w-28 overflow-hidden rounded-full bg-slate-800">
+                            <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-slate-800">
                               <div
-                                className="h-full bg-indigo-500"
+                                className="h-full rounded-full bg-[#0ea5e9]"
                                 style={{ width: `${pct(n.memory_requested_bytes, n.memory_allocatable_bytes)}%` }}
                               />
                             </div>
                           </td>
-                          <td className="px-4 py-3 font-mono text-slate-200">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-200">
                             {n.pod_count} / {n.pod_capacity || "—"}
                           </td>
-                          <td className="px-4 py-3 text-right">
+                          <td
+                            className="whitespace-nowrap px-4 py-3 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             {isAdmin ? (
                               <button
                                 type="button"
@@ -812,6 +760,7 @@ export default function ClusterDetailPage() {
                             type="button"
                             onClick={() => {
                               setSelectedNs(ns.name);
+                              setWorkloadSubTab("all");
                               setTab("workloads");
                             }}
                             className="text-xs text-sky-400 hover:underline"
@@ -827,9 +776,36 @@ export default function ClusterDetailPage() {
             </div>
           )}
 
-          {/* TAB 3: WORKLOADS & PODS */}
+          {/* TAB 3: WORKLOADS & PODS (with StatefulSets, DaemonSets, Jobs, CronJobs + Inspector Drawer) */}
           {tab === "workloads" && (
-            <div className="space-y-5">
+            <div className="space-y-4">
+              {/* Sub-type Switcher */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: "全部工作负载" },
+                    { id: "deployments", label: `Deployments (${deployments.length})` },
+                    { id: "statefulsets", label: `StatefulSets (${statefulsets.length})` },
+                    { id: "daemonsets", label: `DaemonSets (${daemonsets.length})` },
+                    { id: "jobs", label: `Jobs & CronJobs (${jobs.length + cronjobs.length})` },
+                    { id: "pods", label: `Pods (${pods.length})` },
+                  ] as const
+                ).map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setWorkloadSubTab(st.id)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      workloadSubTab === st.id
+                        ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                        : "border-slate-800 bg-[#0f1629] text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+
               {/* Filter Bar */}
               <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
                 <select
@@ -865,215 +841,402 @@ export default function ClusterDetailPage() {
               </div>
 
               {/* Deployments Table */}
-              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
-                <div className="border-b border-slate-800 px-4 py-3">
-                  <h2 className="text-sm font-semibold text-white">
-                    Deployments ({filteredDeployments.length})
-                  </h2>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
-                      <tr>
-                        <th className="px-4 py-2.5 font-medium">命名空间 / 名称</th>
-                        <th className="px-4 py-2.5 font-medium">就绪副本</th>
-                        <th className="px-4 py-2.5 font-medium">容器镜像</th>
-                        <th className="px-4 py-2.5 font-medium">策略</th>
-                        <th className="px-4 py-2.5 text-right font-medium">运维操作</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/80">
-                      {filteredDeployments.length === 0 ? (
+              {(workloadSubTab === "all" || workloadSubTab === "deployments") && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                    <h2 className="text-sm font-semibold text-white">
+                      Deployments ({filteredDeployments.length})
+                    </h2>
+                    <span className="text-[11px] text-slate-400">点击任意行打开右侧详情检查器</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
                         <tr>
-                          <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
-                            当前筛选条件下暂无 Deployment
-                          </td>
+                          <th className="px-4 py-2.5 font-medium">命名空间 / 名称</th>
+                          <th className="px-4 py-2.5 font-medium">就绪副本</th>
+                          <th className="px-4 py-2.5 font-medium">容器镜像</th>
+                          <th className="px-4 py-2.5 font-medium">策略</th>
+                          <th className="px-4 py-2.5 text-right font-medium">运维操作</th>
                         </tr>
-                      ) : (
-                        filteredDeployments.map((d) => {
-                          const ok = d.ready_replicas >= d.desired_replicas;
-                          return (
-                            <tr key={`${d.namespace}/${d.name}`} className="hover:bg-slate-800/30">
-                              <td className="px-4 py-3">
-                                <div className="flex items-center gap-2">
-                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                                    {d.namespace}
-                                  </span>
-                                  <span className="font-mono font-medium text-white">{d.name}</span>
-                                  {d.managed_by_kubedock && (
-                                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
-                                      KubeDock
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {filteredDeployments.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                              当前筛选条件下暂无 Deployment
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredDeployments.map((d) => {
+                            const ok = d.ready_replicas >= d.desired_replicas;
+                            return (
+                              <tr
+                                key={`${d.namespace}/${d.name}`}
+                                onClick={() =>
+                                  setInspected({
+                                    target: { kind: "Deployment", data: d },
+                                    tab: "overview",
+                                  })
+                                }
+                                className="cursor-pointer hover:bg-slate-800/30"
+                              >
+                                <td className="px-4 py-3">
+                                  <div className="flex items-center gap-2">
+                                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                      {d.namespace}
                                     </span>
+                                    <span className="font-mono font-medium text-white">{d.name}</span>
+                                    {d.managed_by_kubedock && (
+                                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                                        KubeDock
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 font-mono">
+                                  <span className={ok ? "text-emerald-400" : "text-amber-300"}>
+                                    {d.ready_replicas} / {d.desired_replicas}
+                                  </span>
+                                </td>
+                                <td
+                                  className="max-w-xs truncate px-4 py-3 font-mono text-[11px] text-slate-300"
+                                  title={d.images.join(", ")}
+                                >
+                                  {d.images[0] || "—"}
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 text-slate-400">{d.strategy}</td>
+                                <td
+                                  className="whitespace-nowrap px-4 py-3 text-right"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setInspected({
+                                          target: { kind: "Deployment", data: d },
+                                          tab: "yaml",
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
+                                    >
+                                      <FileCode2 className="h-3 w-3 shrink-0" />
+                                      YAML
+                                    </button>
+                                    {isAdmin && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setScaleModal({ dep: d, replicas: d.desired_replicas, saving: false })
+                                          }
+                                          className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
+                                        >
+                                          <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                                          扩缩容
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRestartDeployment(d)}
+                                          className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-amber-500/50 hover:text-amber-300"
+                                        >
+                                          <RotateCcw className="h-3 w-3 shrink-0" />
+                                          滚动重启
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* StatefulSets & DaemonSets */}
+              {(workloadSubTab === "statefulsets" || (workloadSubTab === "all" && statefulsets.length > 0)) && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-3">
+                    <Database className="h-4 w-4 text-sky-400" />
+                    <h2 className="text-sm font-semibold text-white">StatefulSets ({statefulsets.length})</h2>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-4 py-2.5">命名空间 / 名称</th>
+                          <th className="px-4 py-2.5">Headless Service</th>
+                          <th className="px-4 py-2.5">就绪副本</th>
+                          <th className="px-4 py-2.5">镜像</th>
+                          <th className="px-4 py-2.5 text-right">时长</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {statefulsets.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-6 text-center text-slate-500">暂无 StatefulSet</td>
+                          </tr>
+                        ) : (
+                          statefulsets.map((s) => (
+                            <tr key={`${s.namespace}/${s.name}`} className="hover:bg-slate-800/30">
+                              <td className="px-4 py-3 font-mono text-white">
+                                <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{s.namespace}</span>
+                                {s.name}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-slate-400">{s.service_name || "—"}</td>
+                              <td className="px-4 py-3 font-mono text-emerald-400">{s.ready_replicas} / {s.desired_replicas}</td>
+                              <td className="max-w-xs truncate px-4 py-3 font-mono text-[11px] text-slate-300">{s.images[0] || "—"}</td>
+                              <td className="px-4 py-3 text-right font-mono text-slate-400">{formatAge(s.created_at)}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {(workloadSubTab === "daemonsets" || (workloadSubTab === "all" && daemonsets.length > 0)) && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-3">
+                    <Shield className="h-4 w-4 text-sky-400" />
+                    <h2 className="text-sm font-semibold text-white">DaemonSets ({daemonsets.length})</h2>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-4 py-2.5">命名空间 / 名称</th>
+                          <th className="px-4 py-2.5">节点就绪</th>
+                          <th className="px-4 py-2.5">镜像</th>
+                          <th className="px-4 py-2.5 text-right">时长</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {daemonsets.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="px-4 py-6 text-center text-slate-500">暂无 DaemonSet</td>
+                          </tr>
+                        ) : (
+                          daemonsets.map((ds) => (
+                            <tr key={`${ds.namespace}/${ds.name}`} className="hover:bg-slate-800/30">
+                              <td className="px-4 py-3 font-mono text-white">
+                                <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{ds.namespace}</span>
+                                {ds.name}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-emerald-400">{ds.number_ready} / {ds.desired_number_scheduled}</td>
+                              <td className="max-w-xs truncate px-4 py-3 font-mono text-[11px] text-slate-300">{ds.images[0] || "—"}</td>
+                              <td className="px-4 py-3 text-right font-mono text-slate-400">{formatAge(ds.created_at)}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Jobs & CronJobs */}
+              {(workloadSubTab === "jobs" || (workloadSubTab === "all" && (jobs.length > 0 || cronjobs.length > 0))) && (
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                    <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-3">
+                      <Workflow className="h-4 w-4 text-emerald-400" />
+                      <h2 className="text-sm font-semibold text-white">Jobs ({jobs.length})</h2>
+                    </div>
+                    <div className="divide-y divide-slate-800/80 text-xs">
+                      {jobs.length === 0 ? (
+                        <div className="py-6 text-center text-slate-500">暂无 Job 任务</div>
+                      ) : (
+                        jobs.map((j) => (
+                          <div key={`${j.namespace}/${j.name}`} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                            <div className="min-w-0 truncate font-mono text-white">
+                              <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{j.namespace}</span>
+                              {j.name}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] ${
+                                  j.status === "Complete"
+                                    ? "bg-emerald-500/15 text-emerald-300"
+                                    : j.status === "Failed"
+                                    ? "bg-rose-500/15 text-rose-300"
+                                    : "bg-sky-500/15 text-sky-300"
+                                }`}
+                              >
+                                {j.status} ({j.succeeded}/{j.completions})
+                              </span>
+                              <span className="text-slate-500">{formatAge(j.created_at)}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                    <div className="flex items-center gap-2 border-b border-slate-800 px-4 py-3">
+                      <Clock className="h-4 w-4 text-amber-400" />
+                      <h2 className="text-sm font-semibold text-white">CronJobs ({cronjobs.length})</h2>
+                    </div>
+                    <div className="divide-y divide-slate-800/80 text-xs">
+                      {cronjobs.length === 0 ? (
+                        <div className="py-6 text-center text-slate-500">暂无 CronJob 定时任务</div>
+                      ) : (
+                        cronjobs.map((cj) => (
+                          <div key={`${cj.namespace}/${cj.name}`} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                            <div className="min-w-0 truncate font-mono text-white">
+                              <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{cj.namespace}</span>
+                              {cj.name}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                              <span className="rounded bg-slate-800 px-2 py-0.5 text-sky-300">{cj.schedule}</span>
+                              <span className="text-slate-400">{cj.suspend ? "已暂停" : "启用"}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Pods Table */}
+              {(workloadSubTab === "all" || workloadSubTab === "pods") && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                    <h2 className="text-sm font-semibold text-white">Pods ({filteredPods.length})</h2>
+                    <span className="text-[11px] text-slate-400">点击任意 Pod 打开右侧检查器（日志 / 事件 / YAML）</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">命名空间 / Pod 名称</th>
+                          <th className="px-4 py-2.5 font-medium">状态与就绪</th>
+                          <th className="px-4 py-2.5 font-medium">重启</th>
+                          <th className="px-4 py-2.5 font-medium">节点 / IP</th>
+                          <th className="px-4 py-2.5 font-medium">配额 (Req)</th>
+                          <th className="px-4 py-2.5 text-right font-medium">排查与操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {filteredPods.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                              当前筛选条件下暂无 Pod
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredPods.map((p) => {
+                            const healthy = p.ready && p.phase === "Running";
+                            return (
+                              <tr
+                                key={`${p.namespace}/${p.name}`}
+                                onClick={() =>
+                                  setInspected({ target: { kind: "Pod", data: p }, tab: "overview" })
+                                }
+                                className="cursor-pointer hover:bg-slate-800/30"
+                              >
+                                <td className="px-4 py-3">
+                                  <div className="flex items-center gap-2">
+                                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                      {p.namespace}
+                                    </span>
+                                    <span className="font-mono font-medium text-white">{p.name}</span>
+                                  </div>
+                                  {!healthy && p.diagnosis && (
+                                    <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                                      <div className="font-medium">中文诊断：{p.diagnosis}</div>
+                                      {p.suggestion && (
+                                        <div className="mt-0.5 text-amber-300/80">{p.suggestion}</div>
+                                      )}
+                                    </div>
                                   )}
-                                </div>
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-3 font-mono">
-                                <span className={ok ? "text-emerald-400" : "text-amber-300"}>
-                                  {d.ready_replicas} / {d.desired_replicas}
-                                </span>
-                              </td>
-                              <td className="max-w-xs truncate px-4 py-3 font-mono text-[11px] text-slate-300" title={d.images.join(", ")}>
-                                {d.images[0] || "—"}
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-3 text-slate-400">{d.strategy}</td>
-                              <td className="whitespace-nowrap px-4 py-3 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => openYAML("deployment", d.namespace, d.name)}
-                                    className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3">
+                                  <span
+                                    className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
+                                      healthy
+                                        ? "bg-emerald-500/15 text-emerald-300"
+                                        : p.phase === "Succeeded"
+                                        ? "bg-slate-800 text-slate-300"
+                                        : "bg-amber-500/15 text-amber-300"
+                                    }`}
                                   >
-                                    <FileCode2 className="h-3 w-3 shrink-0" />
-                                    YAML
-                                  </button>
-                                  {isAdmin && (
-                                    <>
+                                    {p.reason || p.phase} ({p.ready_count})
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 font-mono">
+                                  <span className={p.restarts > 0 ? "text-amber-300" : "text-slate-400"}>
+                                    {p.restarts}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-300">
+                                  <div>{p.node_name || "—"}</div>
+                                  <div className="text-slate-500">{p.pod_ip || "—"}</div>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
+                                  {formatCores(p.cpu_request_millis)} / {formatBytes(p.memory_request_bytes)}
+                                </td>
+                                <td
+                                  className="whitespace-nowrap px-4 py-3 text-right"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {isAdmin && (
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          setScaleModal({ dep: d, replicas: d.desired_replicas, saving: false })
+                                          setInspected({ target: { kind: "Pod", data: p }, tab: "logs" })
                                         }
                                         className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
                                       >
-                                        <SlidersHorizontal className="h-3 w-3 shrink-0" />
-                                        扩缩容
+                                        <Terminal className="h-3 w-3 shrink-0" />
+                                        日志
                                       </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setInspected({ target: { kind: "Pod", data: p }, tab: "yaml" })
+                                      }
+                                      className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
+                                    >
+                                      <FileCode2 className="h-3 w-3 shrink-0" />
+                                      YAML
+                                    </button>
+                                    {isAdmin && (
                                       <button
                                         type="button"
-                                        onClick={() => handleRestartDeployment(d)}
-                                        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-amber-500/50 hover:text-amber-300"
+                                        onClick={() => handleDeletePod(p)}
+                                        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/50 hover:text-rose-300"
+                                        title="删除并重建 Pod"
                                       >
-                                        <RotateCcw className="h-3 w-3 shrink-0" />
-                                        滚动重启
+                                        <Trash2 className="h-3 w-3 shrink-0" />
+                                        重建
                                       </button>
-                                    </>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Pods Table */}
-              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
-                <div className="border-b border-slate-800 px-4 py-3">
-                  <h2 className="text-sm font-semibold text-white">Pods ({filteredPods.length})</h2>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
-                      <tr>
-                        <th className="px-4 py-2.5 font-medium">命名空间 / Pod 名称</th>
-                        <th className="px-4 py-2.5 font-medium">状态与就绪</th>
-                        <th className="px-4 py-2.5 font-medium">重启</th>
-                        <th className="px-4 py-2.5 font-medium">节点 / IP</th>
-                        <th className="px-4 py-2.5 font-medium">配额 (Req)</th>
-                        <th className="px-4 py-2.5 text-right font-medium">排查与操作</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/80">
-                      {filteredPods.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                            当前筛选条件下暂无 Pod
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredPods.map((p) => {
-                          const healthy = p.ready && p.phase === "Running";
-                          return (
-                            <tr key={`${p.namespace}/${p.name}`} className="hover:bg-slate-800/30">
-                              <td className="px-4 py-3">
-                                <div className="flex items-center gap-2">
-                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                                    {p.namespace}
-                                  </span>
-                                  <span className="font-mono font-medium text-white">{p.name}</span>
-                                </div>
-                                {!healthy && p.diagnosis && (
-                                  <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
-                                    <div className="font-medium">中文诊断：{p.diagnosis}</div>
-                                    {p.suggestion && (
-                                      <div className="mt-0.5 text-amber-300/80">{p.suggestion}</div>
                                     )}
                                   </div>
-                                )}
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-3">
-                                <span
-                                  className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] ${
-                                    healthy
-                                      ? "bg-emerald-500/15 text-emerald-300"
-                                      : p.phase === "Succeeded"
-                                      ? "bg-slate-800 text-slate-300"
-                                      : "bg-amber-500/15 text-amber-300"
-                                  }`}
-                                >
-                                  {p.reason || p.phase} ({p.ready_count})
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-3 font-mono">
-                                <span className={p.restarts > 0 ? "text-amber-300" : "text-slate-400"}>
-                                  {p.restarts}
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-300">
-                                <div>{p.node_name || "—"}</div>
-                                <div className="text-slate-500">{p.pod_ip || "—"}</div>
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
-                                {formatCores(p.cpu_request_millis)} / {formatBytes(p.memory_request_bytes)}
-                              </td>
-                              <td className="whitespace-nowrap px-4 py-3 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openPodLogs(p)}
-                                      className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
-                                    >
-                                      <Terminal className="h-3 w-3 shrink-0" />
-                                      日志
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => openYAML("pod", p.namespace, p.name)}
-                                    className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-600 hover:text-white"
-                                  >
-                                    <FileCode2 className="h-3 w-3 shrink-0" />
-                                    YAML
-                                  </button>
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeletePod(p)}
-                                      className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500/50 hover:text-rose-300"
-                                      title="删除并重建 Pod"
-                                    >
-                                      <Trash2 className="h-3 w-3 shrink-0" />
-                                      重建
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
 
-          {/* TAB 4: NETWORK & CONFIG */}
+          {/* TAB 4: NETWORK, CONFIG & STORAGE (PVCs) */}
           {tab === "network" && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
@@ -1276,6 +1439,52 @@ export default function ClusterDetailPage() {
                       )}
                     </div>
                   </div>
+
+                  {/* PersistentVolumeClaims (PVCs) */}
+                  <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4 lg:col-span-2">
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-white">
+                        持久化存储卷 PVCs ({networkCfg.pvcs?.length || 0})
+                      </h3>
+                      <HardDrive className="h-4 w-4 text-slate-500" />
+                    </div>
+                    {!networkCfg.pvcs?.length ? (
+                      <div className="py-6 text-center text-xs text-slate-500">
+                        当前命名空间暂无 PersistentVolumeClaim
+                      </div>
+                    ) : (
+                      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {networkCfg.pvcs.map((pvc) => (
+                          <div
+                            key={`${pvc.namespace}/${pvc.name}`}
+                            className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-3 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-mono font-medium text-white">
+                                <span className="text-slate-500">{pvc.namespace}/</span>
+                                {pvc.name}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${
+                                  pvc.status === "Bound"
+                                    ? "bg-emerald-500/15 text-emerald-300"
+                                    : "bg-amber-500/15 text-amber-300"
+                                }`}
+                              >
+                                {pvc.status}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 font-mono text-[11px] text-slate-400">
+                              容量: <span className="text-white">{pvc.capacity || "—"}</span> · StorageClass: {pvc.storage_class || "default"}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-slate-500">
+                              模式: {pvc.access_modes.join(", ") || "—"}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -1355,106 +1564,18 @@ export default function ClusterDetailPage() {
         </>
       )}
 
-      {/* YAML Viewer Modal */}
-      {yamlModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-[#0d1425] shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <FileCode2 className="h-4 w-4 text-sky-400" />
-                {yamlModal.title}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => navigator.clipboard?.writeText(yamlModal.content)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  复制 YAML
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setYamlModal(null)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <pre className="flex-1 overflow-auto bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-slate-200">
-              {yamlModal.loading ? "正在从 Kubernetes API 拉取实时 YAML..." : yamlModal.content}
-            </pre>
-          </div>
-        </div>
-      )}
-
-      {/* Pod Logs Viewer Modal */}
-      {logModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-[#0d1425] shadow-2xl">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Terminal className="h-4 w-4 text-emerald-400" />
-                Pod 日志 · {logModal.namespace}/{logModal.pod}
-              </div>
-              <div className="flex items-center gap-2">
-                {logModal.containers.length > 1 && (
-                  <select
-                    value={logModal.container}
-                    onChange={(e) =>
-                      fetchPodLogs(logModal.namespace, logModal.pod, e.target.value, logModal.tail)
-                    }
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
-                  >
-                    {logModal.containers.map((c) => (
-                      <option key={c} value={c}>
-                        容器: {c}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <select
-                  value={logModal.tail}
-                  onChange={(e) =>
-                    fetchPodLogs(
-                      logModal.namespace,
-                      logModal.pod,
-                      logModal.container,
-                      Number(e.target.value)
-                    )
-                  }
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
-                >
-                  <option value={100}>最近 100 行</option>
-                  <option value={200}>最近 200 行</option>
-                  <option value={500}>最近 500 行</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() =>
-                    fetchPodLogs(logModal.namespace, logModal.pod, logModal.container, logModal.tail)
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${logModal.loading ? "animate-spin" : ""}`} />
-                  刷新
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLogModal(null)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <pre className="flex-1 overflow-auto bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-emerald-200">
-              {logModal.loading ? "正在读取容器日志..." : logModal.content}
-            </pre>
-          </div>
-        </div>
-      )}
+      {/* Lens-style Slide-Over Resource Inspector Drawer */}
+      <ClusterInspectorDrawer
+        clusterId={clusterId}
+        target={inspected?.target || null}
+        initialTab={inspected?.tab || "overview"}
+        isAdmin={isAdmin}
+        onClose={() => setInspected(null)}
+        onToggleCordon={handleToggleCordon}
+        onOpenScale={(dep) => setScaleModal({ dep, replicas: dep.desired_replicas, saving: false })}
+        onRestartDeployment={handleRestartDeployment}
+        onDeletePod={handleDeletePod}
+      />
 
       {/* Scale Deployment Modal */}
       {scaleModal && (

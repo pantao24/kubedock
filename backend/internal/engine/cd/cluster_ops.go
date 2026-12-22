@@ -12,6 +12,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,49 +21,73 @@ import (
 
 var dns1123LabelRe = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
+// NamespaceUsage captures aggregated resource requests and Pod counts for one Namespace.
+type NamespaceUsage struct {
+	Namespace          string `json:"namespace"`
+	PodCount           int    `json:"pod_count"`
+	DeploymentCount    int    `json:"deployment_count"`
+	CPURequestMillis   int64  `json:"cpu_request_millis"`
+	MemoryRequestBytes int64  `json:"memory_request_bytes"`
+	IsSystem           bool   `json:"is_system"`
+}
+
 // ClusterOverview aggregates real-time capacity and workload health for a Kubernetes cluster.
 type ClusterOverview struct {
-	K8sVersion             string    `json:"k8s_version"`
-	NodeCount              int       `json:"node_count"`
-	ReadyNodeCount         int       `json:"ready_node_count"`
-	NamespaceCount         int       `json:"namespace_count"`
-	DeploymentCount        int       `json:"deployment_count"`
-	PodTotal               int       `json:"pod_total"`
-	PodRunning             int       `json:"pod_running"`
-	PodPending             int       `json:"pod_pending"`
-	PodFailed              int       `json:"pod_failed"`
-	CPUCapacityMillis      int64     `json:"cpu_capacity_millis"`
-	CPUAllocatableMillis   int64     `json:"cpu_allocatable_millis"`
-	CPURequestedMillis     int64     `json:"cpu_requested_millis"`
-	CPULimitMillis         int64     `json:"cpu_limit_millis"`
-	MemoryCapacityBytes    int64     `json:"memory_capacity_bytes"`
-	MemoryAllocatableBytes int64     `json:"memory_allocatable_bytes"`
-	MemoryRequestedBytes   int64     `json:"memory_requested_bytes"`
-	MemoryLimitBytes       int64     `json:"memory_limit_bytes"`
-	WarningEvents          int       `json:"warning_events"`
-	CheckedAt              time.Time `json:"checked_at"`
+	K8sVersion             string           `json:"k8s_version"`
+	NodeCount              int              `json:"node_count"`
+	ReadyNodeCount         int              `json:"ready_node_count"`
+	NamespaceCount         int              `json:"namespace_count"`
+	DeploymentCount        int              `json:"deployment_count"`
+	DeploymentReadyCount   int              `json:"deployment_ready_count"`
+	StatefulSetCount       int              `json:"statefulset_count"`
+	StatefulSetReadyCount  int              `json:"statefulset_ready_count"`
+	DaemonSetCount         int              `json:"daemonset_count"`
+	DaemonSetReadyCount    int              `json:"daemonset_ready_count"`
+	JobCount               int              `json:"job_count"`
+	JobSucceededCount      int              `json:"job_succeeded_count"`
+	CronJobCount           int              `json:"cronjob_count"`
+	PVCCount               int              `json:"pvc_count"`
+	PVCBoundCount          int              `json:"pvc_bound_count"`
+	PodTotal               int              `json:"pod_total"`
+	PodRunning             int              `json:"pod_running"`
+	PodPending             int              `json:"pod_pending"`
+	PodSucceeded           int              `json:"pod_succeeded"`
+	PodFailed              int              `json:"pod_failed"`
+	PodCapacityTotal       int64            `json:"pod_capacity_total"`
+	CPUCapacityMillis      int64            `json:"cpu_capacity_millis"`
+	CPUAllocatableMillis   int64            `json:"cpu_allocatable_millis"`
+	CPURequestedMillis     int64            `json:"cpu_requested_millis"`
+	CPULimitMillis         int64            `json:"cpu_limit_millis"`
+	MemoryCapacityBytes    int64            `json:"memory_capacity_bytes"`
+	MemoryAllocatableBytes int64            `json:"memory_allocatable_bytes"`
+	MemoryRequestedBytes   int64            `json:"memory_requested_bytes"`
+	MemoryLimitBytes       int64            `json:"memory_limit_bytes"`
+	WarningEvents          int              `json:"warning_events"`
+	NamespaceUsage         []NamespaceUsage `json:"namespace_usage"`
+	CheckedAt              time.Time        `json:"checked_at"`
 }
 
 // NodeInfo summarizes one Kubernetes node's health, roles, version, and resource allocation.
 type NodeInfo struct {
-	Name                   string    `json:"name"`
-	Status                 string    `json:"status"` // Ready / NotReady
-	Unschedulable          bool      `json:"unschedulable"`
-	Roles                  []string  `json:"roles"`
-	InternalIP             string    `json:"internal_ip"`
-	KubeletVersion         string    `json:"kubelet_version"`
-	OSImage                string    `json:"os_image"`
-	ContainerRuntime       string    `json:"container_runtime"`
-	Architecture           string    `json:"architecture"`
-	PodCount               int       `json:"pod_count"`
-	PodCapacity            int64     `json:"pod_capacity"`
-	CPUCapacityMillis      int64     `json:"cpu_capacity_millis"`
-	CPUAllocatableMillis   int64     `json:"cpu_allocatable_millis"`
-	CPURequestedMillis     int64     `json:"cpu_requested_millis"`
-	MemoryCapacityBytes    int64     `json:"memory_capacity_bytes"`
-	MemoryAllocatableBytes int64     `json:"memory_allocatable_bytes"`
-	MemoryRequestedBytes   int64     `json:"memory_requested_bytes"`
-	CreatedAt              time.Time `json:"created_at"`
+	Name                   string            `json:"name"`
+	Status                 string            `json:"status"` // Ready / NotReady
+	Unschedulable          bool              `json:"unschedulable"`
+	Roles                  []string          `json:"roles"`
+	Labels                 map[string]string `json:"labels,omitempty"`
+	InternalIP             string            `json:"internal_ip"`
+	KubeletVersion         string            `json:"kubelet_version"`
+	OSImage                string            `json:"os_image"`
+	ContainerRuntime       string            `json:"container_runtime"`
+	Architecture           string            `json:"architecture"`
+	PodCount               int               `json:"pod_count"`
+	PodCapacity            int64             `json:"pod_capacity"`
+	CPUCapacityMillis      int64             `json:"cpu_capacity_millis"`
+	CPUAllocatableMillis   int64             `json:"cpu_allocatable_millis"`
+	CPURequestedMillis     int64             `json:"cpu_requested_millis"`
+	MemoryCapacityBytes    int64             `json:"memory_capacity_bytes"`
+	MemoryAllocatableBytes int64             `json:"memory_allocatable_bytes"`
+	MemoryRequestedBytes   int64             `json:"memory_requested_bytes"`
+	CreatedAt              time.Time         `json:"created_at"`
 }
 
 // NamespaceInfo summarizes one Namespace in the cluster.
@@ -92,22 +117,91 @@ type ClusterDeploymentInfo struct {
 
 // ClusterPodInfo summarizes a Pod anywhere in the cluster with plain-Chinese diagnostics.
 type ClusterPodInfo struct {
-	Namespace          string    `json:"namespace"`
-	Name               string    `json:"name"`
-	Phase              string    `json:"phase"`
-	Ready              bool      `json:"ready"`
-	ReadyCount         string    `json:"ready_count"`
-	Restarts           int32     `json:"restarts"`
-	NodeName           string    `json:"node_name"`
-	PodIP              string    `json:"pod_ip"`
-	Images             []string  `json:"images"`
-	Containers         []string  `json:"containers"`
-	CPURequestMillis   int64     `json:"cpu_request_millis"`
-	MemoryRequestBytes int64     `json:"memory_request_bytes"`
-	Reason             string    `json:"reason"`
-	Diagnosis          string    `json:"diagnosis"`
-	Suggestion         string    `json:"suggestion"`
-	CreatedAt          time.Time `json:"created_at"`
+	Namespace          string            `json:"namespace"`
+	Name               string            `json:"name"`
+	Phase              string            `json:"phase"`
+	Ready              bool              `json:"ready"`
+	ReadyCount         string            `json:"ready_count"`
+	Restarts           int32             `json:"restarts"`
+	NodeName           string            `json:"node_name"`
+	PodIP              string            `json:"pod_ip"`
+	Images             []string          `json:"images"`
+	Containers         []string          `json:"containers"`
+	Labels             map[string]string `json:"labels,omitempty"`
+	CPURequestMillis   int64             `json:"cpu_request_millis"`
+	CPULimitMillis     int64             `json:"cpu_limit_millis"`
+	MemoryRequestBytes int64             `json:"memory_request_bytes"`
+	MemoryLimitBytes   int64             `json:"memory_limit_bytes"`
+	Reason             string            `json:"reason"`
+	Diagnosis          string            `json:"diagnosis"`
+	Suggestion         string            `json:"suggestion"`
+	CreatedAt          time.Time         `json:"created_at"`
+}
+
+// ClusterStatefulSetInfo summarizes a Kubernetes StatefulSet.
+type ClusterStatefulSetInfo struct {
+	Namespace       string    `json:"namespace"`
+	Name            string    `json:"name"`
+	ServiceName     string    `json:"service_name"`
+	Images          []string  `json:"images"`
+	DesiredReplicas int32     `json:"desired_replicas"`
+	ReadyReplicas   int32     `json:"ready_replicas"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// ClusterDaemonSetInfo summarizes a Kubernetes DaemonSet.
+type ClusterDaemonSetInfo struct {
+	Namespace              string    `json:"namespace"`
+	Name                   string    `json:"name"`
+	Images                 []string  `json:"images"`
+	DesiredNumberScheduled int32     `json:"desired_number_scheduled"`
+	NumberReady            int32     `json:"number_ready"`
+	CreatedAt              time.Time `json:"created_at"`
+}
+
+// ClusterJobInfo summarizes a Kubernetes batch Job (including CI Kaniko builds).
+type ClusterJobInfo struct {
+	Namespace   string    `json:"namespace"`
+	Name        string    `json:"name"`
+	Active      int32     `json:"active"`
+	Succeeded   int32     `json:"succeeded"`
+	Failed      int32     `json:"failed"`
+	Completions int32     `json:"completions"`
+	Status      string    `json:"status"` // Running / Complete / Failed
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// ClusterCronJobInfo summarizes a Kubernetes CronJob.
+type ClusterCronJobInfo struct {
+	Namespace        string     `json:"namespace"`
+	Name             string     `json:"name"`
+	Schedule         string     `json:"schedule"`
+	Suspend          bool       `json:"suspend"`
+	ActiveCount      int        `json:"active_count"`
+	LastScheduleTime *time.Time `json:"last_schedule_time,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+}
+
+// ClusterPVCInfo summarizes a PersistentVolumeClaim.
+type ClusterPVCInfo struct {
+	Namespace    string    `json:"namespace"`
+	Name         string    `json:"name"`
+	Status       string    `json:"status"`
+	VolumeName   string    `json:"volume_name"`
+	StorageClass string    `json:"storage_class"`
+	Capacity     string    `json:"capacity"`
+	AccessModes  []string  `json:"access_modes"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// ClusterWorkloadsBundle groups all workload controllers and Pods for a namespace filter.
+type ClusterWorkloadsBundle struct {
+	Deployments  []ClusterDeploymentInfo  `json:"deployments"`
+	StatefulSets []ClusterStatefulSetInfo `json:"statefulsets"`
+	DaemonSets   []ClusterDaemonSetInfo   `json:"daemonsets"`
+	Jobs         []ClusterJobInfo         `json:"jobs"`
+	CronJobs     []ClusterCronJobInfo     `json:"cronjobs"`
+	Pods         []ClusterPodInfo         `json:"pods"`
 }
 
 // ClusterServiceInfo summarizes a Kubernetes Service.
@@ -157,6 +251,7 @@ type ClusterNetworkConfig struct {
 	Ingresses  []ClusterIngressInfo   `json:"ingresses"`
 	ConfigMaps []ClusterConfigMapInfo `json:"configmaps"`
 	Secrets    []ClusterSecretInfo    `json:"secrets"`
+	PVCs       []ClusterPVCInfo       `json:"pvcs"`
 }
 
 // ClusterEventInfo represents a Kubernetes Event enriched with a plain-Chinese hint.
@@ -283,6 +378,7 @@ func buildNodeInfo(node corev1.Node, podCount int, reqCPU, reqMem int64) NodeInf
 		Status:                 status,
 		Unschedulable:          node.Spec.Unschedulable,
 		Roles:                  extractNodeRoles(node.Labels),
+		Labels:                 node.Labels,
 		InternalIP:             internalIP,
 		KubeletVersion:         node.Status.NodeInfo.KubeletVersion,
 		OSImage:                node.Status.NodeInfo.OSImage,
@@ -335,6 +431,11 @@ func (d *K8sDeployer) GetClusterOverview(ctx context.Context) (*ClusterOverview,
 		return nil, nil, fmt.Errorf("list pods: %w", err)
 	}
 	evList, _ := d.client.CoreV1().Events(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	stsList, _ := d.client.AppsV1().StatefulSets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	dsList, _ := d.client.AppsV1().DaemonSets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	jobList, _ := d.client.BatchV1().Jobs(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	cjList, _ := d.client.BatchV1().CronJobs(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	pvcList, _ := d.client.CoreV1().PersistentVolumeClaims(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 
 	ov := &ClusterOverview{
 		K8sVersion:      versionStr,
@@ -345,16 +446,82 @@ func (d *K8sDeployer) GetClusterOverview(ctx context.Context) (*ClusterOverview,
 		CheckedAt:       time.Now(),
 	}
 
+	nsUsageMap := make(map[string]*NamespaceUsage, len(nsList.Items))
+	getNSUsage := func(nsName string) *NamespaceUsage {
+		u, ok := nsUsageMap[nsName]
+		if !ok {
+			u = &NamespaceUsage{Namespace: nsName, IsSystem: isSystemNamespace(nsName)}
+			nsUsageMap[nsName] = u
+		}
+		return u
+	}
+	for _, ns := range nsList.Items {
+		getNSUsage(ns.Name)
+	}
+	for _, dep := range depList.Items {
+		var desired int32 = 1
+		if dep.Spec.Replicas != nil {
+			desired = *dep.Spec.Replicas
+		}
+		if dep.Status.ReadyReplicas >= desired {
+			ov.DeploymentReadyCount++
+		}
+		getNSUsage(dep.Namespace).DeploymentCount++
+	}
+	if stsList != nil {
+		ov.StatefulSetCount = len(stsList.Items)
+		for _, sts := range stsList.Items {
+			var desired int32 = 1
+			if sts.Spec.Replicas != nil {
+				desired = *sts.Spec.Replicas
+			}
+			if sts.Status.ReadyReplicas >= desired {
+				ov.StatefulSetReadyCount++
+			}
+		}
+	}
+	if dsList != nil {
+		ov.DaemonSetCount = len(dsList.Items)
+		for _, ds := range dsList.Items {
+			if ds.Status.NumberReady >= ds.Status.DesiredNumberScheduled {
+				ov.DaemonSetReadyCount++
+			}
+		}
+	}
+	if jobList != nil {
+		ov.JobCount = len(jobList.Items)
+		for _, j := range jobList.Items {
+			if j.Status.Succeeded > 0 && j.Status.Active == 0 {
+				ov.JobSucceededCount++
+			}
+		}
+	}
+	if cjList != nil {
+		ov.CronJobCount = len(cjList.Items)
+	}
+	if pvcList != nil {
+		ov.PVCCount = len(pvcList.Items)
+		for _, pvc := range pvcList.Items {
+			if pvc.Status.Phase == corev1.ClaimBound {
+				ov.PVCBoundCount++
+			}
+		}
+	}
+
 	nodePodCounts := make(map[string]int, len(nodeList.Items))
 	nodeCPUReq := make(map[string]int64, len(nodeList.Items))
 	nodeMemReq := make(map[string]int64, len(nodeList.Items))
 
 	for _, pod := range podList.Items {
+		nsU := getNSUsage(pod.Namespace)
+		nsU.PodCount++
 		switch pod.Status.Phase {
 		case corev1.PodRunning:
 			ov.PodRunning++
 		case corev1.PodPending:
 			ov.PodPending++
+		case corev1.PodSucceeded:
+			ov.PodSucceeded++
 		case corev1.PodFailed:
 			ov.PodFailed++
 		}
@@ -367,6 +534,8 @@ func (d *K8sDeployer) GetClusterOverview(ctx context.Context) (*ClusterOverview,
 		ov.CPULimitMillis += lCPU
 		ov.MemoryRequestedBytes += rMem
 		ov.MemoryLimitBytes += lMem
+		nsU.CPURequestMillis += rCPU
+		nsU.MemoryRequestBytes += rMem
 		if pod.Spec.NodeName != "" {
 			nodePodCounts[pod.Spec.NodeName]++
 			nodeCPUReq[pod.Spec.NodeName] += rCPU
@@ -388,6 +557,7 @@ func (d *K8sDeployer) GetClusterOverview(ctx context.Context) (*ClusterOverview,
 		if ni.Status == "Ready" {
 			ov.ReadyNodeCount++
 		}
+		ov.PodCapacityTotal += ni.PodCapacity
 		ov.CPUCapacityMillis += ni.CPUCapacityMillis
 		ov.CPUAllocatableMillis += ni.CPUAllocatableMillis
 		ov.MemoryCapacityBytes += ni.MemoryCapacityBytes
@@ -395,6 +565,23 @@ func (d *K8sDeployer) GetClusterOverview(ctx context.Context) (*ClusterOverview,
 		nodes = append(nodes, ni)
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+
+	nsUsage := make([]NamespaceUsage, 0, len(nsUsageMap))
+	for _, u := range nsUsageMap {
+		if u.PodCount > 0 || u.DeploymentCount > 0 || u.CPURequestMillis > 0 || u.MemoryRequestBytes > 0 {
+			nsUsage = append(nsUsage, *u)
+		}
+	}
+	sort.Slice(nsUsage, func(i, j int) bool {
+		if nsUsage[i].CPURequestMillis != nsUsage[j].CPURequestMillis {
+			return nsUsage[i].CPURequestMillis > nsUsage[j].CPURequestMillis
+		}
+		if nsUsage[i].MemoryRequestBytes != nsUsage[j].MemoryRequestBytes {
+			return nsUsage[i].MemoryRequestBytes > nsUsage[j].MemoryRequestBytes
+		}
+		return nsUsage[i].PodCount > nsUsage[j].PodCount
+	})
+	ov.NamespaceUsage = nsUsage
 
 	return ov, nodes, nil
 }
@@ -583,7 +770,7 @@ func buildClusterPodInfo(pod corev1.Pod) ClusterPodInfo {
 		images = append(images, c.Image)
 		containers = append(containers, c.Name)
 	}
-	reqCPU, _, reqMem, _ := podResourceRequestsAndLimits(pod)
+	reqCPU, limCPU, reqMem, limMem := podResourceRequestsAndLimits(pod)
 
 	var restarts int32
 	readyContainers := 0
@@ -640,8 +827,11 @@ func buildClusterPodInfo(pod corev1.Pod) ClusterPodInfo {
 		PodIP:              pod.Status.PodIP,
 		Images:             images,
 		Containers:         containers,
+		Labels:             pod.Labels,
 		CPURequestMillis:   reqCPU,
+		CPULimitMillis:     limCPU,
 		MemoryRequestBytes: reqMem,
+		MemoryLimitBytes:   limMem,
 		Reason:             reason,
 		Diagnosis:          diag,
 		Suggestion:         sugg,
@@ -808,11 +998,14 @@ func (d *K8sDeployer) ListClusterNetworkAndConfig(ctx context.Context, namespace
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
 
+	pvcList, _ := d.client.CoreV1().PersistentVolumeClaims(ns).List(ctx, metav1.ListOptions{})
+
 	res := &ClusterNetworkConfig{
 		Services:   make([]ClusterServiceInfo, 0, len(svcList.Items)),
 		Ingresses:  make([]ClusterIngressInfo, 0, len(ingList.Items)),
 		ConfigMaps: make([]ClusterConfigMapInfo, 0, len(cmList.Items)),
 		Secrets:    make([]ClusterSecretInfo, 0, len(secList.Items)),
+		PVCs:       make([]ClusterPVCInfo, 0),
 	}
 
 	for _, s := range svcList.Items {
@@ -876,7 +1069,145 @@ func (d *K8sDeployer) ListClusterNetworkAndConfig(ctx context.Context, namespace
 		})
 	}
 
+	if pvcList != nil {
+		for _, pvc := range pvcList.Items {
+			sc := ""
+			if pvc.Spec.StorageClassName != nil {
+				sc = *pvc.Spec.StorageClassName
+			}
+			capStr := ""
+			if q, ok := pvc.Status.Capacity[corev1.ResourceStorage]; ok {
+				capStr = q.String()
+			} else if q, ok := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; ok {
+				capStr = q.String()
+			}
+			modes := make([]string, 0, len(pvc.Spec.AccessModes))
+			for _, m := range pvc.Spec.AccessModes {
+				modes = append(modes, string(m))
+			}
+			res.PVCs = append(res.PVCs, ClusterPVCInfo{
+				Namespace:    pvc.Namespace,
+				Name:         pvc.Name,
+				Status:       string(pvc.Status.Phase),
+				VolumeName:   pvc.Spec.VolumeName,
+				StorageClass: sc,
+				Capacity:     capStr,
+				AccessModes:  modes,
+				CreatedAt:    pvc.CreationTimestamp.Time,
+			})
+		}
+	}
+
 	return res, nil
+}
+
+// ListClusterWorkloadsBundle lists Deployments, StatefulSets, DaemonSets, Jobs, CronJobs, and Pods.
+func (d *K8sDeployer) ListClusterWorkloadsBundle(ctx context.Context, namespace string) (*ClusterWorkloadsBundle, error) {
+	deps, pods, err := d.ListClusterWorkloads(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	ns := strings.TrimSpace(namespace)
+	if ns == "" || ns == "all" {
+		ns = metav1.NamespaceAll
+	}
+	bundle := &ClusterWorkloadsBundle{
+		Deployments:  deps,
+		StatefulSets: []ClusterStatefulSetInfo{},
+		DaemonSets:   []ClusterDaemonSetInfo{},
+		Jobs:         []ClusterJobInfo{},
+		CronJobs:     []ClusterCronJobInfo{},
+		Pods:         pods,
+	}
+
+	if stsList, err := d.client.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, sts := range stsList.Items {
+			var desired int32 = 1
+			if sts.Spec.Replicas != nil {
+				desired = *sts.Spec.Replicas
+			}
+			imgs := make([]string, 0, len(sts.Spec.Template.Spec.Containers))
+			for _, c := range sts.Spec.Template.Spec.Containers {
+				imgs = append(imgs, c.Image)
+			}
+			bundle.StatefulSets = append(bundle.StatefulSets, ClusterStatefulSetInfo{
+				Namespace:       sts.Namespace,
+				Name:            sts.Name,
+				ServiceName:     sts.Spec.ServiceName,
+				Images:          imgs,
+				DesiredReplicas: desired,
+				ReadyReplicas:   sts.Status.ReadyReplicas,
+				CreatedAt:       sts.CreationTimestamp.Time,
+			})
+		}
+	}
+	if dsList, err := d.client.AppsV1().DaemonSets(ns).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, ds := range dsList.Items {
+			imgs := make([]string, 0, len(ds.Spec.Template.Spec.Containers))
+			for _, c := range ds.Spec.Template.Spec.Containers {
+				imgs = append(imgs, c.Image)
+			}
+			bundle.DaemonSets = append(bundle.DaemonSets, ClusterDaemonSetInfo{
+				Namespace:              ds.Namespace,
+				Name:                   ds.Name,
+				Images:                 imgs,
+				DesiredNumberScheduled: ds.Status.DesiredNumberScheduled,
+				NumberReady:            ds.Status.NumberReady,
+				CreatedAt:              ds.CreationTimestamp.Time,
+			})
+		}
+	}
+	if jobList, err := d.client.BatchV1().Jobs(ns).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, j := range jobList.Items {
+			bundle.Jobs = append(bundle.Jobs, buildJobInfo(j))
+		}
+		sort.Slice(bundle.Jobs, func(i, j int) bool {
+			return bundle.Jobs[i].CreatedAt.After(bundle.Jobs[j].CreatedAt)
+		})
+	}
+	if cjList, err := d.client.BatchV1().CronJobs(ns).List(ctx, metav1.ListOptions{}); err == nil {
+		for _, cj := range cjList.Items {
+			suspend := cj.Spec.Suspend != nil && *cj.Spec.Suspend
+			var last *time.Time
+			if cj.Status.LastScheduleTime != nil {
+				t := cj.Status.LastScheduleTime.Time
+				last = &t
+			}
+			bundle.CronJobs = append(bundle.CronJobs, ClusterCronJobInfo{
+				Namespace:        cj.Namespace,
+				Name:             cj.Name,
+				Schedule:         cj.Spec.Schedule,
+				Suspend:          suspend,
+				ActiveCount:      len(cj.Status.Active),
+				LastScheduleTime: last,
+				CreatedAt:        cj.CreationTimestamp.Time,
+			})
+		}
+	}
+	return bundle, nil
+}
+
+func buildJobInfo(j batchv1.Job) ClusterJobInfo {
+	var completions int32 = 1
+	if j.Spec.Completions != nil {
+		completions = *j.Spec.Completions
+	}
+	status := "Running"
+	if j.Status.Succeeded >= completions && j.Status.Active == 0 {
+		status = "Complete"
+	} else if j.Status.Failed > 0 && j.Status.Active == 0 {
+		status = "Failed"
+	}
+	return ClusterJobInfo{
+		Namespace:   j.Namespace,
+		Name:        j.Name,
+		Active:      j.Status.Active,
+		Succeeded:   j.Status.Succeeded,
+		Failed:      j.Status.Failed,
+		Completions: completions,
+		Status:      status,
+		CreatedAt:   j.CreationTimestamp.Time,
+	}
 }
 
 func buildIngressInfo(ing networkingv1.Ingress) ClusterIngressInfo {
@@ -913,6 +1244,11 @@ func buildIngressInfo(ing networkingv1.Ingress) ClusterIngressInfo {
 
 // ListClusterEvents returns recent Kubernetes Events ordered newest-first with plain-Chinese hints.
 func (d *K8sDeployer) ListClusterEvents(ctx context.Context, namespace string, limit int) ([]ClusterEventInfo, error) {
+	return d.ListClusterEventsFiltered(ctx, namespace, "", "", limit)
+}
+
+// ListClusterEventsFiltered returns recent Kubernetes Events optionally filtered by InvolvedObject kind & name.
+func (d *K8sDeployer) ListClusterEventsFiltered(ctx context.Context, namespace, objectKind, objectName string, limit int) ([]ClusterEventInfo, error) {
 	if d == nil || d.client == nil {
 		return nil, errors.New("kubernetes client is not initialized")
 	}
@@ -923,12 +1259,20 @@ func (d *K8sDeployer) ListClusterEvents(ctx context.Context, namespace string, l
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
+	kindFilter := strings.TrimSpace(objectKind)
+	nameFilter := strings.TrimSpace(objectName)
 	evList, err := d.client.CoreV1().Events(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list events: %w", err)
 	}
 	out := make([]ClusterEventInfo, 0, len(evList.Items))
 	for _, ev := range evList.Items {
+		if kindFilter != "" && !strings.EqualFold(ev.InvolvedObject.Kind, kindFilter) {
+			continue
+		}
+		if nameFilter != "" && ev.InvolvedObject.Name != nameFilter {
+			continue
+		}
 		ts := ev.LastTimestamp.Time
 		if ts.IsZero() {
 			ts = ev.EventTime.Time
