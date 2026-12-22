@@ -1,17 +1,20 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
   AlertTriangle,
   Box,
   Check,
+  Clock,
   Copy,
+  Download,
   Edit3,
   FileCode2,
   Globe,
   HardDrive,
+  History,
   Info,
   KeyRound,
   Layers,
@@ -19,9 +22,11 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   Save,
+  ScrollText,
   Search,
   Server,
   ShieldCheck,
@@ -30,6 +35,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import PodExecTerminal from "@/components/PodExecTerminal";
 import { apiFetch } from "@/lib/api";
 import {
   API_BASE,
@@ -59,7 +65,7 @@ const PROTECTED_NS = new Set(["kube-system", "kube-public", "kube-node-lease"]);
 interface Props {
   clusterId: string;
   target: InspectedTarget | null;
-  initialTab?: "overview" | "events" | "logs" | "yaml";
+  initialTab?: "overview" | "events" | "logs" | "terminal" | "yaml";
   isAdmin: boolean;
   onClose: () => void;
   onToggleCordon: (nodeName: string, unschedulable: boolean) => void;
@@ -111,7 +117,7 @@ export default function ClusterInspectorDrawer({
   onDeletePod,
   onResourceMutated,
 }: Props) {
-  const [activeTab, setActiveTab] = useState<"overview" | "events" | "logs" | "yaml">(initialTab);
+  const [activeTab, setActiveTab] = useState<"overview" | "events" | "logs" | "terminal" | "yaml">(initialTab);
   const [events, setEvents] = useState<ClusterEventInfo[]>([]);
   const [eventsLoading, setEventsLoading] = useState(false);
 
@@ -140,12 +146,19 @@ export default function ClusterInspectorDrawer({
   // Drawer inline error banner
   const [drawerErr, setDrawerErr] = useState("");
 
-  // Pod logs
+  // Pod real-time streaming logs
   const [container, setContainer] = useState("");
   const [tail, setTail] = useState(200);
+  const [followLogs, setFollowLogs] = useState(true);
+  const [previousLogs, setPreviousLogs] = useState(false);
+  const [showTimestamps, setShowTimestamps] = useState(false);
+  const [autoScrollLogs, setAutoScrollLogs] = useState(true);
   const [logFilter, setLogFilter] = useState("");
-  const [logs, setLogs] = useState("");
-  const [logsLoading, setLogsLoading] = useState(false);
+  const [logLines, setLogLines] = useState<string[]>([]);
+  const [logStreamState, setLogStreamState] = useState<"idle" | "streaming" | "eof" | "error">("idle");
+  const [logError, setLogError] = useState("");
+  const [logReconnectKey, setLogReconnectKey] = useState(0);
+  const logViewportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!target) return;
@@ -159,8 +172,12 @@ export default function ClusterInspectorDrawer({
     setDrawerErr("");
     setSecNewKey("");
     setSecNewVal("");
-    setLogs("");
+    setLogLines([]);
+    setLogError("");
+    setLogStreamState("idle");
     setLogFilter("");
+    setPreviousLogs(false);
+    setFollowLogs(target.kind === "Pod" ? target.data.phase === "Running" : false);
     if (target.kind === "Pod") {
       setContainer(target.data.containers?.[0] || "");
     } else {
@@ -238,49 +255,160 @@ export default function ClusterInspectorDrawer({
     }
   }, [clusterId, target]);
 
-  const loadLogs = useCallback(
-    async (cName: string, lines: number) => {
-      if (!target || target.kind !== "Pod") return;
-      setLogsLoading(true);
-      try {
-        const q = new URLSearchParams({ tail: String(lines) });
-        if (cName) q.set("container", cName);
-        const res = await apiFetch(
-          `${API_BASE}/clusters/${clusterId}/pods/${encodeURIComponent(
-            target.data.namespace
-          )}/${encodeURIComponent(target.data.name)}/logs?${q.toString()}`
-        );
-        const data = await res.json().catch(() => ({}));
-        setLogs(
-          res.ok
-            ? data.logs || "(该容器暂无日志输出)"
-            : `读取日志失败：${data.error || "权限不足或容器尚未启动"}`
-        );
-      } finally {
-        setLogsLoading(false);
-      }
-    },
-    [clusterId, target]
-  );
-
   useEffect(() => {
     if (!target) return;
     if (activeTab === "events") void loadEvents();
     if (activeTab === "yaml" && supportsYAML) void loadYAML();
-    if (activeTab === "logs" && target.kind === "Pod") {
-      const c = container || target.data.containers?.[0] || "";
-      void loadLogs(c, tail);
-    }
-  }, [activeTab, target, supportsYAML, loadEvents, loadYAML, loadLogs, container, tail]);
+  }, [activeTab, target, supportsYAML, loadEvents, loadYAML]);
 
-  const filteredLogs = useMemo(() => {
+  // Real-time SSE log streaming (uses apiFetch ReadableStream so session cookies & headers both work)
+  useEffect(() => {
+    if (!target || target.kind !== "Pod" || activeTab !== "logs" || !isAdmin) return;
+    const ctrl = new AbortController();
+    const ns = target.data.namespace;
+    const podName = target.data.name;
+    const cName = container || target.data.containers?.[0] || "";
+
+    setLogLines([]);
+    setLogError("");
+    setLogStreamState("streaming");
+
+    const q = new URLSearchParams({
+      tail: String(tail),
+      follow: followLogs && !previousLogs ? "true" : "false",
+      previous: previousLogs ? "true" : "false",
+      timestamps: showTimestamps ? "true" : "false",
+    });
+    if (cName) q.set("container", cName);
+
+    const run = async () => {
+      try {
+        const res = await apiFetch(
+          `${API_BASE}/clusters/${clusterId}/pods/${encodeURIComponent(ns)}/${encodeURIComponent(
+            podName
+          )}/logs/stream?${q.toString()}`,
+          { signal: ctrl.signal }
+        );
+        if (!res.ok || !res.body) {
+          const data = await res.json().catch(() => ({}));
+          if (!ctrl.signal.aborted) {
+            setLogStreamState("error");
+            setLogError(data.error || "无法打开容器日志流（容器可能尚未启动或无上一次崩溃日志）");
+          }
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let pendingLines: string[] = [];
+        let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const flushPending = () => {
+          flushTimer = null;
+          if (pendingLines.length === 0) return;
+          const batch = pendingLines;
+          pendingLines = [];
+          setLogLines((prev) => {
+            const next = prev.concat(batch);
+            return next.length > 5000 ? next.slice(next.length - 5000) : next;
+          });
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+
+          for (const frame of frames) {
+            let evtType = "message";
+            let dataStr = "";
+            for (const rawLine of frame.split("\n")) {
+              if (rawLine.startsWith("event:")) {
+                evtType = rawLine.slice(6).trim();
+              } else if (rawLine.startsWith("data:")) {
+                dataStr += rawLine.slice(5).trim();
+              }
+            }
+            if (!dataStr) continue;
+            try {
+              const payload = JSON.parse(dataStr);
+              if (evtType === "eof") {
+                flushPending();
+                setLogStreamState("eof");
+              } else if (evtType === "error") {
+                flushPending();
+                setLogStreamState("error");
+                setLogError(payload.error || "日志流中断");
+              } else if (typeof payload.line === "string") {
+                pendingLines.push(payload.line);
+                if (!flushTimer) {
+                  flushTimer = setTimeout(flushPending, 40);
+                }
+              }
+            } catch {
+              // ignore non-JSON frames
+            }
+          }
+        }
+        if (flushTimer) clearTimeout(flushTimer);
+        flushPending();
+        if (!ctrl.signal.aborted) {
+          setLogStreamState((prev) => (prev === "error" ? prev : "eof"));
+        }
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          setLogStreamState("error");
+          setLogError(err instanceof Error ? err.message : "日志流连接中断");
+        }
+      }
+    };
+
+    void run();
+    return () => {
+      ctrl.abort();
+    };
+  }, [
+    activeTab,
+    target,
+    isAdmin,
+    clusterId,
+    container,
+    tail,
+    followLogs,
+    previousLogs,
+    showTimestamps,
+    logReconnectKey,
+  ]);
+
+  // Auto-scroll to bottom when new live log lines arrive
+  useEffect(() => {
+    if (!autoScrollLogs || activeTab !== "logs") return;
+    const el = logViewportRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [logLines, autoScrollLogs, activeTab]);
+
+  const filteredLogLines = useMemo(() => {
     const q = logFilter.trim().toLowerCase();
-    if (!q) return logs;
-    return logs
-      .split("\n")
-      .filter((line) => line.toLowerCase().includes(q))
-      .join("\n");
-  }, [logs, logFilter]);
+    if (!q) return logLines;
+    return logLines.filter((line) => line.toLowerCase().includes(q));
+  }, [logLines, logFilter]);
+
+  const handleDownloadLogs = () => {
+    if (!target || target.kind !== "Pod") return;
+    const content = filteredLogLines.join("\n");
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${target.data.namespace}-${target.data.name}-${container || "pod"}.log`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   if (!target) return null;
 
@@ -300,7 +428,7 @@ export default function ClusterInspectorDrawer({
       : HardDrive;
 
   const tabs: Array<{
-    id: "overview" | "events" | "logs" | "yaml";
+    id: "overview" | "events" | "logs" | "terminal" | "yaml";
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
@@ -308,7 +436,8 @@ export default function ClusterInspectorDrawer({
     { id: "events", label: "关联事件", icon: Activity },
   ];
   if (target.kind === "Pod" && isAdmin) {
-    tabs.push({ id: "logs", label: "容器日志", icon: Terminal });
+    tabs.push({ id: "logs", label: "实时日志", icon: ScrollText });
+    tabs.push({ id: "terminal", label: "终端 Shell", icon: Terminal });
   }
   if (supportsYAML) {
     tabs.push({ id: "yaml", label: "YAML", icon: FileCode2 });
@@ -810,15 +939,45 @@ export default function ClusterInspectorDrawer({
               </div>
 
               <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="mb-2 font-semibold text-white">容器列表与镜像</div>
+                <div className="mb-2 font-semibold text-white">容器列表与快捷操作</div>
                 <div className="space-y-2">
                   {target.data.containers.map((c, idx) => (
                     <div
                       key={c}
-                      className="rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px]"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px]"
                     >
-                      <div className="font-semibold text-white">{c}</div>
-                      <div className="mt-0.5 break-all text-sky-300">{target.data.images[idx] || "—"}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-white">{c}</div>
+                        <div className="mt-0.5 break-all text-sky-300">{target.data.images[idx] || "—"}</div>
+                      </div>
+                      {isAdmin && (
+                        <div className="flex shrink-0 items-center gap-1.5 font-sans">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setContainer(c);
+                              setActiveTab("logs");
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/50 hover:text-sky-300"
+                          >
+                            <ScrollText className="h-3 w-3" />
+                            实时日志
+                          </button>
+                          {!isProtected && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setContainer(c);
+                                setActiveTab("terminal");
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                            >
+                              <Terminal className="h-3 w-3" />
+                              进入终端
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1227,54 +1386,220 @@ export default function ClusterInspectorDrawer({
             </div>
           )}
 
-          {/* LOGS TAB (POD ONLY) */}
+          {/* LIVE STREAMING LOGS TAB (POD ONLY) */}
           {activeTab === "logs" && target.kind === "Pod" && (
             <div className="flex h-full flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {target.data.containers.length > 1 && (
+              {/* Row 1: Stream controls */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {logStreamState === "streaming" && followLogs && !previousLogs ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                      <Radio className="h-3 w-3 animate-pulse" />
+                      实时跟踪中
+                    </span>
+                  ) : logStreamState === "error" ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">
+                      日志读取失败
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300">
+                      {previousLogs ? "上一次崩溃日志" : "快照 / 流已结束"}
+                    </span>
+                  )}
+
+                  {target.data.containers.length > 1 && (
+                    <select
+                      value={container}
+                      onChange={(e) => setContainer(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
+                    >
+                      {target.data.containers.map((c) => (
+                        <option key={c} value={c}>
+                          容器: {c}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
                   <select
-                    value={container}
-                    onChange={(e) => setContainer(e.target.value)}
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                    value={tail}
+                    onChange={(e) => setTail(Number(e.target.value))}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
                   >
-                    {target.data.containers.map((c) => (
-                      <option key={c} value={c}>
-                        容器: {c}
-                      </option>
-                    ))}
+                    <option value={100}>最近 100 行</option>
+                    <option value={200}>最近 200 行</option>
+                    <option value={500}>最近 500 行</option>
+                    <option value={1000}>最近 1000 行</option>
                   </select>
-                )}
-                <select
-                  value={tail}
-                  onChange={(e) => setTail(Number(e.target.value))}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
-                >
-                  <option value={100}>最近 100 行</option>
-                  <option value={200}>最近 200 行</option>
-                  <option value={500}>最近 500 行</option>
-                </select>
-                <div className="relative min-w-[160px] flex-1">
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviousLogs(false);
+                      setFollowLogs((v) => !v);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                      followLogs && !previousLogs
+                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                        : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    {followLogs && !previousLogs ? (
+                      <PauseCircle className="h-3 w-3" />
+                    ) : (
+                      <PlayCircle className="h-3 w-3" />
+                    )}
+                    {followLogs && !previousLogs ? "实时跟踪" : "已暂停"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTimestamps((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                      showTimestamps
+                        ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
+                        : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <Clock className="h-3 w-3" />
+                    时间戳
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviousLogs((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                      previousLogs
+                        ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                        : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+                    }`}
+                    title="查看容器上一次崩溃退出前的日志"
+                  >
+                    <History className="h-3 w-3" />
+                    崩溃前
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLogReconnectKey((k) => k + 1)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                    title="重新拉取"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLogLines([])}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                    title="清空当前视图"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadLogs}
+                    disabled={filteredLogLines.length === 0}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                    title="下载 .log 文件"
+                  >
+                    <Download className="h-3 w-3" />
+                    下载
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 2: Search & auto-scroll */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[180px] flex-1">
                   <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
                   <input
                     value={logFilter}
                     onChange={(e) => setLogFilter(e.target.value)}
-                    placeholder="过滤日志关键词..."
+                    placeholder="过滤并高亮日志关键词（如 ERROR / panic / 500）..."
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => loadLogs(container, tail)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${logsLoading ? "animate-spin" : ""}`} />
-                  刷新
-                </button>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={autoScrollLogs}
+                    onChange={(e) => setAutoScrollLogs(e.target.checked)}
+                    className="rounded border-slate-700"
+                  />
+                  自动滚底
+                </label>
+                <span className="font-mono text-[11px] text-slate-500">
+                  {filteredLogLines.length} / {logLines.length} 行
+                </span>
               </div>
-              <pre className="min-h-[380px] flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-emerald-200">
-                {logsLoading ? "正在读取实时容器日志..." : filteredLogs || "(无匹配日志行)"}
-              </pre>
+
+              {logError && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  {logError}
+                </div>
+              )}
+
+              {/* Streaming Log Viewport */}
+              <div
+                ref={logViewportRef}
+                className="min-h-[380px] flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-3.5 font-mono text-[11px] leading-5 text-emerald-200"
+              >
+                {filteredLogLines.length === 0 ? (
+                  <div className="text-slate-500">
+                    {logStreamState === "streaming"
+                      ? "已建立 SSE 实时日志流，等待容器输出..."
+                      : logFilter
+                      ? "(当前过滤词无匹配日志行)"
+                      : "(该容器暂无日志输出)"}
+                  </div>
+                ) : (
+                  filteredLogLines.map((line, idx) => {
+                    const q = logFilter.trim();
+                    if (!q) {
+                      return (
+                        <div key={idx} className="whitespace-pre-wrap break-all hover:bg-slate-800/40">
+                          <span className="mr-3 inline-block w-8 select-none text-right text-[10px] text-slate-600">
+                            {idx + 1}
+                          </span>
+                          {line}
+                        </div>
+                      );
+                    }
+                    const lower = line.toLowerCase();
+                    const pos = lower.indexOf(q.toLowerCase());
+                    return (
+                      <div key={idx} className="whitespace-pre-wrap break-all hover:bg-slate-800/40">
+                        <span className="mr-3 inline-block w-8 select-none text-right text-[10px] text-slate-600">
+                          {idx + 1}
+                        </span>
+                        {pos >= 0 ? (
+                          <>
+                            {line.slice(0, pos)}
+                            <mark className="rounded bg-amber-400/30 px-0.5 text-amber-200">
+                              {line.slice(pos, pos + q.length)}
+                            </mark>
+                            {line.slice(pos + q.length)}
+                          </>
+                        ) : (
+                          line
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
+          )}
+
+          {/* INTERACTIVE WEB EXEC SHELL TAB (POD ONLY) */}
+          {activeTab === "terminal" && target.kind === "Pod" && isAdmin && (
+            <PodExecTerminal
+              clusterId={clusterId}
+              namespace={target.data.namespace}
+              podName={target.data.name}
+              containers={target.data.containers}
+              initialContainer={container}
+              podPhase={target.data.phase}
+            />
           )}
 
           {/* YAML VIEWER + ONLINE EDITOR TAB */}

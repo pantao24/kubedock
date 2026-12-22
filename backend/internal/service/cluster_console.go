@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -577,4 +580,183 @@ func (s *KubeDockService) DeleteClusterResource(ctx context.Context, id int64, k
 	}
 	s.recordAuditLocked(actorName, actorRole, "cluster_delete_resource", fmt.Sprintf("cluster/%s/%s/%s/%s", cfg.Name, kind, namespace, name), "allowed", fmt.Sprintf("已删除 %s %s/%s", kind, namespace, name))
 	return nil
+}
+
+const execTicketTTL = 30 * time.Second
+
+// ClusterExecTicket represents a short-lived, single-use credential authorizing one Pod WebSocket exec session.
+type ClusterExecTicket struct {
+	Ticket      string
+	ClusterID   int64
+	ClusterName string
+	Namespace   string
+	PodName     string
+	Container   string
+	Shell       string
+	ActorName   string
+	ActorRole   Role
+	ExpiresAt   time.Time
+}
+
+// ClusterExecTicketResponse is returned to the frontend so it can open an authenticated WebSocket stream.
+type ClusterExecTicketResponse struct {
+	Ticket           string `json:"ticket"`
+	ExpiresInSeconds int    `json:"expires_in_seconds"`
+	WSPath           string `json:"ws_path"`
+}
+
+func isProtectedExecNamespace(ns string) bool {
+	switch strings.TrimSpace(ns) {
+	case "kube-system", "kube-public", "kube-node-lease":
+		return true
+	default:
+		return false
+	}
+}
+
+// OpenClusterPodLogStream opens a real-time follow (or bounded) Pod log stream (Platform Admin only).
+func (s *KubeDockService) OpenClusterPodLogStream(ctx context.Context, id int64, namespace, podName, container string, tailLines int64, follow, previous, timestamps bool, actor string) (io.ReadCloser, error) {
+	s.mu.Lock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	cfg, d, err := s.clusterByIDLocked(id)
+	if actorRole != RolePlatformAdmin {
+		s.recordAuditLocked(actorName, actorRole, "cluster_pod_logs_stream", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, podName), "blocked", "仅平台管理员可查看集群容器实时日志流")
+		s.mu.Unlock()
+		return nil, errors.New("权限不足：仅平台管理员可查看集群 Pod 实时日志流")
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	stream, err := d.StreamPodLogs(ctx, namespace, podName, container, tailLines, follow, previous, timestamps)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.recordAuditLocked(actorName, actorRole, "cluster_pod_logs_stream", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, namespace, podName), "allowed", fmt.Sprintf("开启容器日志流（container=%s, follow=%v, previous=%v）", container, follow, previous))
+	s.mu.Unlock()
+	return stream, nil
+}
+
+// IssueClusterPodExecTicket validates RBAC & system-namespace guardrails and issues a 30s single-use WebSocket ticket.
+func (s *KubeDockService) IssueClusterPodExecTicket(id int64, namespace, podName, container, shell, actor string) (*ClusterExecTicketResponse, error) {
+	ns := strings.TrimSpace(namespace)
+	pod := strings.TrimSpace(podName)
+	ctr := strings.TrimSpace(container)
+	sh := strings.TrimSpace(shell)
+	if sh == "" {
+		sh = "auto"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	actorName, actorRole := s.resolveActorLocked(actor)
+	cfg, d, err := s.clusterByIDLocked(id)
+	if actorRole != RolePlatformAdmin {
+		s.recordAuditLocked(actorName, actorRole, "cluster_pod_exec", fmt.Sprintf("cluster/%d/%s/%s", id, ns, pod), "blocked", "仅平台管理员可进入容器在线终端")
+		return nil, errors.New("权限不足：仅平台管理员可进入容器在线终端")
+	}
+	if err != nil || d == nil {
+		if err == nil {
+			err = errors.New("目标集群未连通真实 K8s")
+		}
+		return nil, err
+	}
+	if ns == "" || pod == "" {
+		return nil, errors.New("命名空间和 Pod 名称不能为空")
+	}
+	if isProtectedExecNamespace(ns) {
+		s.recordAuditLocked(actorName, actorRole, "cluster_pod_exec", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, ns, pod), "blocked", fmt.Sprintf("系统命名空间 %s 禁止通过 Web 终端接入", ns))
+		return nil, fmt.Errorf("安全保护：禁止进入系统核心命名空间 %s 的容器终端", ns)
+	}
+	if _, err := cd.ResolveExecShellCommand(sh); err != nil {
+		return nil, err
+	}
+
+	// Purge expired tickets before minting a new one.
+	now := time.Now()
+	if s.execTickets == nil {
+		s.execTickets = make(map[string]ClusterExecTicket)
+	}
+	for k, t := range s.execTickets {
+		if now.After(t.ExpiresAt) {
+			delete(s.execTickets, k)
+		}
+	}
+
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, fmt.Errorf("生成终端票据失败：%w", err)
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+
+	s.execTickets[token] = ClusterExecTicket{
+		Ticket:      token,
+		ClusterID:   id,
+		ClusterName: cfg.Name,
+		Namespace:   ns,
+		PodName:     pod,
+		Container:   ctr,
+		Shell:       sh,
+		ActorName:   actorName,
+		ActorRole:   actorRole,
+		ExpiresAt:   now.Add(execTicketTTL),
+	}
+	s.recordAuditLocked(actorName, actorRole, "cluster_pod_exec_ticket", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, ns, pod), "allowed", fmt.Sprintf("签发 30s 一次性容器终端票据（container=%s, shell=%s）", ctr, sh))
+
+	return &ClusterExecTicketResponse{
+		Ticket:           token,
+		ExpiresInSeconds: int(execTicketTTL.Seconds()),
+		WSPath:           fmt.Sprintf("/api/v1/clusters/%d/pods/%s/%s/exec/ws", id, ns, pod),
+	}, nil
+}
+
+// ConsumeClusterPodExecTicket atomically validates and burns a single-use exec ticket.
+func (s *KubeDockService) ConsumeClusterPodExecTicket(ticket string, clusterID int64, namespace, podName string) (ClusterExecTicket, *cd.K8sDeployer, error) {
+	token := strings.TrimSpace(ticket)
+	if token == "" {
+		return ClusterExecTicket{}, nil, errors.New("缺少一次性终端票据")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.execTickets[token]
+	if !ok {
+		return ClusterExecTicket{}, nil, errors.New("终端票据无效或已被使用")
+	}
+	// Burn immediately on first consumption so replay is impossible.
+	delete(s.execTickets, token)
+
+	if time.Now().After(t.ExpiresAt) {
+		return ClusterExecTicket{}, nil, errors.New("终端票据已过期，请重新连接")
+	}
+	if t.ClusterID != clusterID || t.Namespace != strings.TrimSpace(namespace) || t.PodName != strings.TrimSpace(podName) {
+		return ClusterExecTicket{}, nil, errors.New("终端票据与目标容器不匹配")
+	}
+	_, d, err := s.clusterByIDLocked(clusterID)
+	if err != nil || d == nil {
+		if err == nil {
+			err = errors.New("目标集群未连通真实 K8s")
+		}
+		return ClusterExecTicket{}, nil, err
+	}
+	return t, d, nil
+}
+
+// RecordClusterPodExecAudit writes an audit entry summarizing a completed container terminal session.
+func (s *KubeDockService) RecordClusterPodExecAudit(t ClusterExecTicket, startedAt time.Time, exitReason string) {
+	dur := time.Since(startedAt).Round(time.Second)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordAuditLocked(
+		t.ActorName,
+		t.ActorRole,
+		"cluster_pod_exec_session",
+		fmt.Sprintf("cluster/%s/%s/%s", t.ClusterName, t.Namespace, t.PodName),
+		"allowed",
+		fmt.Sprintf("容器终端会话结束（container=%s, shell=%s, 持续 %s, 原因：%s）", t.Container, t.Shell, dur, exitReason),
+	)
 }

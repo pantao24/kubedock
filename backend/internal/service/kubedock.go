@@ -241,6 +241,7 @@ type KubeDockService struct {
 	clusterSecrets    map[int64]string
 	clusterDeployers  map[int64]*cd.K8sDeployer
 	clusterMetrics    map[int64][]ClusterMetricPoint
+	execTickets       map[string]ClusterExecTicket
 	registries        []RegistryConfig
 	gitCreds          []GitCredential
 	notifications     []NotificationChannel
@@ -273,7 +274,7 @@ type KubeDockService struct {
 func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *realtime.Hub) *KubeDockService {
 	svc := &KubeDockService{
 		auth:           newAuthState(),
-		clusterSecrets: make(map[int64]string), clusterDeployers: make(map[int64]*cd.K8sDeployer), clusterMetrics: make(map[int64][]ClusterMetricPoint),
+		clusterSecrets: make(map[int64]string), clusterDeployers: make(map[int64]*cd.K8sDeployer), clusterMetrics: make(map[int64][]ClusterMetricPoint), execTickets: make(map[string]ClusterExecTicket),
 		nextDeliveryID:  1,
 		ciRunner:        ciRunner,
 		cdDeployer:      cdDeployer,

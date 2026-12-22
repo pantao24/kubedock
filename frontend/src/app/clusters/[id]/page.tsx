@@ -139,7 +139,7 @@ export default function ClusterDetailPage() {
   // Lens Slide-Over Inspector Drawer + Scale Modal
   const [inspected, setInspected] = useState<{
     target: InspectedTarget;
-    tab: "overview" | "events" | "logs" | "yaml";
+    tab: "overview" | "events" | "logs" | "terminal" | "yaml";
   } | null>(null);
   const [scaleModal, setScaleModal] = useState<{
     dep: ClusterDeploymentInfo;
@@ -1294,10 +1294,26 @@ export default function ClusterDetailPage() {
                                         }
                                         className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
                                       >
-                                        <Terminal className="h-3 w-3 shrink-0" />
+                                        <FileCode2 className="h-3 w-3 shrink-0" />
                                         日志
                                       </button>
                                     )}
+                                    {isAdmin &&
+                                      p.phase === "Running" &&
+                                      p.namespace !== "kube-system" &&
+                                      p.namespace !== "kube-public" &&
+                                      p.namespace !== "kube-node-lease" && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setInspected({ target: { kind: "Pod", data: p }, tab: "terminal" })
+                                          }
+                                          className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                                        >
+                                          <Terminal className="h-3 w-3 shrink-0" />
+                                          终端
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       onClick={() =>

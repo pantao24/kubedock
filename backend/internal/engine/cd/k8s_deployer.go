@@ -143,6 +143,7 @@ func TranslatePodProblem(phase, waitingReason, waitingMsg, terminatedReason stri
 // K8sDeployer deploys and inspects real Kubernetes workloads via client-go.
 type K8sDeployer struct {
 	client          kubernetes.Interface
+	restConfig      *rest.Config
 	waitTimeout     time.Duration
 	pollInterval    time.Duration
 	skipRolloutWait bool
@@ -176,7 +177,9 @@ func NewK8sDeployerFromKubeconfig(kubeconfigPath string) (*K8sDeployer, error) {
 	if _, err := client.Discovery().ServerVersion(); err != nil {
 		return nil, fmt.Errorf("verify kubernetes cluster connectivity: %w", err)
 	}
-	return NewK8sDeployerFromClient(client, 3*time.Minute, false), nil
+	d := NewK8sDeployerFromClient(client, 3*time.Minute, false)
+	d.restConfig = rest.CopyConfig(cfg)
+	return d, nil
 }
 
 // TestClusterConnection verifies connectivity to the target Kubernetes cluster and returns

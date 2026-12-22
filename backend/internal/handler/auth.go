@@ -116,7 +116,7 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
 	switch resource {
 	case "clusters":
-		return s.svc.DemoAuthEnabled() && read && !strings.HasSuffix(path, "/logs")
+		return s.svc.DemoAuthEnabled() && read && !strings.Contains(path, "/logs") && !strings.Contains(path, "/exec")
 	case "registries", "git-credentials", "notifications":
 		return s.svc.DemoAuthEnabled() && read && !strings.Contains(path, "/")
 	case "audit-logs":

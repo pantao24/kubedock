@@ -154,3 +154,62 @@ func TestClusterConsoleServiceAndRBAC(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterExecTicketAndStreamRBAC(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dev-trade"}})
+	svc := NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), realtime.NewHub())
+	svc.AttachK8sDeployer(cd.NewK8sDeployerFromClient(client, time.Minute, true), "v1.32.0", 1)
+
+	// Non-admin must be blocked from both log stream and exec ticket.
+	if _, err := svc.OpenClusterPodLogStream(context.Background(), 1, "dev-trade", "order-api-0", "app", 100, true, false, false, "xiaoming"); err == nil {
+		t.Fatalf("expected non-admin log stream to be rejected")
+	}
+	if _, err := svc.IssueClusterPodExecTicket(1, "dev-trade", "order-api-0", "app", "auto", "xiaoming"); err == nil {
+		t.Fatalf("expected non-admin exec ticket to be rejected")
+	}
+
+	// Admin must still be blocked from system namespaces and invalid shells.
+	if _, err := svc.IssueClusterPodExecTicket(1, "kube-system", "coredns-0", "coredns", "auto", "zhangwei"); err == nil {
+		t.Fatalf("expected kube-system exec ticket to be blocked")
+	}
+	if _, err := svc.IssueClusterPodExecTicket(1, "dev-trade", "order-api-0", "app", "sh -c id", "zhangwei"); err == nil {
+		t.Fatalf("expected arbitrary shell injection to be rejected")
+	}
+
+	// Admin mints a single-use ticket for a business namespace pod.
+	resp, err := svc.IssueClusterPodExecTicket(1, "dev-trade", "order-api-0", "app", "auto", "zhangwei")
+	if err != nil || resp.Ticket == "" || resp.ExpiresInSeconds != 30 {
+		t.Fatalf("expected valid 30s exec ticket, got resp=%+v err=%v", resp, err)
+	}
+
+	// Wrong target pod must reject (and burn) or mismatch; first test mismatched pod on a second ticket.
+	resp2, err := svc.IssueClusterPodExecTicket(1, "dev-trade", "order-api-0", "app", "sh", "zhangwei")
+	if err != nil {
+		t.Fatalf("mint second ticket failed: %v", err)
+	}
+	if _, _, err := svc.ConsumeClusterPodExecTicket(resp2.Ticket, 1, "dev-trade", "other-pod"); err == nil {
+		t.Fatalf("expected mismatched pod consumption to fail")
+	}
+
+	// Valid consumption succeeds once, then replay MUST fail.
+	ticket, deployer, err := svc.ConsumeClusterPodExecTicket(resp.Ticket, 1, "dev-trade", "order-api-0")
+	if err != nil || deployer == nil || ticket.Namespace != "dev-trade" || ticket.PodName != "order-api-0" {
+		t.Fatalf("expected valid ticket consumption, got ticket=%+v err=%v", ticket, err)
+	}
+	if _, _, err := svc.ConsumeClusterPodExecTicket(resp.Ticket, 1, "dev-trade", "order-api-0"); err == nil {
+		t.Fatalf("expected ticket replay to be rejected")
+	}
+
+	// Session completion audit must be recorded cleanly.
+	svc.RecordClusterPodExecAudit(ticket, time.Now().Add(-5*time.Second), "容器 Shell 正常退出")
+	found := false
+	for _, a := range svc.ListAuditLogs() {
+		if a.Action == "cluster_pod_exec_session" && strings.Contains(a.Detail, "容器 Shell 正常退出") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected cluster_pod_exec_session audit log entry")
+	}
+}

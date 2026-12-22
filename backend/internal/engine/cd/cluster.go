@@ -34,11 +34,14 @@ func NewUploadedCluster(raw string) (*K8sDeployer, string, error) {
 	if c.CertificateAuthority != "" || u.ClientCertificate != "" || u.ClientKey != "" || u.TokenFile != "" || u.Exec != nil || u.AuthProvider != nil || (u.Token == "" && (len(u.ClientCertificateData) == 0 || len(u.ClientKeyData) == 0)) {
 		return nil, "", errors.New("仅支持内嵌 CA、客户端证书和密钥或 token，不能引用本地文件或凭据插件")
 	}
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: c.Server, BearerToken: u.Token, Timeout: 30 * time.Second, TLSClientConfig: rest.TLSClientConfig{CAData: c.CertificateAuthorityData, CertData: u.ClientCertificateData, KeyData: u.ClientKeyData, ServerName: c.TLSServerName}})
+	restCfg := &rest.Config{Host: c.Server, BearerToken: u.Token, Timeout: 30 * time.Second, TLSClientConfig: rest.TLSClientConfig{CAData: c.CertificateAuthorityData, CertData: u.ClientCertificateData, KeyData: u.ClientKeyData, ServerName: c.TLSServerName}}
+	client, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
 		return nil, "", errors.New("kubeconfig 客户端或证书无效")
 	}
-	return NewK8sDeployerFromClient(client, 3*time.Minute, false), c.Server, nil
+	d := NewK8sDeployerFromClient(client, 3*time.Minute, false)
+	d.restConfig = rest.CopyConfig(restCfg)
+	return d, c.Server, nil
 }
 
 func (d *K8sDeployer) Probe(ctx context.Context) (string, int, error) {
