@@ -8,8 +8,12 @@ import {
   Check,
   Copy,
   FileCode2,
+  Globe,
+  HardDrive,
   Info,
+  KeyRound,
   Layers,
+  Lock,
   PauseCircle,
   PlayCircle,
   RefreshCw,
@@ -24,16 +28,26 @@ import {
 import { apiFetch } from "@/lib/api";
 import {
   API_BASE,
+  ClusterConfigMapInfo,
   ClusterDeploymentInfo,
   ClusterEventInfo,
+  ClusterIngressInfo,
   ClusterNodeInfo,
+  ClusterPVCInfo,
   ClusterPodInfo,
+  ClusterSecretInfo,
+  ClusterServiceInfo,
 } from "@/lib/types";
 
 export type InspectedTarget =
   | { kind: "Node"; data: ClusterNodeInfo }
   | { kind: "Deployment"; data: ClusterDeploymentInfo }
-  | { kind: "Pod"; data: ClusterPodInfo };
+  | { kind: "Pod"; data: ClusterPodInfo }
+  | { kind: "Service"; data: ClusterServiceInfo }
+  | { kind: "Ingress"; data: ClusterIngressInfo }
+  | { kind: "ConfigMap"; data: ClusterConfigMapInfo }
+  | { kind: "Secret"; data: ClusterSecretInfo }
+  | { kind: "PersistentVolumeClaim"; data: ClusterPVCInfo };
 
 interface Props {
   clusterId: string;
@@ -94,7 +108,7 @@ export default function ClusterInspectorDrawer({
 
   const [yamlText, setYamlText] = useState("");
   const [yamlLoading, setYamlLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [container, setContainer] = useState("");
   const [tail, setTail] = useState(200);
@@ -146,7 +160,7 @@ export default function ClusterInspectorDrawer({
   }, [clusterId, target]);
 
   const loadYAML = useCallback(async () => {
-    if (!target || target.kind === "Node") return;
+    if (!target || (target.kind !== "Deployment" && target.kind !== "Pod")) return;
     setYamlLoading(true);
     try {
       const segment = target.kind === "Deployment" ? "deployments" : "pods";
@@ -190,7 +204,9 @@ export default function ClusterInspectorDrawer({
   useEffect(() => {
     if (!target) return;
     if (activeTab === "events") void loadEvents();
-    if (activeTab === "yaml" && target.kind !== "Node") void loadYAML();
+    if (activeTab === "yaml" && (target.kind === "Deployment" || target.kind === "Pod")) {
+      void loadYAML();
+    }
     if (activeTab === "logs" && target.kind === "Pod") {
       const c = container || target.data.containers?.[0] || "";
       void loadLogs(c, tail);
@@ -208,25 +224,40 @@ export default function ClusterInspectorDrawer({
 
   if (!target) return null;
 
-  const titleIcon =
-    target.kind === "Node" ? Server : target.kind === "Deployment" ? Layers : Box;
-  const TitleIcon = titleIcon;
+  const TitleIcon =
+    target.kind === "Node"
+      ? Server
+      : target.kind === "Deployment"
+      ? Layers
+      : target.kind === "Pod"
+      ? Box
+      : target.kind === "Service" || target.kind === "Ingress"
+      ? Globe
+      : target.kind === "ConfigMap"
+      ? FileCode2
+      : target.kind === "Secret"
+      ? KeyRound
+      : HardDrive;
 
-  const tabs: Array<{ id: "overview" | "events" | "logs" | "yaml"; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const tabs: Array<{
+    id: "overview" | "events" | "logs" | "yaml";
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: "overview", label: "详情概览", icon: Info },
     { id: "events", label: "关联事件", icon: Activity },
   ];
   if (target.kind === "Pod" && isAdmin) {
     tabs.push({ id: "logs", label: "容器日志", icon: Terminal });
   }
-  if (target.kind !== "Node") {
+  if (target.kind === "Deployment" || target.kind === "Pod") {
     tabs.push({ id: "yaml", label: "实时 YAML", icon: FileCode2 });
   }
 
-  const handleCopy = (txt: string) => {
+  const handleCopy = (key: string, txt: string) => {
     navigator.clipboard?.writeText(txt);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1600);
   };
 
   return (
@@ -242,7 +273,7 @@ export default function ClusterInspectorDrawer({
             <div className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-300">
                 <TitleIcon className="h-3 w-3" aria-hidden="true" />
-                {target.kind}
+                {target.kind === "PersistentVolumeClaim" ? "PVC" : target.kind}
               </span>
               {target.kind !== "Node" && (
                 <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
@@ -346,7 +377,7 @@ export default function ClusterInspectorDrawer({
 
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto p-5 text-xs">
-          {/* OVERVIEW */}
+          {/* NODE OVERVIEW */}
           {activeTab === "overview" && target.kind === "Node" && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
@@ -438,6 +469,7 @@ export default function ClusterInspectorDrawer({
             </div>
           )}
 
+          {/* DEPLOYMENT OVERVIEW */}
           {activeTab === "overview" && target.kind === "Deployment" && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
@@ -495,6 +527,7 @@ export default function ClusterInspectorDrawer({
             </div>
           )}
 
+          {/* POD OVERVIEW */}
           {activeTab === "overview" && target.kind === "Pod" && (
             <div className="space-y-4">
               {(!target.data.ready || target.data.phase !== "Running") && target.data.diagnosis && (
@@ -576,6 +609,221 @@ export default function ClusterInspectorDrawer({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* SERVICE OVERVIEW */}
+          {activeTab === "overview" && target.kind === "Service" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div>
+                  <div className="text-[10px] text-slate-500">服务类型</div>
+                  <div className="mt-1 font-mono font-semibold text-white">{target.data.type}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">Cluster IP</div>
+                  <div className="mt-1 font-mono text-white">{target.data.cluster_ip || "None (Headless)"}</div>
+                </div>
+                <div className="col-span-2">
+                  <div className="text-[10px] text-slate-500">端口映射</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {target.data.ports.length === 0 ? (
+                      <span className="text-slate-500">—</span>
+                    ) : (
+                      target.data.ports.map((port, idx) => (
+                        <span
+                          key={idx}
+                          className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-sky-300"
+                        >
+                          {port}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div className="mb-2 font-semibold text-white">流量选择器 (Selector)</div>
+                {target.data.selector && Object.keys(target.data.selector).length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(target.data.selector).map(([k, v]) => (
+                      <span
+                        key={k}
+                        className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
+                      >
+                        {k}={v}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-slate-500">未配置 Selector（外部或手动 Endpoints）</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* INGRESS OVERVIEW */}
+          {activeTab === "overview" && target.kind === "Ingress" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div>
+                  <div className="text-[10px] text-slate-500">Ingress Class</div>
+                  <div className="mt-1 font-mono text-white">{target.data.class_name || "default"}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">HTTPS / TLS 加密</div>
+                  <div className="mt-1 font-medium text-emerald-400">
+                    {target.data.tls ? "已开启 TLS 证书" : "仅 HTTP 访问"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div className="mb-2 font-semibold text-white">域名与转发规则</div>
+                <div className="space-y-2">
+                  {(target.data.paths.length ? target.data.paths : target.data.hosts).map((rule, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px] text-sky-300"
+                    >
+                      {rule}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* CONFIGMAP OVERVIEW */}
+          {activeTab === "overview" && target.kind === "ConfigMap" && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-slate-400">
+                <span>共 {target.data.data_keys.length} 项配置键值</span>
+                <span className="font-mono text-[11px]">创建于 {formatAge(target.data.created_at)} 前</span>
+              </div>
+              {target.data.data_keys.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-slate-500">
+                  空 ConfigMap，暂无数据项
+                </div>
+              ) : (
+                target.data.data_keys.map((k) => {
+                  const val = target.data.data?.[k] ?? "";
+                  return (
+                    <div key={k} className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
+                      <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2">
+                        <span className="font-mono font-semibold text-sky-300">{k}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(k, val)}
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
+                        >
+                          {copiedKey === k ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" />
+                              已复制
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              复制值
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <pre className="max-h-60 overflow-auto bg-[#070b14] p-3 font-mono text-[11px] leading-5 text-slate-200 whitespace-pre-wrap break-all">
+                        {val || "(空字符串)"}
+                      </pre>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* SECRET OVERVIEW (REDACTED) */}
+          {activeTab === "overview" && target.kind === "Secret" && (
+            <div className="space-y-4">
+              <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-emerald-200">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                <div>
+                  <div className="font-semibold">安全脱敏保护已生效</div>
+                  <p className="mt-0.5 text-[11px] opacity-85">
+                    为防止敏感密钥通过控制台或浏览器日志泄露，KubeDock 仅展示 Secret 元信息与键名，永不回显密文明文。
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div>
+                  <div className="text-[10px] text-slate-500">Secret 类型</div>
+                  <div className="mt-1 font-mono text-white">{target.data.type}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">键数量 / 时长</div>
+                  <div className="mt-1 font-mono text-white">
+                    {target.data.key_count} Keys · {formatAge(target.data.created_at)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div className="mb-2 font-semibold text-white">包含的 Key 列表</div>
+                <div className="space-y-1.5">
+                  {target.data.data_keys.length === 0 ? (
+                    <div className="text-slate-500">(无键值)</div>
+                  ) : (
+                    target.data.data_keys.map((k) => (
+                      <div
+                        key={k}
+                        className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px]"
+                      >
+                        <span className="text-slate-200">{k}</span>
+                        <span className="text-slate-500">••••••••••••</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PVC OVERVIEW */}
+          {activeTab === "overview" && target.kind === "PersistentVolumeClaim" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <div>
+                  <div className="text-[10px] text-slate-500">绑定状态</div>
+                  <div className="mt-1 font-medium text-emerald-400">{target.data.status}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">存储容量</div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-white">
+                    {target.data.capacity || "—"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">StorageClass</div>
+                  <div className="mt-1 font-mono text-slate-200">{target.data.storage_class || "default"}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-500">绑定 PV 名称</div>
+                  <div className="mt-1 truncate font-mono text-slate-200">{target.data.volume_name || "待分配"}</div>
+                </div>
+                <div className="col-span-2">
+                  <div className="text-[10px] text-slate-500">访问模式 (Access Modes)</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {target.data.access_modes.map((m) => (
+                      <span
+                        key={m}
+                        className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-sky-300"
+                      >
+                        {m}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -687,16 +935,16 @@ export default function ClusterInspectorDrawer({
           )}
 
           {/* YAML TAB */}
-          {activeTab === "yaml" && target.kind !== "Node" && (
+          {activeTab === "yaml" && (target.kind === "Deployment" || target.kind === "Pod") && (
             <div className="flex h-full flex-col gap-3">
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">已自动剔除 managedFields 冗余元数据</span>
                 <button
                   type="button"
-                  onClick={() => handleCopy(yamlText)}
+                  onClick={() => handleCopy("__yaml__", yamlText)}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
                 >
-                  {copied ? (
+                  {copiedKey === "__yaml__" ? (
                     <>
                       <Check className="h-3.5 w-3.5 text-emerald-400" />
                       已复制

@@ -10,8 +10,6 @@ import {
   ArrowLeft,
   Box,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clock,
   Database,
   FileCode2,
@@ -19,7 +17,6 @@ import {
   Globe,
   HardDrive,
   KeyRound,
-  Layers,
   Lock,
   PauseCircle,
   PlayCircle,
@@ -56,8 +53,10 @@ import ClusterInspectorDrawer, {
   InspectedTarget,
 } from "@/components/ClusterInspectorDrawer";
 
-type TabId = "overview" | "namespaces" | "workloads" | "network" | "events";
+type TabId = "overview" | "workloads" | "network" | "config" | "storage" | "namespaces" | "events";
 type WorkloadSubTab = "all" | "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods";
+type NetworkSubTab = "all" | "services" | "ingresses";
+type ConfigSubTab = "all" | "configmaps" | "secrets";
 
 function formatCores(millis: number): string {
   if (!millis) return "0m";
@@ -97,6 +96,8 @@ export default function ClusterDetailPage() {
 
   const [tab, setTab] = useState<TabId>("overview");
   const [workloadSubTab, setWorkloadSubTab] = useState<WorkloadSubTab>("all");
+  const [networkSubTab, setNetworkSubTab] = useState<NetworkSubTab>("all");
+  const [configSubTab, setConfigSubTab] = useState<ConfigSubTab>("all");
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
 
   const [detail, setDetail] = useState<ClusterDetailResponse | null>(null);
@@ -114,7 +115,6 @@ export default function ClusterDetailPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [onlyUnhealthy, setOnlyUnhealthy] = useState<boolean>(false);
   const [onlyWarnings, setOnlyWarnings] = useState<boolean>(false);
-  const [expandedCM, setExpandedCM] = useState<string | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [tabLoading, setTabLoading] = useState<boolean>(false);
@@ -188,7 +188,7 @@ export default function ClusterDetailPage() {
             setCronjobs(data.cronjobs || []);
             setPods(data.pods || []);
           }
-        } else if (activeTab === "network") {
+        } else if (activeTab === "network" || activeTab === "config" || activeTab === "storage") {
           const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/network${q}`);
           const data = await res.json().catch(() => ({}));
           if (res.ok) setNetworkCfg(data);
@@ -381,6 +381,70 @@ export default function ClusterDetailPage() {
     return events.filter((e) => !onlyWarnings || e.type === "Warning");
   }, [events, onlyWarnings]);
 
+  const filteredServices = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (networkCfg?.services || []).filter((s) => {
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.namespace.toLowerCase().includes(q) ||
+        s.cluster_ip.toLowerCase().includes(q) ||
+        s.type.toLowerCase().includes(q)
+      );
+    });
+  }, [networkCfg?.services, searchQuery]);
+
+  const filteredIngresses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (networkCfg?.ingresses || []).filter((ing) => {
+      if (!q) return true;
+      return (
+        ing.name.toLowerCase().includes(q) ||
+        ing.namespace.toLowerCase().includes(q) ||
+        ing.hosts.some((h) => h.toLowerCase().includes(q)) ||
+        ing.paths.some((p) => p.toLowerCase().includes(q))
+      );
+    });
+  }, [networkCfg?.ingresses, searchQuery]);
+
+  const filteredConfigMaps = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (networkCfg?.configmaps || []).filter((cm) => {
+      if (!q) return true;
+      return (
+        cm.name.toLowerCase().includes(q) ||
+        cm.namespace.toLowerCase().includes(q) ||
+        cm.data_keys.some((k) => k.toLowerCase().includes(q))
+      );
+    });
+  }, [networkCfg?.configmaps, searchQuery]);
+
+  const filteredSecrets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (networkCfg?.secrets || []).filter((sec) => {
+      if (!q) return true;
+      return (
+        sec.name.toLowerCase().includes(q) ||
+        sec.namespace.toLowerCase().includes(q) ||
+        sec.type.toLowerCase().includes(q) ||
+        sec.data_keys.some((k) => k.toLowerCase().includes(q))
+      );
+    });
+  }, [networkCfg?.secrets, searchQuery]);
+
+  const filteredPVCs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (networkCfg?.pvcs || []).filter((pvc) => {
+      if (!q) return true;
+      return (
+        pvc.name.toLowerCase().includes(q) ||
+        pvc.namespace.toLowerCase().includes(q) ||
+        pvc.storage_class.toLowerCase().includes(q) ||
+        pvc.status.toLowerCase().includes(q)
+      );
+    });
+  }, [networkCfg?.pvcs, searchQuery]);
+
   const ov = detail?.overview;
 
   return (
@@ -509,14 +573,16 @@ export default function ClusterDetailPage() {
       {/* Connected Console */}
       {detail?.live && ov && (
         <>
-          {/* 5 Main Tabs */}
+          {/* 7 Standard Lens/KubeSphere Domain Tabs */}
           <div className="flex flex-wrap items-center gap-1 border-b border-slate-800 pb-2">
             {(
               [
                 { id: "overview", label: `监控大屏与节点 (${ov.node_count})`, icon: Server },
+                { id: "workloads", label: `工作负载 (${ov.pod_total})`, icon: Box },
+                { id: "network", label: "网络", icon: Globe },
+                { id: "config", label: "配置", icon: FileCode2 },
+                { id: "storage", label: `存储 (${ov.pvc_count || 0})`, icon: HardDrive },
                 { id: "namespaces", label: `命名空间 (${ov.namespace_count})`, icon: FolderOpen },
-                { id: "workloads", label: `工作负载与 Pod (${ov.pod_total})`, icon: Box },
-                { id: "network", label: "网络、配置与存储", icon: Globe },
                 {
                   id: "events",
                   label: ov.warning_events > 0 ? `集群事件 (${ov.warning_events} 告警)` : "集群事件",
@@ -558,7 +624,7 @@ export default function ClusterDetailPage() {
                   if (subTab) setWorkloadSubTab(subTab);
                   setTab("workloads");
                 }}
-                onJumpNetwork={() => setTab("network")}
+                onJumpStorage={() => setTab("storage")}
               />
 
               {/* Nodes Table (click any row to open Lens Inspector Drawer) */}
@@ -1236,236 +1302,492 @@ export default function ClusterDetailPage() {
             </div>
           )}
 
-          {/* TAB 4: NETWORK, CONFIG & STORAGE (PVCs) */}
+          {/* TAB 4: NETWORK (Services & Ingresses — unified full-width table layout) */}
           {tab === "network" && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
+            <div className="space-y-4">
+              {/* Sub-type Switcher */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: "全部网络资源" },
+                    { id: "services", label: `Services (${networkCfg?.services.length || 0})` },
+                    { id: "ingresses", label: `Ingresses (${networkCfg?.ingresses.length || 0})` },
+                  ] as const
+                ).map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setNetworkSubTab(st.id)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      networkSubTab === st.id
+                        ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                        : "border-slate-800 bg-[#0f1629] text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Unified Filter Bar */}
+              <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
                 <select
                   value={selectedNs}
                   onChange={(e) => setSelectedNs(e.target.value)}
                   className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
                 >
-                  <option value="all">全部命名空间</option>
+                  <option value="all">全部命名空间 ({namespaces.length})</option>
                   {namespaces.map((ns) => (
                     <option key={ns.name} value={ns.name}>
                       {ns.name}
                     </option>
                   ))}
                 </select>
-                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <Lock className="h-3.5 w-3.5 text-emerald-400" />
-                  Secret 列表默认仅展示元信息与键名，严禁回显密文
+                <div className="relative min-w-[220px] flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="按 Service / Ingress 名称、ClusterIP 或域名筛选..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
+                  />
                 </div>
               </div>
 
-              {networkCfg && (
-                <div className="grid gap-4 lg:grid-cols-2">
-                  {/* Services */}
-                  <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-white">
-                        Services ({networkCfg.services.length})
-                      </h3>
-                      <Globe className="h-4 w-4 text-slate-500" />
-                    </div>
-                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1 text-xs">
-                      {networkCfg.services.length === 0 ? (
-                        <div className="py-6 text-center text-slate-500">暂无 Service</div>
-                      ) : (
-                        networkCfg.services.map((s) => (
-                          <div
-                            key={`${s.namespace}/${s.name}`}
-                            className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-mono font-medium text-white">
-                                <span className="text-slate-500">{s.namespace}/</span>
-                                {s.name}
-                              </span>
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-sky-300">
-                                {s.type}
-                              </span>
-                            </div>
-                            <div className="mt-1 font-mono text-[11px] text-slate-400">
-                              IP: {s.cluster_ip || "None"} · 端口: {s.ports.join(", ") || "—"}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
+              {/* Services Full-Width Table */}
+              {(networkSubTab === "all" || networkSubTab === "services") && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                    <h2 className="text-sm font-semibold text-white">
+                      Services ({filteredServices.length})
+                    </h2>
+                    <span className="text-[11px] text-slate-400">点击任意行打开右侧详情与选择器</span>
                   </div>
-
-                  {/* Ingresses */}
-                  <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-white">
-                        Ingresses ({networkCfg.ingresses.length})
-                      </h3>
-                      <Layers className="h-4 w-4 text-slate-500" />
-                    </div>
-                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1 text-xs">
-                      {networkCfg.ingresses.length === 0 ? (
-                        <div className="py-6 text-center text-slate-500">暂无 Ingress 路由</div>
-                      ) : (
-                        networkCfg.ingresses.map((ing) => (
-                          <div
-                            key={`${ing.namespace}/${ing.name}`}
-                            className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-mono font-medium text-white">
-                                <span className="text-slate-500">{ing.namespace}/</span>
-                                {ing.name}
-                              </span>
-                              {ing.tls && (
-                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                                  HTTPS/TLS
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-1 space-y-0.5 font-mono text-[11px] text-slate-400">
-                              {(ing.paths.length ? ing.paths : ing.hosts).map((p, idx) => (
-                                <div key={idx}>{p}</div>
-                              ))}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* ConfigMaps */}
-                  <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-white">
-                        ConfigMaps ({networkCfg.configmaps.length})
-                      </h3>
-                      <FileCode2 className="h-4 w-4 text-slate-500" />
-                    </div>
-                    <div className="max-h-80 space-y-2 overflow-y-auto pr-1 text-xs">
-                      {networkCfg.configmaps.length === 0 ? (
-                        <div className="py-6 text-center text-slate-500">暂无 ConfigMap</div>
-                      ) : (
-                        networkCfg.configmaps.map((cm) => {
-                          const key = `${cm.namespace}/${cm.name}`;
-                          const open = expandedCM === key;
-                          return (
-                            <div
-                              key={key}
-                              className="rounded-lg border border-slate-800/80 bg-slate-900/60"
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">命名空间 / 名称</th>
+                          <th className="px-4 py-2.5 font-medium">类型</th>
+                          <th className="px-4 py-2.5 font-medium">Cluster IP</th>
+                          <th className="px-4 py-2.5 font-medium">端口映射</th>
+                          <th className="px-4 py-2.5 text-right font-medium">运行时长</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {filteredServices.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                              当前筛选条件下暂无 Service
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredServices.map((s) => (
+                            <tr
+                              key={`${s.namespace}/${s.name}`}
+                              onClick={() =>
+                                setInspected({ target: { kind: "Service", data: s }, tab: "overview" })
+                              }
+                              className="cursor-pointer hover:bg-slate-800/30"
                             >
-                              <button
-                                type="button"
-                                onClick={() => setExpandedCM(open ? null : key)}
-                                className="flex w-full items-center justify-between px-3 py-2 text-left"
-                              >
-                                <span className="inline-flex items-center gap-1.5 font-mono font-medium text-white">
-                                  {open ? (
-                                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                                  ) : (
-                                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                                  )}
-                                  <span className="text-slate-500">{cm.namespace}/</span>
-                                  {cm.name}
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2">
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                    {s.namespace}
+                                  </span>
+                                  <span className="font-mono font-medium text-white">{s.name}</span>
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3">
+                                <span className="rounded bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                                  {s.type}
                                 </span>
-                                <span className="text-[11px] text-slate-400">
-                                  {cm.data_keys.length} 项配置
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-300">
+                                {s.cluster_ip || "None"}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-[11px] text-slate-300">
+                                {s.ports.join(", ") || "—"}
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-slate-400">
+                                {formatAge(s.created_at)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Ingresses Full-Width Table */}
+              {(networkSubTab === "all" || networkSubTab === "ingresses") && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                    <h2 className="text-sm font-semibold text-white">
+                      Ingresses ({filteredIngresses.length})
+                    </h2>
+                    <span className="text-[11px] text-slate-400">点击任意行查看转发规则与关联事件</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">命名空间 / 名称</th>
+                          <th className="px-4 py-2.5 font-medium">Class</th>
+                          <th className="px-4 py-2.5 font-medium">域名与路径转发</th>
+                          <th className="px-4 py-2.5 font-medium">TLS</th>
+                          <th className="px-4 py-2.5 text-right font-medium">运行时长</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {filteredIngresses.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                              当前筛选条件下暂无 Ingress 路由
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredIngresses.map((ing) => (
+                            <tr
+                              key={`${ing.namespace}/${ing.name}`}
+                              onClick={() =>
+                                setInspected({ target: { kind: "Ingress", data: ing }, tab: "overview" })
+                              }
+                              className="cursor-pointer hover:bg-slate-800/30"
+                            >
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2">
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                    {ing.namespace}
+                                  </span>
+                                  <span className="font-mono font-medium text-white">{ing.name}</span>
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-400">
+                                {ing.class_name || "default"}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-[11px] text-sky-300">
+                                {(ing.paths.length ? ing.paths : ing.hosts).join(" · ") || "—"}
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] ${
+                                    ing.tls
+                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      : "bg-slate-800 text-slate-400"
+                                  }`}
+                                >
+                                  {ing.tls ? "HTTPS/TLS" : "HTTP"}
                                 </span>
-                              </button>
-                              {open && (
-                                <div className="space-y-1.5 border-t border-slate-800 px-3 py-2 font-mono text-[11px]">
-                                  {cm.data_keys.length === 0 ? (
-                                    <div className="text-slate-500">(空 ConfigMap)</div>
-                                  ) : (
-                                    cm.data_keys.map((k) => (
-                                      <div key={k} className="rounded bg-slate-950/70 p-2">
-                                        <div className="text-sky-300">{k}</div>
-                                        <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all text-slate-300">
-                                          {cm.data?.[k] ?? ""}
-                                        </pre>
-                                      </div>
-                                    ))
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-slate-400">
+                                {formatAge(ing.created_at)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 5: CONFIG (ConfigMaps & Secrets — unified full-width table layout) */}
+          {tab === "config" && (
+            <div className="space-y-4">
+              {/* Sub-type Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: "全部配置资源" },
+                      { id: "configmaps", label: `ConfigMaps (${networkCfg?.configmaps.length || 0})` },
+                      { id: "secrets", label: `Secrets (${networkCfg?.secrets.length || 0})` },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setConfigSubTab(st.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                        configSubTab === st.id
+                          ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                          : "border-slate-800 bg-[#0f1629] text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                  Secret 默认安全脱敏，永不回显密文
+                </span>
+              </div>
+
+              {/* Unified Filter Bar */}
+              <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
+                <select
+                  value={selectedNs}
+                  onChange={(e) => setSelectedNs(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                >
+                  <option value="all">全部命名空间 ({namespaces.length})</option>
+                  {namespaces.map((ns) => (
+                    <option key={ns.name} value={ns.name}>
+                      {ns.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative min-w-[220px] flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="按 ConfigMap / Secret 名称、类型或 Key 名筛选..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              {/* ConfigMaps Full-Width Table */}
+              {(configSubTab === "all" || configSubTab === "configmaps") && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                    <h2 className="text-sm font-semibold text-white">
+                      ConfigMaps ({filteredConfigMaps.length})
+                    </h2>
+                    <span className="text-[11px] text-slate-400">点击任意行在右侧抽屉查看并复制配置键值</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">命名空间 / 名称</th>
+                          <th className="px-4 py-2.5 font-medium">配置项数</th>
+                          <th className="px-4 py-2.5 font-medium">Keys 预览</th>
+                          <th className="px-4 py-2.5 text-right font-medium">运行时长</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {filteredConfigMaps.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                              当前筛选条件下暂无 ConfigMap
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredConfigMaps.map((cm) => (
+                            <tr
+                              key={`${cm.namespace}/${cm.name}`}
+                              onClick={() =>
+                                setInspected({ target: { kind: "ConfigMap", data: cm }, tab: "overview" })
+                              }
+                              className="cursor-pointer hover:bg-slate-800/30"
+                            >
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2">
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                    {cm.namespace}
+                                  </span>
+                                  <span className="font-mono font-medium text-white">{cm.name}</span>
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-200">
+                                {cm.data_keys.length} 项
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-wrap gap-1">
+                                  {cm.data_keys.slice(0, 4).map((k) => (
+                                    <span
+                                      key={k}
+                                      className="rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                                    >
+                                      {k}
+                                    </span>
+                                  ))}
+                                  {cm.data_keys.length > 4 && (
+                                    <span className="text-[10px] text-slate-500">
+                                      +{cm.data_keys.length - 4}
+                                    </span>
                                   )}
                                 </div>
-                              )}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-slate-400">
+                                {formatAge(cm.created_at)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
                   </div>
+                </div>
+              )}
 
-                  {/* Secrets (Redacted) */}
-                  <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-white">
-                        Secrets ({networkCfg.secrets.length})
-                      </h3>
+              {/* Secrets Full-Width Table */}
+              {(configSubTab === "all" || configSubTab === "secrets") && (
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                  <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                    <div className="flex items-center gap-2">
                       <KeyRound className="h-4 w-4 text-emerald-400" />
+                      <h2 className="text-sm font-semibold text-white">
+                        Secrets ({filteredSecrets.length})
+                      </h2>
                     </div>
-                    <div className="max-h-80 space-y-2 overflow-y-auto pr-1 text-xs">
-                      {networkCfg.secrets.length === 0 ? (
-                        <div className="py-6 text-center text-slate-500">暂无 Secret</div>
-                      ) : (
-                        networkCfg.secrets.map((sec) => (
-                          <div
-                            key={`${sec.namespace}/${sec.name}`}
-                            className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-mono font-medium text-white">
-                                <span className="text-slate-500">{sec.namespace}/</span>
-                                {sec.name}
-                              </span>
-                              <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                                已脱敏 · {sec.key_count} Keys
-                              </span>
-                            </div>
-                            <div className="mt-1 text-[11px] text-slate-500">类型：{sec.type}</div>
-                            {sec.data_keys.length > 0 && (
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                {sec.data_keys.map((k) => (
-                                  <span
-                                    key={k}
-                                    className="rounded border border-slate-800 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
-                                  >
-                                    {k}: ••••••
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ))
-                      )}
-                    </div>
+                    <span className="text-[11px] text-slate-400">仅展示键名与类型，点击查看详情</span>
                   </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">命名空间 / 名称</th>
+                          <th className="px-4 py-2.5 font-medium">Secret 类型</th>
+                          <th className="px-4 py-2.5 font-medium">脱敏键名</th>
+                          <th className="px-4 py-2.5 text-right font-medium">运行时长</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80">
+                        {filteredSecrets.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                              当前筛选条件下暂无 Secret
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredSecrets.map((sec) => (
+                            <tr
+                              key={`${sec.namespace}/${sec.name}`}
+                              onClick={() =>
+                                setInspected({ target: { kind: "Secret", data: sec }, tab: "overview" })
+                              }
+                              className="cursor-pointer hover:bg-slate-800/30"
+                            >
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2">
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                    {sec.namespace}
+                                  </span>
+                                  <span className="font-mono font-medium text-white">{sec.name}</span>
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-300">
+                                {sec.type}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-wrap gap-1">
+                                  {sec.data_keys.slice(0, 4).map((k) => (
+                                    <span
+                                      key={k}
+                                      className="rounded border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300"
+                                    >
+                                      {k}: ••••
+                                    </span>
+                                  ))}
+                                  {sec.data_keys.length > 4 && (
+                                    <span className="text-[10px] text-slate-500">
+                                      +{sec.data_keys.length - 4}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-slate-400">
+                                {formatAge(sec.created_at)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
-                  {/* PersistentVolumeClaims (PVCs) */}
-                  <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4 lg:col-span-2">
-                    <div className="mb-3 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-white">
-                        持久化存储卷 PVCs ({networkCfg.pvcs?.length || 0})
-                      </h3>
-                      <HardDrive className="h-4 w-4 text-slate-500" />
-                    </div>
-                    {!networkCfg.pvcs?.length ? (
-                      <div className="py-6 text-center text-xs text-slate-500">
-                        当前命名空间暂无 PersistentVolumeClaim
-                      </div>
-                    ) : (
-                      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                        {networkCfg.pvcs.map((pvc) => (
-                          <div
+          {/* TAB 6: STORAGE (PersistentVolumeClaims — unified full-width table layout) */}
+          {tab === "storage" && (
+            <div className="space-y-4">
+              {/* Unified Filter Bar */}
+              <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
+                <select
+                  value={selectedNs}
+                  onChange={(e) => setSelectedNs(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                >
+                  <option value="all">全部命名空间 ({namespaces.length})</option>
+                  {namespaces.map((ns) => (
+                    <option key={ns.name} value={ns.name}>
+                      {ns.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative min-w-[220px] flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="按 PVC 名称、StorageClass 或状态筛选..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              {/* PVCs Full-Width Table */}
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                  <h2 className="text-sm font-semibold text-white">
+                    PersistentVolumeClaims ({filteredPVCs.length})
+                  </h2>
+                  <span className="text-[11px] text-slate-400">点击任意行打开右侧存储详情与关联事件</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">命名空间 / PVC 名称</th>
+                        <th className="px-4 py-2.5 font-medium">状态</th>
+                        <th className="px-4 py-2.5 font-medium">容量</th>
+                        <th className="px-4 py-2.5 font-medium">StorageClass</th>
+                        <th className="px-4 py-2.5 font-medium">访问模式</th>
+                        <th className="px-4 py-2.5 font-medium">绑定卷 (PV)</th>
+                        <th className="px-4 py-2.5 text-right font-medium">运行时长</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80">
+                      {filteredPVCs.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                            当前筛选条件下暂无持久化存储卷（PVC）
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredPVCs.map((pvc) => (
+                          <tr
                             key={`${pvc.namespace}/${pvc.name}`}
-                            className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-3 text-xs"
+                            onClick={() =>
+                              setInspected({
+                                target: { kind: "PersistentVolumeClaim", data: pvc },
+                                tab: "overview",
+                              })
+                            }
+                            className="cursor-pointer hover:bg-slate-800/30"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-mono font-medium text-white">
-                                <span className="text-slate-500">{pvc.namespace}/</span>
-                                {pvc.name}
-                              </span>
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-2">
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                  {pvc.namespace}
+                                </span>
+                                <span className="font-mono font-medium text-white">{pvc.name}</span>
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3">
                               <span
-                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${
+                                className={`rounded-full px-2 py-0.5 text-[10px] ${
                                   pvc.status === "Bound"
                                     ? "bg-emerald-500/15 text-emerald-300"
                                     : "bg-amber-500/15 text-amber-300"
@@ -1473,20 +1795,29 @@ export default function ClusterDetailPage() {
                               >
                                 {pvc.status}
                               </span>
-                            </div>
-                            <div className="mt-1.5 font-mono text-[11px] text-slate-400">
-                              容量: <span className="text-white">{pvc.capacity || "—"}</span> · StorageClass: {pvc.storage_class || "default"}
-                            </div>
-                            <div className="mt-0.5 text-[10px] text-slate-500">
-                              模式: {pvc.access_modes.join(", ") || "—"}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-white">
+                              {pvc.capacity || "—"}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-300">
+                              {pvc.storage_class || "default"}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">
+                              {pvc.access_modes.join(", ") || "—"}
+                            </td>
+                            <td className="max-w-[180px] truncate px-4 py-3 font-mono text-[11px] text-slate-400">
+                              {pvc.volume_name || "待分配"}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-slate-400">
+                              {formatAge(pvc.created_at)}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-              )}
+              </div>
             </div>
           )}
 

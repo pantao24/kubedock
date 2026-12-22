@@ -37,7 +37,7 @@ export interface ClusterChartsProps {
   autoRefresh: boolean;
   onToggleAutoRefresh: () => void;
   onJumpWorkloads: (opts: { namespace?: string; onlyUnhealthy?: boolean; subTab?: "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods" }) => void;
-  onJumpNetwork: () => void;
+  onJumpStorage: () => void;
 }
 
 function formatCores(millis: number): string {
@@ -74,7 +74,7 @@ export default function ClusterCharts({
   autoRefresh,
   onToggleAutoRefresh,
   onJumpWorkloads,
-  onJumpNetwork,
+  onJumpStorage,
 }: ClusterChartsProps) {
   const [nsMetric, setNsMetric] = useState<"cpu" | "memory" | "pods">("cpu");
 
@@ -230,7 +230,7 @@ export default function ClusterCharts({
       total: overview.pvc_count ?? 0,
       icon: HardDrive,
       accent: "#06b6d4",
-      onClick: onJumpNetwork,
+      onClick: onJumpStorage,
     },
   ];
 
