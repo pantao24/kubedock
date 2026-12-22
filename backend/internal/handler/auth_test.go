@@ -71,6 +71,10 @@ func TestStrictSessionsAndProjectAccess(t *testing.T) {
 	check(403, "GET", "apps/pay-gateway", "", c)
 	check(403, "PUT", "governance/freeze", `{"enabled":true}`, c)
 	check(403, "POST", "clusters", "{}", c)
+	check(200, "GET", "clusters/1/permissions", "", c)
+	check(200, "GET", "clusters/1/overview", "", c)
+	check(403, "GET", "clusters/1/workloads?namespace=hidden", "", c)
+	check(403, "GET", "clusters/1/grants", "", c)
 	check(403, "POST", "approvals/demo/101/decide", `{"actor":"zhangwei","approved":true}`, c)
 	// The owner initiated this run. Neither a spoofed admin header nor a
 	// body actor may turn self-approval into another user's approval.

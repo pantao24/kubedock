@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,6 +93,7 @@ func (s *KubeDockService) DeleteCluster(id int64) error {
 				}
 			}
 		}
+		s.clusterGrants = slices.DeleteFunc(s.clusterGrants, func(g ClusterNamespaceGrant) bool { return g.ClusterID == id })
 		delete(s.clusterSecrets, id)
 		delete(s.clusterDeployers, id)
 		s.clusters = append(s.clusters[:i], s.clusters[i+1:]...)

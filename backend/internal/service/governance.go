@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -299,7 +300,7 @@ func (s *KubeDockService) recordAuditLocked(actor string, role Role, action, res
 		CreatedAt: time.Now(),
 	}
 	s.nextAuditID++
-	s.auditLogs = append([]AuditLog{item}, s.auditLogs...)
+	s.auditLogs = append(s.auditLogs, item)
 	s.persistAuditAsyncLocked(item)
 }
 
@@ -374,15 +375,15 @@ func (s *KubeDockService) AddMember(actor, username, displayName, email string, 
 	if strings.TrimSpace(username) == "" || strings.TrimSpace(displayName) == "" {
 		return nil, errors.New("账号和姓名不能为空")
 	}
-	if role != RolePlatformAdmin && role != RoleAppOwner && role != RoleDeveloper && role != RoleViewer {
-		return nil, fmt.Errorf("不支持的角色: %s", role)
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
-		s.recordAuditLocked(actorName, actorRole, "add_member", "member/"+username, "blocked", "越权拦截：非平台管理员尝试分配成员角色")
-		return nil, errors.New("权限不足：仅平台管理员（Platform Admin）可管理成员与角色权限")
+	if !s.hasPermissionLocked(actor, PermOrgManage) {
+		s.recordAuditLocked(actorName, actorRole, "add_member", "member/"+username, "blocked", "缺少组织管理权限")
+		return nil, errors.New("权限不足：需要组织管理权限")
+	}
+	if s.roleLocked(string(role)) == nil {
+		return nil, fmt.Errorf("不支持的角色: %s", role)
 	}
 	username, displayName = strings.TrimSpace(username), strings.TrimSpace(displayName)
 	for _, m := range s.members {
@@ -434,6 +435,10 @@ func (s *KubeDockService) DeleteMember(actor string, id int64) error {
 	}
 	for i, m := range s.members {
 		if m.ID == id {
+			if s.lastAdminLocked(m) {
+				return errors.New("必须保留至少一名在职平台管理员")
+			}
+			s.clusterGrants = slices.DeleteFunc(s.clusterGrants, func(g ClusterNamespaceGrant) bool { return g.SubjectType == "member" && g.SubjectID == m.Username })
 			s.revokeSessionsLocked(id)
 			s.members = append(s.members[:i], s.members[i+1:]...)
 			s.recordAuditLocked(actorName, actorRole, "delete_member", "member/"+m.DisplayName, "allowed", fmt.Sprintf("移除成员「%s」的平台权限", m.DisplayName))
@@ -484,7 +489,9 @@ func (s *KubeDockService) SetFreezeWindow(actor string, enabled bool, reason str
 func (s *KubeDockService) ListAuditLogs() []AuditLog {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]AuditLog(nil), s.auditLogs...)
+	out := slices.Clone(s.auditLogs)
+	slices.Reverse(out)
+	return out
 }
 
 func (s *KubeDockService) ListApprovals() []ApprovalItem {

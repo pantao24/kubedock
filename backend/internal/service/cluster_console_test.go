@@ -56,7 +56,7 @@ func TestClusterConsoleServiceAndRBAC(t *testing.T) {
 	svc.AttachK8sDeployer(cd.NewK8sDeployerFromClient(fakeClient, time.Minute, true), "v1.36.5+orb1", 1)
 
 	// 1. Live overview for connected cluster #1
-	detail, err := svc.GetClusterOverview(ctx, 1)
+	detail, err := svc.GetClusterOverview(ctx, 1, "zhangwei")
 	if err != nil {
 		t.Fatalf("GetClusterOverview(1) failed: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestClusterConsoleServiceAndRBAC(t *testing.T) {
 	}
 
 	// 2. Unconfigured cluster #2 returns live=false honestly (no fake nodes)
-	detail2, err := svc.GetClusterOverview(ctx, 2)
+	detail2, err := svc.GetClusterOverview(ctx, 2, "zhangwei")
 	if err != nil {
 		t.Fatalf("GetClusterOverview(2) failed: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestClusterConsoleServiceAndRBAC(t *testing.T) {
 	if _, err := svc.CreateClusterPVC(ctx, 1, "dev", "data-vol", "local-path", "5Gi", []string{"ReadWriteOnce"}, "limin"); !IsPermissionDeniedErr(err) {
 		t.Fatalf("expected non-admin pvc create blocked, got %v", err)
 	}
-	if _, err := svc.ApplyClusterYAML(ctx, 1, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: y\n  namespace: dev\n", "dev", "limin"); !IsPermissionDeniedErr(err) {
+	if _, err := svc.ApplyClusterYAML(ctx, 1, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n  namespace: dev\n", "dev", "limin"); !IsPermissionDeniedErr(err) {
 		t.Fatalf("expected non-admin yaml apply blocked, got %v", err)
 	}
 	if err := svc.DeleteClusterResource(ctx, 1, "ConfigMap", "dev", "app-cfg", "limin"); !IsPermissionDeniedErr(err) {
@@ -160,11 +160,11 @@ func TestClusterExecTicketAndStreamRBAC(t *testing.T) {
 	svc := NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), realtime.NewHub())
 	svc.AttachK8sDeployer(cd.NewK8sDeployerFromClient(client, time.Minute, true), "v1.32.0", 1)
 
-	// Non-admin must be blocked from both log stream and exec ticket.
-	if _, err := svc.OpenClusterPodLogStream(context.Background(), 1, "dev-trade", "order-api-0", "app", 100, true, false, false, "xiaoming"); err == nil {
+	// A viewer must be blocked from both log stream and exec ticket.
+	if _, err := svc.OpenClusterPodLogStream(context.Background(), 1, "dev-trade", "order-api-0", "app", 100, true, false, false, "auditor"); err == nil {
 		t.Fatalf("expected non-admin log stream to be rejected")
 	}
-	if _, err := svc.IssueClusterPodExecTicket(1, "dev-trade", "order-api-0", "app", "auto", "xiaoming"); err == nil {
+	if _, err := svc.IssueClusterPodExecTicket(1, "dev-trade", "order-api-0", "app", "auto", "auditor"); err == nil {
 		t.Fatalf("expected non-admin exec ticket to be rejected")
 	}
 

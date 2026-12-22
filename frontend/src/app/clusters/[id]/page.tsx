@@ -33,7 +33,10 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import ClusterGrantsTab from "@/components/ClusterGrantsTab";
+import ClusterPermissionScope from "@/components/ClusterPermissionScope";
+import { namespaceCapabilities } from "@/lib/clusterPermissions";
+import { apiFetch, rbacRequest } from "@/lib/api";
 import {
   API_BASE,
   ClusterCronJobInfo,
@@ -45,6 +48,7 @@ import {
   ClusterNamespaceInfo,
   ClusterNetworkConfig,
   ClusterPodInfo,
+  ClusterPermissionSummary,
   ClusterStatefulSetInfo,
 } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
@@ -60,7 +64,7 @@ import {
   SecretFormModal,
 } from "@/components/ClusterCreateModals";
 
-type TabId = "overview" | "workloads" | "network" | "config" | "storage" | "namespaces" | "events";
+type TabId = "overview" | "workloads" | "network" | "config" | "storage" | "namespaces" | "events" | "grants";
 type WorkloadSubTab = "all" | "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods";
 type NetworkSubTab = "all" | "services" | "ingresses";
 type ConfigSubTab = "all" | "configmaps" | "secrets";
@@ -99,8 +103,71 @@ export default function ClusterDetailPage() {
   const params = useParams<{ id: string }>();
   const clusterId = params?.id || "1";
   const { currentUser } = useGovernance();
-  const isAdmin = currentUser?.role === "platform_admin";
+  const username = currentUser?.username;
+  const [perms, setPerms] = useState<ClusterPermissionSummary | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [revision, reload] = React.useReducer((v: number) => v + 1, 0);
 
+  useEffect(() => {
+    if (!username) return;
+    let active = true;
+    let timer: number;
+    const refresh = async () => {
+      try {
+        const data = await rbacRequest<ClusterPermissionSummary>(`clusters/${clusterId}/permissions`);
+        if (!active) return;
+        if (data.actor !== username || data.cluster_id !== Number(clusterId)) throw new Error();
+        setFailed(false);
+        setPerms(data);
+        const earliest = Object.values(data.namespaces).reduce((time, ns) =>
+          ns.expires_at ? Math.min(time, Date.parse(ns.expires_at)) : time, Infinity);
+        if (Number.isFinite(earliest)) {
+          // Browsers clamp timers beyond ~24.8 days. Re-query longer grants in stages.
+          timer = window.setTimeout(() => {
+            if (Date.now() >= earliest) setPerms(null);
+            void refresh();
+          }, Math.min(2147483647, Math.max(1000, earliest - Date.now() + 50)));
+        }
+      } catch {
+        if (active) { setPerms(null); setFailed(true); }
+      }
+    };
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [clusterId, username, revision]);
+
+  if (failed) return <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-300">
+    无法加载集群权限。<button className="ml-2 underline" onClick={() => { setFailed(false); reload(); }}>重新加载</button>
+  </div>;
+  if (!perms || perms.actor !== username || perms.cluster_id !== Number(clusterId)) {
+    return <p className="p-5 text-xs text-slate-400">正在核对集群权限…</p>;
+  }
+  // Drop cached rows, drawers and streams when the actor or scope changes.
+  const scope = perms.all_namespaces ? "admin" : JSON.stringify(perms.namespaces);
+  return <ClusterConsole key={`${clusterId}:${username}:${scope}`} clusterId={clusterId} clusterPerms={perms} reloadPermissions={reload} />;
+}
+
+type WriteCapability = "can_apply_delete" | "can_edit_config";
+
+function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
+  clusterId: string;
+  clusterPerms: ClusterPermissionSummary;
+  reloadPermissions: () => void;
+}) {
+  const { currentUser } = useGovernance();
+  const isClusterAdmin = clusterPerms.is_cluster_admin;
+  const canManageGrants = isClusterAdmin || currentUser?.role === "platform_admin";
+  const getNsCaps = (ns: string) => namespaceCapabilities(clusterPerms, ns);
+  const allowed = useMemo(() => {
+    const list = (key: WriteCapability) => Object.keys(clusterPerms.namespaces)
+      .filter(ns => namespaceCapabilities(clusterPerms, ns)[key]);
+    return { can_apply_delete: list("can_apply_delete"), can_edit_config: list("can_edit_config") };
+  }, [clusterPerms]);
+  const hasAnyNsCap = (key: WriteCapability) => allowed[key].length > 0;
+  const canApply = isClusterAdmin || hasAnyNsCap("can_apply_delete");
+  const canEditConfig = isClusterAdmin || hasAnyNsCap("can_edit_config");
+
+  const [grantRefresh, setGrantRefresh] = useState(0);
   const [tab, setTab] = useState<TabId>("overview");
   const [workloadSubTab, setWorkloadSubTab] = useState<WorkloadSubTab>("all");
   const [networkSubTab, setNetworkSubTab] = useState<NetworkSubTab>("all");
@@ -159,12 +226,13 @@ export default function ClusterDetailPage() {
           return;
         }
         setDetail(data);
+        if (!data.live) setNamespaces([]);
         if (data.live && !silent) {
           const nsRes = await apiFetch(`${API_BASE}/clusters/${clusterId}/namespaces`);
           if (nsRes.ok) {
             const nsData = await nsRes.json().catch(() => ({}));
             setNamespaces(nsData.namespaces || []);
-          }
+          } else setNamespaces([]);
         }
       } catch {
         if (!silent) {
@@ -243,6 +311,8 @@ export default function ClusterDetailPage() {
   };
 
   const handleRefresh = async () => {
+    reloadPermissions();
+    if (tab === "grants") setGrantRefresh(v => v + 1);
     setNotice(null);
     await loadOverview(false);
     if (detail?.live && tab !== "overview") {
@@ -286,7 +356,7 @@ export default function ClusterDetailPage() {
   };
 
   const handleScaleSubmit = async () => {
-    if (!scaleModal) return;
+    if (!scaleModal || !getNsCaps(scaleModal.dep.namespace).can_workload_ops) return;
     setScaleModal({ ...scaleModal, saving: true });
     setNotice(null);
     const { dep, replicas } = scaleModal;
@@ -482,7 +552,7 @@ export default function ClusterDetailPage() {
           {detail?.cluster && (
             <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-xs text-slate-400">
               <span>{detail.cluster.api_server || "未配置 API Server"}</span>
-              {detail.bound_envs.length > 0 && (
+              {detail.bound_envs?.length > 0 && (
                 <span>· 承载环境：{detail.bound_envs.join(", ")}</span>
               )}
             </div>
@@ -490,7 +560,7 @@ export default function ClusterDetailPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && detail?.live && (
+          {canApply && detail?.live && (
             <button
               type="button"
               onClick={() => setShowApplyYAML(true)}
@@ -500,7 +570,7 @@ export default function ClusterDetailPage() {
               创建资源 (YAML)
             </button>
           )}
-          {isAdmin && (
+          {isClusterAdmin && (
             <button
               type="button"
               onClick={handleProbe}
@@ -521,12 +591,7 @@ export default function ClusterDetailPage() {
         </div>
       </div>
 
-      {/* Read-only Role Notice */}
-      {!isAdmin && currentUser && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-          当前身份为 <strong>{currentUser.display_name}</strong>（集群只读模式）：节点禁止调度、新建命名空间、扩缩容、滚动重启、Pod 日志与重建仅限 <strong>平台管理员（如：张伟）</strong> 操作。
-        </div>
-      )}
+      <ClusterPermissionScope perms={clusterPerms} />
 
       {/* Notice Banner */}
       {notice && (
@@ -574,26 +639,35 @@ export default function ClusterDetailPage() {
         </div>
       )}
 
+      {!loading && detail && !detail.live && canManageGrants && (
+        <details className="rounded-xl border border-slate-800 bg-[#0f1629]">
+          <summary className="cursor-pointer px-5 py-3 text-sm font-medium text-white">权限授权</summary>
+          <ClusterGrantsTab key={grantRefresh} clusterId={clusterId} namespaces={[]} onChange={reloadPermissions} />
+        </details>
+      )}
+
       {/* Connected Console */}
       {detail?.live && ov && (
         <>
-          {/* 7 Standard Lens/KubeSphere Domain Tabs */}
+          {/* Cluster console tabs */}
           <div className="flex flex-wrap items-center gap-1 border-b border-slate-800 pb-2">
             {(
               [
                 { id: "overview", label: `监控大屏与节点 (${ov.node_count})`, icon: Server },
-                { id: "workloads", label: `工作负载 (${ov.pod_total})`, icon: Box },
+                { id: "workloads", label: isClusterAdmin ? `工作负载 (${ov.pod_total})` : "工作负载", icon: Box },
                 { id: "network", label: "网络", icon: Globe },
                 { id: "config", label: "配置", icon: FileCode2 },
-                { id: "storage", label: `存储 (${ov.pvc_count || 0})`, icon: HardDrive },
-                { id: "namespaces", label: `命名空间 (${ov.namespace_count})`, icon: FolderOpen },
+                { id: "storage", label: isClusterAdmin ? `存储 (${ov.pvc_count || 0})` : "存储", icon: HardDrive },
+                { id: "namespaces", label: `命名空间 (${namespaces.length})`, icon: FolderOpen },
                 {
                   id: "events",
-                  label: ov.warning_events > 0 ? `集群事件 (${ov.warning_events} 告警)` : "集群事件",
+                  label: isClusterAdmin && ov.warning_events > 0 ? `集群事件 (${ov.warning_events} 告警)` : "集群事件",
                   icon: Activity,
                 },
+                { id: "grants", label: "权限授权", icon: KeyRound },
               ] as const
             ).map((t) => {
+              if (t.id === "grants" && !canManageGrants) return null;
               const Icon = t.icon;
               const active = tab === t.id;
               return (
@@ -613,6 +687,10 @@ export default function ClusterDetailPage() {
               );
             })}
           </div>
+
+          {tab === "grants" && canManageGrants && (
+            <ClusterGrantsTab key={grantRefresh} clusterId={clusterId} namespaces={namespaces} onChange={reloadPermissions} />
+          )}
 
           {/* TAB 1: LENS + KUBESPHERE VISUAL DASHBOARD & NODES */}
           {tab === "overview" && (
@@ -729,7 +807,7 @@ export default function ClusterDetailPage() {
                             className="whitespace-nowrap px-4 py-3 text-right"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {isAdmin ? (
+                            {isClusterAdmin ? (
                               <button
                                 type="button"
                                 onClick={() => handleToggleCordon(n.name, n.unschedulable)}
@@ -777,7 +855,7 @@ export default function ClusterDetailPage() {
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
                   />
                 </div>
-                {isAdmin && (
+                {isClusterAdmin && (
                   <button
                     type="button"
                     onClick={() => setShowCreateNS(true)}
@@ -999,7 +1077,7 @@ export default function ClusterDetailPage() {
                                       <FileCode2 className="h-3 w-3 shrink-0" />
                                       YAML
                                     </button>
-                                    {isAdmin && (
+                                    {getNsCaps(d.namespace).can_workload_ops && (
                                       <>
                                         <button
                                           type="button"
@@ -1264,7 +1342,7 @@ export default function ClusterDetailPage() {
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <div className="inline-flex items-center gap-1.5">
-                                    {isAdmin && (
+                                    {getNsCaps(p.namespace).can_logs && (
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1276,11 +1354,7 @@ export default function ClusterDetailPage() {
                                         日志
                                       </button>
                                     )}
-                                    {isAdmin &&
-                                      p.phase === "Running" &&
-                                      p.namespace !== "kube-system" &&
-                                      p.namespace !== "kube-public" &&
-                                      p.namespace !== "kube-node-lease" && (
+                                    {getNsCaps(p.namespace).can_exec && p.phase === "Running" && (
                                         <button
                                           type="button"
                                           onClick={() =>
@@ -1302,7 +1376,7 @@ export default function ClusterDetailPage() {
                                       <FileCode2 className="h-3 w-3 shrink-0" />
                                       YAML
                                     </button>
-                                    {isAdmin && (
+                                    {getNsCaps(p.namespace).can_workload_ops && (
                                       <button
                                         type="button"
                                         onClick={() => handleDeletePod(p)}
@@ -1553,24 +1627,24 @@ export default function ClusterDetailPage() {
                     <Lock className="h-3.5 w-3.5 text-emerald-400" />
                     Secret 默认安全脱敏，永不回显密文
                   </span>
-                  {isAdmin && (
+                  {(canEditConfig || canApply) && (
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
+                      {canEditConfig && <button
                         type="button"
                         onClick={() => setShowCreateCM(true)}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         新建 ConfigMap
-                      </button>
-                      <button
+                      </button>}
+                      {canApply && <button
                         type="button"
                         onClick={() => setShowCreateSecret(true)}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-400"
                       >
                         <KeyRound className="h-3.5 w-3.5" />
                         新建 Secret
-                      </button>
+                      </button>}
                     </div>
                   )}
                 </div>
@@ -1782,7 +1856,7 @@ export default function ClusterDetailPage() {
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
                   />
                 </div>
-                {isAdmin && (
+                {canApply && (
                   <button
                     type="button"
                     onClick={() => setShowCreatePVC(true)}
@@ -1957,7 +2031,7 @@ export default function ClusterDetailPage() {
         clusterId={clusterId}
         target={inspected?.target || null}
         initialTab={inspected?.tab || "overview"}
-        isAdmin={isAdmin}
+        clusterPerms={clusterPerms}
         onClose={() => setInspected(null)}
         onToggleCordon={handleToggleCordon}
         onOpenScale={(dep) => setScaleModal({ dep, replicas: dep.desired_replicas, saving: false })}
@@ -1968,7 +2042,8 @@ export default function ClusterDetailPage() {
 
       {/* Production Create Resource Modals */}
       <ApplyYAMLModal
-        open={showApplyYAML}
+        open={showApplyYAML && canApply}
+        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_apply_delete}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -1976,7 +2051,8 @@ export default function ClusterDetailPage() {
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
       <ConfigMapFormModal
-        open={showCreateCM}
+        open={showCreateCM && canEditConfig}
+        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_edit_config}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -1984,7 +2060,8 @@ export default function ClusterDetailPage() {
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
       <SecretFormModal
-        open={showCreateSecret}
+        open={showCreateSecret && canApply}
+        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_apply_delete}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -1992,7 +2069,8 @@ export default function ClusterDetailPage() {
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
       <PVCFormModal
-        open={showCreatePVC}
+        open={showCreatePVC && canApply}
+        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_apply_delete}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -2000,14 +2078,14 @@ export default function ClusterDetailPage() {
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
       <NamespaceFormModal
-        open={showCreateNS}
+        open={showCreateNS && isClusterAdmin}
         clusterId={clusterId}
         onClose={() => setShowCreateNS(false)}
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
 
       {/* Scale Deployment Modal */}
-      {scaleModal && (
+      {scaleModal && getNsCaps(scaleModal.dep.namespace).can_workload_ops && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#0d1425] p-5 shadow-2xl">
             <div className="flex items-center justify-between">

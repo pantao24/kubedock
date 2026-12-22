@@ -35,11 +35,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { namespaceCapabilities, systemNamespaces } from "@/lib/clusterPermissions";
 import PodExecTerminal from "@/components/PodExecTerminal";
 import { apiFetch } from "@/lib/api";
 import {
   API_BASE,
   ClusterConfigMapInfo,
+  ClusterPermissionSummary,
   ClusterDeploymentInfo,
   ClusterEventInfo,
   ClusterIngressInfo,
@@ -60,13 +62,12 @@ export type InspectedTarget =
   | { kind: "Secret"; data: ClusterSecretInfo }
   | { kind: "PersistentVolumeClaim"; data: ClusterPVCInfo };
 
-const PROTECTED_NS = new Set(["kube-system", "kube-public", "kube-node-lease"]);
-
 interface Props {
   clusterId: string;
   target: InspectedTarget | null;
   initialTab?: "overview" | "events" | "logs" | "terminal" | "yaml";
-  isAdmin: boolean;
+  isAdmin?: boolean;
+  clusterPerms?: ClusterPermissionSummary | null;
   onClose: () => void;
   onToggleCordon: (nodeName: string, unschedulable: boolean) => void;
   onOpenScale: (dep: ClusterDeploymentInfo) => void;
@@ -109,7 +110,7 @@ export default function ClusterInspectorDrawer({
   clusterId,
   target,
   initialTab = "overview",
-  isAdmin,
+  clusterPerms,
   onClose,
   onToggleCordon,
   onOpenScale,
@@ -199,7 +200,12 @@ export default function ClusterInspectorDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [target, onClose]);
 
+  const namespace = target && target.kind !== "Node" ? target.data.namespace : "";
+  const caps = namespaceCapabilities(clusterPerms, namespace);
+  const runningPod = target?.kind === "Pod" && target.data.phase === "Running";
+  const canExec = runningPod && caps.can_exec;
   const supportsYAML =
+    caps.can_read &&
     target !== null &&
     target.kind !== "Node" &&
     target.kind !== "Secret";
@@ -207,17 +213,18 @@ export default function ClusterInspectorDrawer({
   const isProtected =
     target !== null &&
     target.kind !== "Node" &&
-    (PROTECTED_NS.has(target.data.namespace) ||
+    (systemNamespaces.has(target.data.namespace) ||
       (target.kind === "Service" &&
         target.data.namespace === "default" &&
         target.data.name === "kubernetes"));
 
+  const canApply = caps.can_apply_delete && !isProtected;
+  const canEditConfig = caps.can_edit_config && !isProtected;
   const canDeleteResource =
-    isAdmin &&
+    canApply &&
     target !== null &&
     target.kind !== "Node" &&
-    target.kind !== "Pod" &&
-    !isProtected;
+    target.kind !== "Pod";
 
   const loadEvents = useCallback(async () => {
     if (!target) return;
@@ -263,7 +270,7 @@ export default function ClusterInspectorDrawer({
 
   // Real-time SSE log streaming (uses apiFetch ReadableStream so session cookies & headers both work)
   useEffect(() => {
-    if (!target || target.kind !== "Pod" || activeTab !== "logs" || !isAdmin) return;
+    if (!target || target.kind !== "Pod" || activeTab !== "logs" || !caps.can_logs) return;
     const ctrl = new AbortController();
     const ns = target.data.namespace;
     const podName = target.data.name;
@@ -373,7 +380,7 @@ export default function ClusterInspectorDrawer({
   }, [
     activeTab,
     target,
-    isAdmin,
+    caps.can_logs,
     clusterId,
     container,
     tail,
@@ -435,8 +442,10 @@ export default function ClusterInspectorDrawer({
     { id: "overview", label: "详情概览", icon: Info },
     { id: "events", label: "关联事件", icon: Activity },
   ];
-  if (target.kind === "Pod" && isAdmin) {
+  if (target.kind === "Pod" && caps.can_logs) {
     tabs.push({ id: "logs", label: "实时日志", icon: ScrollText });
+  }
+  if (canExec) {
     tabs.push({ id: "terminal", label: "终端 Shell", icon: Terminal });
   }
   if (supportsYAML) {
@@ -450,7 +459,7 @@ export default function ClusterInspectorDrawer({
   };
 
   const handleSaveYAML = async () => {
-    if (target.kind === "Node") return;
+    if (!canApply || target.kind === "Node" || target.kind === "Pod") return;
     setYamlSaving(true);
     setDrawerErr("");
     try {
@@ -473,7 +482,7 @@ export default function ClusterInspectorDrawer({
   };
 
   const handleSaveConfigMap = async () => {
-    if (target.kind !== "ConfigMap") return;
+    if (!canEditConfig || target.kind !== "ConfigMap") return;
     setCmSaving(true);
     setDrawerErr("");
     const data: Record<string, string> = {};
@@ -504,7 +513,7 @@ export default function ClusterInspectorDrawer({
   };
 
   const handlePatchSecret = async (setData: Record<string, string>, deleteKeys: string[]) => {
-    if (target.kind !== "Secret") return;
+    if (!canApply || target.kind !== "Secret") return;
     setSecSaving(true);
     setDrawerErr("");
     try {
@@ -532,7 +541,7 @@ export default function ClusterInspectorDrawer({
   };
 
   const handleConfirmDelete = async () => {
-    if (target.kind === "Node" || deleteConfirmName.trim() !== target.data.name) return;
+    if (!canDeleteResource || deleteConfirmName.trim() !== target.data.name) return;
     setDeleting(true);
     setDrawerErr("");
     try {
@@ -571,6 +580,12 @@ export default function ClusterInspectorDrawer({
               {target.kind !== "Node" && (
                 <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
                   {target.data.namespace}
+                </span>
+              )}
+              {runningPod && caps.can_read && !isProtected && !canExec && (
+                <span title={caps.env_tier === "prod" ? "当前角色未获得此生产命名空间的终端权限" : "当前角色未获得此命名空间的终端权限"}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400">
+                  <Lock size={11} /> 终端受限
                 </span>
               )}
               {isProtected && (
@@ -619,9 +634,9 @@ export default function ClusterInspectorDrawer({
             })}
           </div>
 
-          {isAdmin && (
+          {(clusterPerms?.is_cluster_admin || caps.can_workload_ops || canDeleteResource) && (
             <div className="flex items-center gap-1.5">
-              {target.kind === "Node" && (
+              {target.kind === "Node" && clusterPerms?.is_cluster_admin && (
                 <button
                   type="button"
                   onClick={() => onToggleCordon(target.data.name, target.data.unschedulable)}
@@ -640,7 +655,7 @@ export default function ClusterInspectorDrawer({
                   )}
                 </button>
               )}
-              {target.kind === "Deployment" && (
+              {target.kind === "Deployment" && caps.can_workload_ops && (
                 <>
                   <button
                     type="button"
@@ -656,11 +671,11 @@ export default function ClusterInspectorDrawer({
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-amber-500/50 hover:text-amber-300"
                   >
                     <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                    重启
+                    滚动重启
                   </button>
                 </>
               )}
-              {target.kind === "Pod" && (
+              {target.kind === "Pod" && caps.can_workload_ops && (
                 <button
                   type="button"
                   onClick={() => onDeletePod(target.data)}
@@ -689,7 +704,7 @@ export default function ClusterInspectorDrawer({
         </div>
 
         {/* Typed-Name Production Delete Confirmation Guardrail */}
-        {deleteOpen && target.kind !== "Node" && (
+        {canDeleteResource && deleteOpen && (
           <div className="border-b border-rose-500/30 bg-rose-500/10 px-5 py-3 text-xs">
             <div className="flex items-start gap-2 text-rose-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
@@ -950,9 +965,9 @@ export default function ClusterInspectorDrawer({
                         <div className="font-semibold text-white">{c}</div>
                         <div className="mt-0.5 break-all text-sky-300">{target.data.images[idx] || "—"}</div>
                       </div>
-                      {isAdmin && (
+                      {(caps.can_logs || canExec) && (
                         <div className="flex shrink-0 items-center gap-1.5 font-sans">
-                          <button
+                          {caps.can_logs && <button
                             type="button"
                             onClick={() => {
                               setContainer(c);
@@ -962,8 +977,8 @@ export default function ClusterInspectorDrawer({
                           >
                             <ScrollText className="h-3 w-3" />
                             实时日志
-                          </button>
-                          {!isProtected && (
+                          </button>}
+                          {canExec && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1075,7 +1090,7 @@ export default function ClusterInspectorDrawer({
                 <span className="text-slate-400">
                   共 {cmEditing ? cmRows.length : target.data.data_keys.length} 项配置键值 · 创建于 {formatAge(target.data.created_at)} 前
                 </span>
-                {isAdmin && !isProtected && (
+                {canEditConfig && (
                   <div className="flex items-center gap-1.5">
                     {cmEditing ? (
                       <>
@@ -1136,7 +1151,7 @@ export default function ClusterInspectorDrawer({
                 )}
               </div>
 
-              {cmEditing ? (
+              {canEditConfig && cmEditing ? (
                 <div className="space-y-2.5">
                   {cmRows.map((row, idx) => {
                     const lineCount = row.value ? row.value.split("\n").length : 1;
@@ -1224,7 +1239,7 @@ export default function ClusterInspectorDrawer({
                 <div>
                   <div className="font-semibold">安全脱敏保护已生效</div>
                   <p className="mt-0.5 text-[11px] opacity-85">
-                    KubeDock 永不回显 Secret 密文明文。如需轮换或新增密钥，可直接在下方按 Key 增量覆盖（未改动的旧 Key 保持原样）。
+                    KubeDock 仅显示 Secret 的键名。{canApply && "可按键更新密钥，未修改的键保持原样。"}
                   </p>
                 </div>
               </div>
@@ -1256,7 +1271,7 @@ export default function ClusterInspectorDrawer({
                         <span className="text-slate-200">{k}</span>
                         <div className="flex items-center gap-2">
                           <span className="text-slate-500">••••••••••••</span>
-                          {isAdmin && !isProtected && (
+                          {canApply && (
                             <button
                               type="button"
                               disabled={secSaving}
@@ -1277,7 +1292,7 @@ export default function ClusterInspectorDrawer({
                 </div>
               </div>
 
-              {isAdmin && !isProtected && (
+              {canApply && (
                 <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
                   <div className="font-semibold text-white">新增或轮换单个 Key（直接输入明文）</div>
                   <div className="grid gap-2 sm:grid-cols-2">
@@ -1406,7 +1421,7 @@ export default function ClusterInspectorDrawer({
           )}
 
           {/* LIVE STREAMING LOGS TAB (POD ONLY) */}
-          {activeTab === "logs" && target.kind === "Pod" && (
+          {activeTab === "logs" && caps.can_logs && target.kind === "Pod" && (
             <div className="flex h-full flex-col gap-3">
               {/* Row 1: Stream controls */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-2.5">
@@ -1610,7 +1625,7 @@ export default function ClusterInspectorDrawer({
           )}
 
           {/* INTERACTIVE WEB EXEC SHELL TAB (POD ONLY) */}
-          {activeTab === "terminal" && target.kind === "Pod" && isAdmin && (
+          {activeTab === "terminal" && target.kind === "Pod" && canExec && (
             <PodExecTerminal
               clusterId={clusterId}
               namespace={target.data.namespace}
@@ -1631,7 +1646,7 @@ export default function ClusterInspectorDrawer({
                     : "已自动剔除 managedFields 冗余元数据"}
                 </span>
                 <div className="flex items-center gap-1.5">
-                  {isAdmin && !isProtected && target.kind !== "Pod" && (
+                  {canApply && target.kind !== "Pod" && (
                     yamlEditing ? (
                       <>
                         <button
@@ -1685,7 +1700,7 @@ export default function ClusterInspectorDrawer({
                 </div>
               </div>
 
-              {yamlEditing ? (
+              {canApply && yamlEditing ? (
                 <textarea
                   value={yamlText}
                   onChange={(e) => setYamlText(e.target.value)}

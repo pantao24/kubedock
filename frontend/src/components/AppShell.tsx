@@ -18,6 +18,7 @@ import {
   Moon,
   ShieldCheck,
   FolderKanban,
+  KeyRound,
   Users,
   FileSearch,
   Lock,
@@ -33,7 +34,7 @@ import CreateAppModal from "@/components/CreateAppModal";
 import CommandPalette from "@/components/CommandPalette";
 import { useTheme } from "@/components/ThemeProvider";
 import { useGovernance } from "@/components/UserContext";
-import { AppSummary, ROLE_META } from "@/lib/types";
+import { AppSummary, getRoleMeta } from "@/lib/types";
 
 const PRIMARY_NAV = [
   { href: "/apps", label: "应用总览", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
@@ -47,6 +48,7 @@ const GOVERNANCE_NAV = [
   { href: "/governance/teams", label: "部门与团队", icon: Building2 },
   { href: "/governance/projects", label: "项目与业务线", icon: FolderKanban },
   { href: "/governance/members", label: "成员与交接", icon: Users },
+  { href: "/governance/roles", label: "角色与权限", icon: KeyRound },
   { href: "/governance/audit", label: "孤儿巡检与审计", icon: FileSearch },
 ];
 
@@ -102,6 +104,7 @@ function resolveBreadcrumbs(pathname: string): { section: string; page: string; 
       teams: "部门与团队",
       projects: "项目与业务线",
       members: "成员与交接",
+      roles: "角色与权限",
       audit: "孤儿巡检与审计",
     };
     const key = pathname.slice("/governance/".length);
@@ -130,6 +133,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const { theme, setTheme, toggleTheme } = useTheme();
   const {
     members,
+    roles,
+    hasPermission,
     currentUser,
     demoAuthEnabled,
     logout,
@@ -139,6 +144,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     pendingApprovalCount,
   } = useGovernance();
 
+  const canCreateApp = hasPermission("app:create");
   const crumb = useMemo(() => resolveBreadcrumbs(pathname), [pathname]);
 
   useEffect(() => {
@@ -205,17 +211,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </kbd>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setMobileOpen(false);
-              setShowCreateModal(true);
-            }}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-400"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            新建应用
-          </button>
+          {canCreateApp && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                setShowCreateModal(true);
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-400"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              新建应用
+            </button>
+          )}
         </div>
 
         {/* Navigation Groups */}
@@ -294,6 +302,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 (item) =>
                   demoAuthEnabled ||
                   currentUser?.role === "platform_admin" ||
+                  item.href === "/clusters" ||
                   item.href === "/settings/environments"
               ).map((item) => {
                 const Icon = item.icon;
@@ -336,14 +345,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   .filter((m) => (m.status || "active") === "active")
                   .map((m) => (
                     <option key={m.username} value={m.username}>
-                      {m.display_name}（{ROLE_META[m.role]?.label || m.role}）
+                      {m.display_name}（{getRoleMeta(m.role, roles).label}）
                     </option>
                   ))}
               </select>
             ) : (
               <div className="flex items-center justify-between gap-2 text-xs text-slate-200">
                 <span className="truncate">
-                  {currentUser.display_name}（{ROLE_META[currentUser.role]?.label}）
+                  {currentUser.display_name}（{getRoleMeta(currentUser.role, roles).label}）
                 </span>
                 <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={logout}>
                   退出
@@ -532,14 +541,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <CreateAppModal
-        open={showCreateModal}
+        open={showCreateModal && canCreateApp}
         onClose={() => setShowCreateModal(false)}
         onCreated={handleCreated}
       />
       <CommandPalette
         open={cmdOpen}
         onClose={() => setCmdOpen(false)}
-        onOpenCreateApp={() => setShowCreateModal(true)}
+        onOpenCreateApp={canCreateApp ? () => setShowCreateModal(true) : undefined}
       />
     </div>
   );

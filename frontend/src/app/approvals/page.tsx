@@ -14,11 +14,11 @@ import {
   User,
   XCircle,
 } from "lucide-react";
-import { API_BASE, ApprovalItem, ROLE_META } from "@/lib/types";
+import { API_BASE, ApprovalItem, getRoleMeta } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
 
 export default function ApprovalsCenterPage() {
-  const { currentUser, demoAuthEnabled, actorHeaders, refreshGovernance } = useGovernance();
+  const { currentUser, roles, demoAuthEnabled, actorHeaders, refreshGovernance } = useGovernance();
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [filter, setFilter] = useState<"pending" | "all">("pending");
   const [comments, setComments] = useState<Record<string, string>>({});
@@ -94,10 +94,10 @@ export default function ApprovalsCenterPage() {
             <span className="font-semibold text-white">{currentUser.display_name}</span>
             <span
               className={`rounded-md border px-2 py-0.5 text-[11px] ${
-                ROLE_META[currentUser.role]?.color || ""
+                getRoleMeta(currentUser.role, roles).color
               }`}
             >
-              {ROLE_META[currentUser.role]?.label}
+              {getRoleMeta(currentUser.role, roles).label}
             </span>
           </div>
         )}

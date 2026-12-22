@@ -657,7 +657,7 @@ func (d *K8sDeployer) ListNamespaces(ctx context.Context) ([]NamespaceInfo, erro
 }
 
 // CreateNamespace validates and creates a new Kubernetes Namespace.
-func (d *K8sDeployer) CreateNamespace(ctx context.Context, name string, labels map[string]string) (*NamespaceInfo, error) {
+func (d *K8sDeployer) CreateNamespace(ctx context.Context, name string, labels map[string]string, operator string) (*NamespaceInfo, error) {
 	if d == nil || d.client == nil {
 		return nil, errors.New("kubernetes client is not initialized")
 	}
@@ -677,6 +677,7 @@ func (d *K8sDeployer) CreateNamespace(ctx context.Context, name string, labels m
 			Labels: mergedLabels,
 		},
 	}
+	stampOperatorAnnotations(&ns.ObjectMeta, operator)
 	created, err := d.client.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("create namespace %q: %w", name, err)
@@ -840,7 +841,7 @@ func buildClusterPodInfo(pod corev1.Pod) ClusterPodInfo {
 }
 
 // ScaleDeployment updates the replica count of a Deployment.
-func (d *K8sDeployer) ScaleDeployment(ctx context.Context, namespace, name string, replicas int32) (*ClusterDeploymentInfo, error) {
+func (d *K8sDeployer) ScaleDeployment(ctx context.Context, namespace, name string, replicas int32, operator string) (*ClusterDeploymentInfo, error) {
 	if d == nil || d.client == nil {
 		return nil, errors.New("kubernetes client is not initialized")
 	}
@@ -852,6 +853,7 @@ func (d *K8sDeployer) ScaleDeployment(ctx context.Context, namespace, name strin
 		return nil, fmt.Errorf("get deployment %s/%s: %w", namespace, name, err)
 	}
 	cp := dep.DeepCopy()
+	stampOperatorAnnotations(&cp.ObjectMeta, operator)
 	cp.Spec.Replicas = &replicas
 	updated, err := d.client.AppsV1().Deployments(namespace).Update(ctx, cp, metav1.UpdateOptions{})
 	if err != nil {
@@ -862,7 +864,7 @@ func (d *K8sDeployer) ScaleDeployment(ctx context.Context, namespace, name strin
 }
 
 // RestartDeployment triggers a rolling restart by stamping a restartedAt annotation on the Pod template.
-func (d *K8sDeployer) RestartDeployment(ctx context.Context, namespace, name string) error {
+func (d *K8sDeployer) RestartDeployment(ctx context.Context, namespace, name string, operator string) error {
 	if d == nil || d.client == nil {
 		return errors.New("kubernetes client is not initialized")
 	}
@@ -871,6 +873,7 @@ func (d *K8sDeployer) RestartDeployment(ctx context.Context, namespace, name str
 		return fmt.Errorf("get deployment %s/%s: %w", namespace, name, err)
 	}
 	cp := dep.DeepCopy()
+	stampOperatorAnnotations(&cp.ObjectMeta, operator)
 	if cp.Spec.Template.Annotations == nil {
 		cp.Spec.Template.Annotations = map[string]string{}
 	}
@@ -929,7 +932,7 @@ func (d *K8sDeployer) GetClusterPodYAML(ctx context.Context, namespace, podName 
 	return string(raw), nil
 }
 
-// GetClusterPodLogs fetches bounded container logs for any Pod in the cluster (Platform Admin only).
+// GetClusterPodLogs fetches bounded container logs for any Pod in the cluster.
 func (d *K8sDeployer) GetClusterPodLogs(ctx context.Context, namespace, podName, container string, tailLines int64) (string, error) {
 	if d == nil || d.client == nil {
 		return "", errors.New("kubernetes client is not initialized")
@@ -1249,6 +1252,11 @@ func (d *K8sDeployer) ListClusterEvents(ctx context.Context, namespace string, l
 
 // ListClusterEventsFiltered returns recent Kubernetes Events optionally filtered by InvolvedObject kind & name.
 func (d *K8sDeployer) ListClusterEventsFiltered(ctx context.Context, namespace, objectKind, objectName string, limit int) ([]ClusterEventInfo, error) {
+	return d.ListVisibleEvents(ctx, namespace, objectKind, objectName, limit, nil)
+}
+
+// ListVisibleEvents applies visibility before the result limit so unrelated events cannot crowd out matching events.
+func (d *K8sDeployer) ListVisibleEvents(ctx context.Context, namespace, objectKind, objectName string, limit int, visible func(ClusterEventInfo) bool) ([]ClusterEventInfo, error) {
 	if d == nil || d.client == nil {
 		return nil, errors.New("kubernetes client is not initialized")
 	}
@@ -1284,7 +1292,7 @@ func (d *K8sDeployer) ListClusterEventsFiltered(ctx context.Context, namespace, 
 		if count <= 0 {
 			count = 1
 		}
-		out = append(out, ClusterEventInfo{
+		item := ClusterEventInfo{
 			Namespace:     ev.Namespace,
 			Type:          ev.Type,
 			Reason:        ev.Reason,
@@ -1294,7 +1302,10 @@ func (d *K8sDeployer) ListClusterEventsFiltered(ctx context.Context, namespace, 
 			Diagnosis:     TranslateEventMessage(ev.Reason, ev.Message),
 			Count:         count,
 			LastTimestamp: ts,
-		})
+		}
+		if visible == nil || visible(item) {
+			out = append(out, item)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].LastTimestamp.After(out[j].LastTimestamp)

@@ -248,6 +248,9 @@ type KubeDockService struct {
 	projects          []Project
 	teams             []Team
 	members           []TeamMember
+	roles             []RoleDefinition
+	clusterGrants     []ClusterNamespaceGrant
+	lastGrantID       int64
 	envCatalog        []EnvironmentTemplate
 	swimlanes         []Swimlane
 	freeze            FreezeWindowState
@@ -297,6 +300,7 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 	svc.secretKey = encryptionKey(svc.auth.demo)
 	svc.seedTeamsData()
 	svc.seedGovernanceData()
+	svc.roles = builtinRoles()
 	svc.seedEnvCatalogAndSwimlanes()
 	svc.seedDemoData()
 	svc.seedPlatformResources()
@@ -915,7 +919,7 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 		projectCode = "trade-center"
 	}
 	member, ok := s.activeMemberLocked(actor)
-	canCreate := (member.Role == RoleAppOwner || member.Role == RoleDeveloper) && inProject(member, projectCode)
+	canCreate := s.hasPermissionLocked(actor, PermAppCreate) && inProject(member, projectCode)
 	if !ok || (member.Role != RolePlatformAdmin && !canCreate) {
 		return nil, errors.New("权限不足，不能在该项目创建应用")
 	}

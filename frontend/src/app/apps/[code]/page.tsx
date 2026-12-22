@@ -174,7 +174,6 @@ export default function AppWorkbenchPage() {
     return () => {
       current.current = null;
       statusRequest.current?.abort();
-      logRequest.current++;
     };
   }, [selection]);
 
@@ -238,13 +237,13 @@ export default function AppWorkbenchPage() {
     try {
       const res = await apiFetch(`${selection.base}/pods/${encodeURIComponent(podName)}/logs?tail=80`);
       const data = await res.json().catch(() => ({}));
-      if (id !== logRequest.current) return;
+      if (current.current !== selection || id !== logRequest.current) return;
       setPodLogs({
         pod: podName,
         text: res.ok ? data.logs || "(容器暂无日志输出)" : data.error || "读取日志失败",
       });
     } catch {
-      if (id === logRequest.current) setPodLogs({ pod: podName, text: "读取日志失败，请重试。" });
+      if (current.current === selection && id === logRequest.current) setPodLogs({ pod: podName, text: "读取日志失败，请重试。" });
     }
   };
 

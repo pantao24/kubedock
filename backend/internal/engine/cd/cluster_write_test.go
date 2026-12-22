@@ -21,11 +21,11 @@ func TestClusterResourceWriteAndGuardrails(t *testing.T) {
 	d := NewK8sDeployerFromClient(client, time.Minute, true)
 
 	// 1. ConfigMap create, update, read YAML, delete
-	cm, action, err := d.UpsertConfigMap(ctx, "dev", "app-settings", map[string]string{"LOG_LEVEL": "info"})
+	cm, action, err := d.UpsertConfigMap(ctx, "dev", "app-settings", map[string]string{"LOG_LEVEL": "info"}, "operator")
 	if err != nil || action != "created" || cm.Data["LOG_LEVEL"] != "info" {
 		t.Fatalf("create configmap failed: cm=%+v action=%s err=%v", cm, action, err)
 	}
-	cm2, action2, err := d.UpsertConfigMap(ctx, "dev", "app-settings", map[string]string{"LOG_LEVEL": "debug", "TIMEOUT": "30s"})
+	cm2, action2, err := d.UpsertConfigMap(ctx, "dev", "app-settings", map[string]string{"LOG_LEVEL": "debug", "TIMEOUT": "30s"}, "operator")
 	if err != nil || action2 != "updated" || len(cm2.Data) != 2 {
 		t.Fatalf("update configmap failed: cm=%+v action=%s err=%v", cm2, action2, err)
 	}
@@ -35,20 +35,20 @@ func TestClusterResourceWriteAndGuardrails(t *testing.T) {
 	}
 
 	// 2. Secret create & incremental patch (and refuse exporting plaintext Secret YAML)
-	sec, secAction, err := d.UpsertSecret(ctx, "dev", "db-creds", "Opaque", map[string]string{"DB_USER": "root", "DB_PASS": "s3cr3t"}, nil)
+	sec, secAction, err := d.UpsertSecret(ctx, "dev", "db-creds", "Opaque", map[string]string{"DB_USER": "root", "DB_PASS": "s3cr3t"}, nil, "operator")
 	if err != nil || secAction != "created" || sec.KeyCount != 2 {
 		t.Fatalf("create secret failed: sec=%+v action=%s err=%v", sec, secAction, err)
 	}
 	if _, err := d.GetResourceYAML(ctx, "Secret", "dev", "db-creds"); err == nil {
 		t.Fatal("expected Secret plaintext YAML export to be rejected")
 	}
-	sec2, secAction2, err := d.UpsertSecret(ctx, "dev", "db-creds", "Opaque", map[string]string{"API_KEY": "k1"}, []string{"DB_USER"})
+	sec2, secAction2, err := d.UpsertSecret(ctx, "dev", "db-creds", "Opaque", map[string]string{"API_KEY": "k1"}, []string{"DB_USER"}, "operator")
 	if err != nil || secAction2 != "updated" || sec2.KeyCount != 2 {
 		t.Fatalf("patch secret failed: sec=%+v action=%s err=%v", sec2, secAction2, err)
 	}
 
 	// 3. PVC create & read YAML
-	pvc, err := d.CreatePVC(ctx, "dev", "pg-data", "local-path", "10Gi", []string{"ReadWriteOnce"})
+	pvc, err := d.CreatePVC(ctx, "dev", "pg-data", "local-path", "10Gi", []string{"ReadWriteOnce"}, "operator")
 	if err != nil || pvc.Capacity != "10Gi" {
 		t.Fatalf("CreatePVC failed: pvc=%+v err=%v", pvc, err)
 	}
@@ -70,20 +70,20 @@ spec:
     - port: 80
       targetPort: 8080
 `
-	res, err := d.ApplyResourceYAML(ctx, svcYAML, "dev")
+	res, err := d.ApplyResourceYAML(ctx, svcYAML, "dev", "operator")
 	if err != nil || res.Action != "created" || res.Kind != "Service" {
 		t.Fatalf("ApplyResourceYAML create failed: res=%+v err=%v", res, err)
 	}
-	res2, err := d.ApplyResourceYAML(ctx, svcYAML, "dev")
+	res2, err := d.ApplyResourceYAML(ctx, svcYAML, "dev", "operator")
 	if err != nil || res2.Action != "updated" {
 		t.Fatalf("ApplyResourceYAML update failed: res=%+v err=%v", res2, err)
 	}
 
 	// 5. System namespace & default/kubernetes protection guardrails
-	if _, _, err := d.UpsertConfigMap(ctx, "kube-system", "bad", map[string]string{"a": "b"}); err == nil {
+	if _, _, err := d.UpsertConfigMap(ctx, "kube-system", "bad", map[string]string{"a": "b"}, "operator"); err == nil {
 		t.Fatal("expected kube-system configmap write to be blocked")
 	}
-	if _, err := d.ApplyResourceYAML(ctx, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: kube-system\ndata:\n  a: b\n", "dev"); err == nil {
+	if _, err := d.ApplyResourceYAML(ctx, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: kube-system\ndata:\n  a: b\n", "dev", "operator"); err == nil {
 		t.Fatal("expected kube-system YAML apply to be blocked")
 	}
 	if err := d.DeleteResource(ctx, "Service", "default", "kubernetes"); err == nil {
@@ -99,5 +99,62 @@ spec:
 	}
 	if err := d.DeleteResource(ctx, "ConfigMap", "dev", "app-settings"); err != nil {
 		t.Fatalf("DeleteResource(ConfigMap) failed: %v", err)
+	}
+}
+
+func TestOperatorAnnotations(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewSimpleClientset()
+	d := NewK8sDeployerFromClient(client, time.Minute, true)
+	check := func(obj metav1.Object, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		annotations := obj.GetAnnotations()
+		if annotations["kubedock.io/last-operator"] != "alice" {
+			t.Fatal(annotations)
+		}
+		if _, err := time.Parse(time.RFC3339, annotations["kubedock.io/last-operated-at"]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const actor = " alice "
+	if _, err := d.CreateNamespace(ctx, "lab", nil, actor); err != nil {
+		t.Fatal(err)
+	}
+	get := metav1.GetOptions{}
+	check(client.CoreV1().Namespaces().Get(ctx, "lab", get))
+	if _, _, err := d.UpsertConfigMap(ctx, "lab", "cfg", nil, actor); err != nil {
+		t.Fatal(err)
+	}
+	check(client.CoreV1().ConfigMaps("lab").Get(ctx, "cfg", get))
+	if _, _, err := d.UpsertSecret(ctx, "lab", "token", "Opaque", map[string]string{"key": "value"}, nil, actor); err != nil {
+		t.Fatal(err)
+	}
+	check(client.CoreV1().Secrets("lab").Get(ctx, "token", get))
+	if _, err := d.CreatePVC(ctx, "lab", "vol", "", "1Gi", nil, actor); err != nil {
+		t.Fatal(err)
+	}
+	check(client.CoreV1().PersistentVolumeClaims("lab").Get(ctx, "vol", get))
+	const manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    kubedock.io/last-operator: forged\n    keep: value"
+	if _, err := d.ApplyResourceYAML(ctx, manifest, "lab", actor); err != nil {
+		t.Fatal(err)
+	}
+	deployments := client.AppsV1().Deployments("lab")
+	check(deployments.Get(ctx, "web", get))
+	if _, err := d.ScaleDeployment(ctx, "lab", "web", 2, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := deployments.Get(ctx, "web", get)
+	if err != nil || dep.Annotations["kubedock.io/last-operator"] != "bob" || dep.Annotations["keep"] != "value" {
+		t.Fatalf("scale annotations: %v %v", dep, err)
+	}
+	if err := d.RestartDeployment(ctx, "lab", "web", actor); err != nil {
+		t.Fatal(err)
+	}
+	check(deployments.Get(ctx, "web", get))
+	if _, err := d.ApplyResourceYAML(ctx, "kind: Service\nmetadata:\n  name: kubernetes", "default", actor); err == nil {
+		t.Fatal("protected Service modified")
 	}
 }

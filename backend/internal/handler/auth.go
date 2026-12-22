@@ -95,8 +95,13 @@ func (s *Server) route(pattern string, next http.HandlerFunc) {
 			return
 		}
 		if !s.authorized(m, pattern, r) {
+			s.svc.AuditRouteAccess(m, pattern, false)
 			writeError(w, 403, "权限不足，无法访问此资源")
 			return
+		}
+		switch pattern {
+		case "GET /api/v1/roles", "GET /api/v1/clusters/{id}/grants", "POST /api/v1/clusters", "DELETE /api/v1/clusters/{id}", "POST /api/v1/clusters/{id}/test":
+			s.svc.AuditRouteAccess(m, pattern, true)
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, m)))
 	})
@@ -104,27 +109,44 @@ func (s *Server) route(pattern string, next http.HandlerFunc) {
 
 func (s *Server) streamAuthorized(r *http.Request) bool {
 	m, ok := s.svc.Authenticate(cookieValue(r), r.Header.Get("X-KubeDock-User"))
-	return ok && m.ID == principal(r).ID && s.authorized(m, r.Pattern, r)
+	if !ok || m.ID != principal(r).ID || !s.authorized(m, r.Pattern, r) {
+		return false
+	}
+	if strings.HasSuffix(r.Pattern, "/logs/stream") {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		return err == nil && s.svc.AuthorizeClusterAction(id, r.PathValue("namespace"), "logs", m.Username) == nil
+	}
+	return true
 }
 
 func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Request) bool {
-	if m.Role == service.RolePlatformAdmin {
-		return true
-	}
 	_, path, _ := strings.Cut(pattern, "/api/v1/")
 	resource, _, _ := strings.Cut(path, "/")
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if m.Role == service.RolePlatformAdmin && resource != "clusters" && resource != "roles" && resource != "rbac" {
+		return true
+	}
 	switch resource {
 	case "clusters":
-		return s.svc.DemoAuthEnabled() && read && !strings.Contains(path, "/logs") && !strings.Contains(path, "/exec")
+		switch {
+		case strings.HasPrefix(path, "clusters/{id}/grants"):
+			return s.svc.HasPermission(m.Username, service.PermClusterAdmin) || s.svc.HasPermission(m.Username, service.PermOrgManage)
+		case path == "clusters" && !read, path == "clusters/{id}", path == "clusters/{id}/test":
+			return s.svc.HasPermission(m.Username, service.PermClusterAdmin)
+		default:
+			// Console handlers pass the authenticated username to the namespace policy.
+			return path == "clusters" && read || strings.HasPrefix(path, "clusters/{id}/")
+		}
+	case "roles", "rbac":
+		return read || s.svc.HasPermission(m.Username, service.PermOrgManage)
 	case "registries", "git-credentials", "notifications":
 		return s.svc.DemoAuthEnabled() && read && !strings.Contains(path, "/")
 	case "audit-logs":
-		return m.Role == service.RoleViewer && m.ProjectScope == "*"
+		return m.ProjectScope == "*" && s.svc.HasPermission(m.Username, service.PermAuditRead)
 	case "apps":
 		code := r.PathValue("code")
 		if code == "" {
-			return read || m.Role == service.RoleAppOwner || m.Role == service.RoleDeveloper
+			return read && s.svc.HasPermission(m.Username, service.PermAppRead) || !read && s.svc.HasPermission(m.Username, service.PermAppCreate)
 		}
 		if strings.HasSuffix(path, "/ownership") {
 			return m.Role == service.RoleAppOwner
@@ -157,6 +179,9 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 	case "approvals":
 		return read || m.Role == service.RoleAppOwner
 	case "members":
+		if !read && (path == "members" || path == "members/{id}/role") {
+			return s.svc.HasPermission(m.Username, service.PermOrgManage)
+		}
 		return read || path == "members/handover" && m.Role == service.RoleAppOwner
 	default:
 		return read

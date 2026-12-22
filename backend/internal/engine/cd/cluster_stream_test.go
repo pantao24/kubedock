@@ -83,3 +83,19 @@ func TestTerminalSizeChannelNonBlockingAndClamp(t *testing.T) {
 		t.Fatalf("expected clamped final size 500x200, got %dx%d", lastW, lastH)
 	}
 }
+
+func TestStreamPodLogs(t *testing.T) {
+	d := NewK8sDeployerFromClient(fake.NewSimpleClientset(), time.Minute, true)
+	if _, err := d.StreamPodLogs(t.Context(), "", "web", "", 10, false, false, false); err == nil {
+		t.Fatal("accepted empty namespace")
+	}
+	stream, err := d.StreamPodLogs(t.Context(), "dev-trade", "web", "app", 10, false, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var b [128]byte
+	if n, err := stream.Read(b[:]); err != nil || n == 0 {
+		t.Fatal(n, err)
+	}
+}

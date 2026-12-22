@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -311,6 +312,8 @@ func (s *KubeDockService) MergeTeams(actor, sourceTeamID, targetTeamID string) (
 		}
 	}
 
+	// Do not expand a temporary grant to the whole destination team or a reused ID.
+	s.clusterGrants = slices.DeleteFunc(s.clusterGrants, func(g ClusterNamespaceGrant) bool { return g.SubjectType == "team" && g.SubjectID == sourceTeamID })
 	s.teams = append(s.teams[:srcIdx], s.teams[srcIdx+1:]...)
 	s.recordAuditLocked(actorName, actorRole, "merge_teams", sourceTeamID+"->"+targetTeamID, "allowed",
 		fmt.Sprintf("合并小组「%s」→「%s」：无损迁移 %d 个服务归属与 %d 名成员", srcName, dstName, migratedApps, migratedMembers))
@@ -516,6 +519,9 @@ func (s *KubeDockService) SetMemberStatus(actor string, memberID int64, status s
 	}
 	for i := range s.members {
 		if s.members[i].ID == memberID {
+			if status != "active" && s.lastAdminLocked(s.members[i]) {
+				return nil, errors.New("必须保留至少一名在职平台管理员")
+			}
 			s.members[i].Status = status
 			if status != "active" {
 				s.revokeSessionsLocked(memberID)

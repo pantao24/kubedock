@@ -4,7 +4,7 @@ import { useGovernance } from "@/components/UserContext";
 import { ClusterConfig } from "@/lib/types";
 import { apiFetch } from "@/lib/api";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -114,8 +114,16 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
     }
   }, [app.code, app.environments, envCode]);
 
+  // A refreshed app object with the same live revision must preserve unsaved edits.
+  const loadedRevision = useRef<string | null>(null);
   useEffect(() => {
-    if (!currentEnv) return;
+    if (!currentEnv) {
+      loadedRevision.current = null;
+      return;
+    }
+    const revision = JSON.stringify([app.code, currentEnv.code, currentEnv.live_yaml]);
+    if (loadedRevision.current === revision) return;
+    loadedRevision.current = revision;
     setCluster(currentEnv.cluster);
     setNamespace(currentEnv.namespace);
     setStrategy(currentEnv.strategy);
@@ -125,13 +133,14 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
       ...currentEnv.manifest,
       env_vars: (currentEnv.manifest?.env_vars || []).map((v) => ({ ...v })),
     });
-  }, [app.code, currentEnv?.code, currentEnv?.live_yaml]);
+  }, [app.code, currentEnv]);
 
   // Real-time YAML & Diff preview via Go backend
+  const previewEnv = currentEnv?.code;
   useEffect(() => {
-    if (!currentEnv) return;
+    if (!previewEnv) return;
     const timer = setTimeout(() => {
-      apiFetch(`${API_BASE}/apps/${app.code}/environments/${currentEnv.code}/preview-yaml`, {
+      apiFetch(`${API_BASE}/apps/${app.code}/environments/${previewEnv}/preview-yaml`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -150,7 +159,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
         .catch(() => {});
     }, 150);
     return () => clearTimeout(timer);
-  }, [app.code, currentEnv?.code, cluster, namespace, strategy, replicas, requireApprove, manifest]);
+  }, [app.code, previewEnv, cluster, namespace, strategy, replicas, requireApprove, manifest]);
 
   const handleAddEnvVar = () => {
     setManifest((p) => ({

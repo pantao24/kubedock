@@ -294,7 +294,66 @@ export const STRATEGY_META: Record<Strategy, { name: string; short: string; desc
   },
 };
 
-export type Role = "platform_admin" | "app_owner" | "developer" | "viewer";
+export type Role = string;
+
+export interface PermissionItem {
+  code: string;
+  group: "apps" | "cluster_nonprod" | "cluster_prod" | "governance";
+  group_label: string;
+  label: string;
+  description: string;
+}
+
+export interface RoleDefinition {
+  code: string;
+  name: string;
+  description: string;
+  permissions: string[];
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClusterNamespaceGrant {
+  id: number;
+  cluster_id: number;
+  cluster_name: string;
+  namespace: string;
+  subject_type: "member" | "team";
+  subject_id: string;
+  subject_name: string;
+  role_code: string;
+  reason: string;
+  granted_by: string;
+  expires_at: string | null;
+  created_at: string;
+  expired: boolean;
+}
+
+export interface NamespaceCapabilities {
+  namespace: string;
+  env_tier: "nonprod" | "prod" | "system";
+  sources: ("admin" | "team" | "owner" | "project" | "grant")[];
+  can_read: boolean;
+  can_logs: boolean;
+  can_exec: boolean;
+  can_edit_config: boolean;
+  can_workload_ops: boolean;
+  can_apply_delete: boolean;
+  expires_at: string | null;
+}
+
+export interface ClusterPermissionSummary {
+  cluster_id: number;
+  cluster_name: string;
+  actor: string;
+  role_code: string;
+  role_name: string;
+  permissions: string[];
+  is_cluster_admin: boolean;
+  all_namespaces: boolean;
+  namespaces: Record<string, NamespaceCapabilities>;
+}
 
 export interface Project {
   id: number;
@@ -416,6 +475,16 @@ export const ROLE_META: Record<Role, { label: string; color: string; desc: strin
     desc: "仅可查看流水线、日志、YAML 与审计记录（禁止任何写操作）",
   },
 };
+
+export function getRoleMeta(roleCode: string, roles?: RoleDefinition[]) {
+  const role = roles?.find((item) => item.code === roleCode);
+  const builtin = Object.hasOwn(ROLE_META, roleCode) ? ROLE_META[roleCode] : undefined;
+  return {
+    label: role?.name || builtin?.label || roleCode,
+    color: builtin?.color || "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    desc: role?.description ?? builtin?.desc ?? "",
+  };
+}
 
 export interface RuntimeStatus {
   local_registry_host?: string;

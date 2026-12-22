@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,24 +41,27 @@ type LiveDeployResult struct {
 }
 
 type persistedSnapshot struct {
-	Apps             map[string]*AppSummary `json:"apps"`
-	Artifacts        []Artifact             `json:"artifacts"`
-	Releases         []ReleaseRecord        `json:"releases"`
-	Clusters         []ClusterConfig        `json:"clusters"`
-	Registries       []RegistryConfig       `json:"registries"`
-	GitCreds         []GitCredential        `json:"git_creds"`
-	Notifications    []NotificationChannel  `json:"notifications"`
-	Projects         []Project              `json:"projects"`
-	Teams            []Team                 `json:"teams"`
-	Members          []TeamMember           `json:"members"`
-	EnvCatalog       []EnvironmentTemplate  `json:"env_catalog"`
-	Swimlanes        []Swimlane             `json:"swimlanes"`
-	Freeze           FreezeWindowState      `json:"freeze"`
-	DemoApprovals    []ApprovalItem         `json:"demo_approvals"`
-	AuditLogs        []AuditLog             `json:"audit_logs"`
-	EncryptedSecrets string                 `json:"encrypted_secrets,omitempty"`
-	NextDeliveryID   int64                  `json:"next_delivery_id"`
-	DeliveryKeys     []deliveryKey          `json:"delivery_keys,omitempty"`
+	Roles            []RoleDefinition        `json:"roles"`
+	ClusterGrants    []ClusterNamespaceGrant `json:"cluster_grants"`
+	LastGrantID      int64                   `json:"last_grant_id"`
+	Apps             map[string]*AppSummary  `json:"apps"`
+	Artifacts        []Artifact              `json:"artifacts"`
+	Releases         []ReleaseRecord         `json:"releases"`
+	Clusters         []ClusterConfig         `json:"clusters"`
+	Registries       []RegistryConfig        `json:"registries"`
+	GitCreds         []GitCredential         `json:"git_creds"`
+	Notifications    []NotificationChannel   `json:"notifications"`
+	Projects         []Project               `json:"projects"`
+	Teams            []Team                  `json:"teams"`
+	Members          []TeamMember            `json:"members"`
+	EnvCatalog       []EnvironmentTemplate   `json:"env_catalog"`
+	Swimlanes        []Swimlane              `json:"swimlanes"`
+	Freeze           FreezeWindowState       `json:"freeze"`
+	DemoApprovals    []ApprovalItem          `json:"demo_approvals"`
+	AuditLogs        []AuditLog              `json:"audit_logs"`
+	EncryptedSecrets string                  `json:"encrypted_secrets,omitempty"`
+	NextDeliveryID   int64                   `json:"next_delivery_id"`
+	DeliveryKeys     []deliveryKey           `json:"delivery_keys,omitempty"`
 	// Legacy input only. Never populated when encoding state.
 	WebhookSecrets    map[string]string `json:"webhook_secrets,omitempty"`
 	WebhookDeliveries []WebhookDelivery `json:"webhook_deliveries,omitempty"`
@@ -188,6 +192,15 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 			s.teams = snap.Teams
 		}
 		s.members = snap.Members
+		s.roles = snap.Roles
+		if len(s.roles) == 0 {
+			s.roles = builtinRoles()
+		}
+		s.clusterGrants = snap.ClusterGrants
+		s.lastGrantID = snap.LastGrantID
+		for _, g := range s.clusterGrants {
+			s.lastGrantID = max(g.ID, s.lastGrantID)
+		}
 		if len(snap.EnvCatalog) > 0 {
 			s.envCatalog = snap.EnvCatalog
 		}
@@ -271,6 +284,8 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		s.freeze = snap.Freeze
 		s.demoApprovals = snap.DemoApprovals
 		s.auditLogs = snap.AuditLogs
+		// Older snapshots prepended audits. Keep chronological order internally for cheap appends.
+		slices.SortStableFunc(s.auditLogs, func(a, b AuditLog) int { return a.CreatedAt.Compare(b.CreatedAt) })
 		if snap.NextLaneID > 0 {
 			s.nextLaneID = snap.NextLaneID
 		}
@@ -385,6 +400,9 @@ func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
 		return nil, err
 	}
 	snap := persistedSnapshot{
+		Roles:             s.roles,
+		ClusterGrants:     s.clusterGrants,
+		LastGrantID:       s.lastGrantID,
 		Apps:              s.apps,
 		Artifacts:         s.artifacts,
 		Releases:          s.releases,

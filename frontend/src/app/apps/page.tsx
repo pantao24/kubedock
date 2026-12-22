@@ -37,7 +37,8 @@ function shortImageTag(fullImage: string): string {
 
 export default function AppsOverviewPage() {
   const router = useRouter();
-  const { currentUser, pendingApprovalCount } = useGovernance();
+  const { currentUser, pendingApprovalCount, hasPermission } = useGovernance();
+  const canCreateApp = hasPermission("app:create");
 
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -154,13 +155,15 @@ export default function AppsOverviewPage() {
             按业务线项目集中管理全部微服务，点击任意应用进入独立工作台。
           </p>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-400"
-        >
-          <Plus className="h-4 w-4" />
-          新建应用
-        </button>
+        {canCreateApp && (
+          <button
+            onClick={() => setShowCreate(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-400"
+          >
+            <Plus className="h-4 w-4" />
+            新建应用
+          </button>
+        )}
       </div>
 
       {error && (
@@ -593,7 +596,7 @@ export default function AppsOverviewPage() {
       )}
 
       <CreateAppModal
-        open={showCreate}
+        open={showCreate && canCreateApp}
         onClose={() => setShowCreate(false)}
         onCreated={(created) => {
           router.push(`/apps/${created.code}`);

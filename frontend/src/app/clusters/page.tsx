@@ -25,8 +25,8 @@ import {
 import { useGovernance } from "@/components/UserContext";
 
 export default function ClustersPage() {
-  const { currentUser, demoAuthEnabled } = useGovernance();
-  const isAdmin = currentUser?.role === "platform_admin";
+  const { currentUser, demoAuthEnabled, hasPermission } = useGovernance();
+  const isAdmin = hasPermission("cluster:admin");
 
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
   const [envCatalog, setEnvCatalog] = useState<EnvironmentTemplate[]>([]);
@@ -166,7 +166,7 @@ export default function ClustersPage() {
             <button
               type="button"
               disabled
-              title="仅平台管理员可接入新集群，请在左下角切换为平台管理员（张伟）"
+              title="接入新集群需要集群管理权限"
               className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/60 px-3.5 py-1.5 text-xs font-medium text-slate-500"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -179,7 +179,7 @@ export default function ClustersPage() {
       {!isAdmin && currentUser && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
           <span>
-            当前身份为 <strong>{currentUser.display_name}</strong>（只读视图）：如需接入新集群、测试连通性或执行节点/工作负载变更，请将左下角身份切换为 <strong>平台管理员（如：张伟）</strong>。
+            进入集群可查看已授权的命名空间和可用操作。接入集群、测试连通性和管理节点需要集群管理权限。
           </span>
         </div>
       )}
@@ -264,7 +264,7 @@ export default function ClustersPage() {
       )}
 
       {/* Add Cluster Form */}
-      {showForm && (
+      {isAdmin && showForm && (
         <form
           onSubmit={handleCreate}
           className="grid gap-4 rounded-xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"

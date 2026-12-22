@@ -117,6 +117,7 @@ func (s *Server) routes() {
 	s.route("GET /api/v1/releases/{id}", s.handleGetRelease)
 
 	// Platform Settings Resources (Clusters, Registries, Git, Notifications)
+	s.registerRBAC()
 	s.route("GET /api/v1/clusters", s.handleListClusters)
 	s.route("POST /api/v1/clusters", s.handleAddCluster)
 	s.route("DELETE /api/v1/clusters/{id}", s.handleDeleteCluster)
@@ -372,7 +373,7 @@ func (s *Server) handleClusterOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid cluster id")
 		return
 	}
-	res, err := s.svc.GetClusterOverview(r.Context(), id)
+	res, err := s.svc.GetClusterOverview(r.Context(), id, principal(r).Username)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -407,7 +408,7 @@ func (s *Server) handleClusterNamespaces(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid cluster id")
 		return
 	}
-	items, err := s.svc.ListClusterNamespaces(r.Context(), id)
+	items, err := s.svc.ListClusterNamespaces(r.Context(), id, principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
@@ -444,7 +445,7 @@ func (s *Server) handleClusterWorkloads(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ns := r.URL.Query().Get("namespace")
-	bundle, err := s.svc.ListClusterWorkloadsBundle(r.Context(), id, ns)
+	bundle, err := s.svc.ListClusterWorkloadsBundle(r.Context(), id, ns, principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
@@ -492,7 +493,7 @@ func (s *Server) handleClusterDeploymentYAML(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid cluster id")
 		return
 	}
-	out, err := s.svc.GetClusterDeploymentYAML(r.Context(), id, r.PathValue("namespace"), r.PathValue("name"))
+	out, err := s.svc.GetClusterDeploymentYAML(r.Context(), id, r.PathValue("namespace"), r.PathValue("name"), principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
@@ -526,7 +527,7 @@ func (s *Server) handleClusterPodYAML(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid cluster id")
 		return
 	}
-	out, err := s.svc.GetClusterPodYAML(r.Context(), id, r.PathValue("namespace"), r.PathValue("podName"))
+	out, err := s.svc.GetClusterPodYAML(r.Context(), id, r.PathValue("namespace"), r.PathValue("podName"), principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
@@ -553,7 +554,7 @@ func (s *Server) handleClusterNetwork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid cluster id")
 		return
 	}
-	res, err := s.svc.ListClusterNetworkConfig(r.Context(), id, r.URL.Query().Get("namespace"))
+	res, err := s.svc.ListClusterNetworkConfig(r.Context(), id, r.URL.Query().Get("namespace"), principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
@@ -579,7 +580,7 @@ func (s *Server) handleClusterEvents(w http.ResponseWriter, r *http.Request) {
 		r.URL.Query().Get("namespace"),
 		r.URL.Query().Get("object_kind"),
 		r.URL.Query().Get("object_name"),
-		limit,
+		limit, principal(r).Username,
 	)
 	if err != nil {
 		writeClusterErr(w, err)
@@ -594,7 +595,7 @@ func (s *Server) handleClusterResourceYAML(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid cluster id")
 		return
 	}
-	out, err := s.svc.GetClusterResourceYAML(r.Context(), id, r.PathValue("kind"), r.PathValue("namespace"), r.PathValue("name"))
+	out, err := s.svc.GetClusterResourceYAML(r.Context(), id, r.PathValue("kind"), r.PathValue("namespace"), r.PathValue("name"), principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return

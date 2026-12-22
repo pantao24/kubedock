@@ -17,19 +17,15 @@ import {
 import { apiFetch } from "@/lib/api";
 import { API_BASE, ClusterNamespaceInfo } from "@/lib/types";
 
-const PROTECTED_NS = new Set(["kube-system", "kube-public", "kube-node-lease"]);
+import { systemNamespaces } from "@/lib/clusterPermissions";
 
-function editableNamespaces(list: ClusterNamespaceInfo[]): string[] {
-  const names = list.map((n) => n.name).filter((n) => !PROTECTED_NS.has(n));
-  return names.length ? names : ["default"];
+function editableNamespaces(list: ClusterNamespaceInfo[], allowed?: string[]): string[] {
+  const names = (allowed ?? list.map(n => n.name)).filter(ns => !systemNamespaces.has(ns));
+  return allowed === undefined && names.length === 0 ? ["default"] : names;
 }
 
-function defaultBizNamespace(selectedNs: string, list: ClusterNamespaceInfo[]): string {
-  const valid = editableNamespaces(list);
-  if (selectedNs && selectedNs !== "all" && !PROTECTED_NS.has(selectedNs)) {
-    return selectedNs;
-  }
-  return valid[0] || "default";
+function defaultBizNamespace(selectedNs: string, options: string[]): string {
+  return options.includes(selectedNs) ? selectedNs : options[0] ?? "";
 }
 
 function buildTemplates(ns: string): Record<string, { label: string; yaml: string }> {
@@ -150,6 +146,7 @@ export function ApplyYAMLModal({
   open,
   clusterId,
   namespaces,
+  allowedNamespaces,
   selectedNs,
   onClose,
   onSuccess,
@@ -157,11 +154,14 @@ export function ApplyYAMLModal({
   open: boolean;
   clusterId: string;
   namespaces: ClusterNamespaceInfo[];
+  allowedNamespaces?: string[];
   selectedNs: string;
   onClose: () => void;
   onSuccess: (msg: string) => void;
 }) {
-  const defaultNs = defaultBizNamespace(selectedNs, namespaces);
+  const nsOptions = editableNamespaces(namespaces, allowedNamespaces);
+  const initialNs = defaultBizNamespace(selectedNs, nsOptions);
+  const [defaultNs, setDefaultNs] = useState(initialNs);
   const [activeTpl, setActiveTpl] = useState("deployment");
   const [yamlText, setYamlText] = useState("");
   const [saving, setSaving] = useState(false);
@@ -170,16 +170,18 @@ export function ApplyYAMLModal({
   useEffect(() => {
     if (!open) return;
     setErr("");
-    const tpls = buildTemplates(defaultNs);
+    setDefaultNs(initialNs);
+    const tpls = buildTemplates(initialNs);
     setActiveTpl("deployment");
     setYamlText(tpls.deployment.yaml);
-  }, [open, defaultNs]);
+  }, [open, initialNs]);
 
   if (!open) return null;
 
   const templates = buildTemplates(defaultNs);
 
   const handleApply = async () => {
+    if (!nsOptions.includes(defaultNs)) return;
     setSaving(true);
     setErr("");
     try {
@@ -210,7 +212,7 @@ export function ApplyYAMLModal({
             <div>
               <h3 className="text-sm font-semibold text-white">通过 YAML 创建 / 更新 K8s 资源</h3>
               <p className="text-[11px] text-slate-400">
-                支持 Deployment / Service / Ingress / ConfigMap / Secret / PVC / Namespace（自动拦截系统命名空间变更）
+                支持 Deployment / Service / Ingress / ConfigMap / Secret / PVC{allowedNamespaces === undefined ? " / Namespace" : ""}（禁止修改系统命名空间）
               </p>
             </div>
           </div>
@@ -220,7 +222,16 @@ export function ApplyYAMLModal({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 px-5 py-2.5">
-          <span className="mr-1 text-[11px] text-slate-400">快捷生产模板：</span>
+          <select aria-label="默认命名空间" value={defaultNs} className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+            onChange={(e) => {
+              const next = e.target.value;
+              setDefaultNs(next);
+              // Only replace untouched generated templates. User-provided YAML is authoritative.
+              if (yamlText === templates[activeTpl].yaml) setYamlText(buildTemplates(next)[activeTpl].yaml);
+            }}>
+            {nsOptions.map(ns => <option key={ns}>{ns}</option>)}
+          </select>
+          <span className="mr-1 text-[11px] text-slate-400">资源模板</span>
           {Object.entries(templates).map(([key, tpl]) => (
             <button
               key={key}
@@ -248,6 +259,7 @@ export function ApplyYAMLModal({
               <span>{err}</span>
             </div>
           )}
+          <p className="text-xs text-slate-400">YAML 中的 metadata.namespace 优先于默认命名空间，请在下发前核对。</p>
           <textarea
             value={yamlText}
             onChange={(e) => setYamlText(e.target.value)}
@@ -267,7 +279,7 @@ export function ApplyYAMLModal({
           </button>
           <button
             type="button"
-            disabled={saving || !yamlText.trim()}
+            disabled={saving || !nsOptions.includes(defaultNs) || !yamlText.trim()}
             onClick={handleApply}
             className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
           >
@@ -283,6 +295,7 @@ export function ConfigMapFormModal({
   open,
   clusterId,
   namespaces,
+  allowedNamespaces,
   selectedNs,
   onClose,
   onSuccess,
@@ -290,12 +303,14 @@ export function ConfigMapFormModal({
   open: boolean;
   clusterId: string;
   namespaces: ClusterNamespaceInfo[];
+  allowedNamespaces?: string[];
   selectedNs: string;
   onClose: () => void;
   onSuccess: (msg: string) => void;
 }) {
-  const nsOptions = editableNamespaces(namespaces);
-  const [ns, setNs] = useState(defaultBizNamespace(selectedNs, namespaces));
+  const nsOptions = editableNamespaces(namespaces, allowedNamespaces);
+  const initialNs = defaultBizNamespace(selectedNs, nsOptions);
+  const [ns, setNs] = useState(initialNs);
   const [name, setName] = useState("");
   const [rows, setRows] = useState<Array<{ key: string; value: string }>>([
     { key: "APP_ENV", value: "production" },
@@ -306,19 +321,20 @@ export function ConfigMapFormModal({
 
   useEffect(() => {
     if (!open) return;
-    setNs(defaultBizNamespace(selectedNs, namespaces));
+    setNs(initialNs);
     setName("");
     setRows([
       { key: "APP_ENV", value: "production" },
       { key: "LOG_LEVEL", value: "info" },
     ]);
     setErr("");
-  }, [open, selectedNs, namespaces]);
+  }, [open, initialNs]);
 
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!nsOptions.includes(ns)) return;
     setSaving(true);
     setErr("");
     const data: Record<string, string> = {};
@@ -445,7 +461,7 @@ export function ConfigMapFormModal({
           </button>
           <button
             type="submit"
-            disabled={saving || !name.trim()}
+            disabled={saving || !nsOptions.includes(ns) || !name.trim()}
             className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
           >
             {saving ? "保存中..." : "创建 ConfigMap"}
@@ -460,6 +476,7 @@ export function SecretFormModal({
   open,
   clusterId,
   namespaces,
+  allowedNamespaces,
   selectedNs,
   onClose,
   onSuccess,
@@ -467,12 +484,14 @@ export function SecretFormModal({
   open: boolean;
   clusterId: string;
   namespaces: ClusterNamespaceInfo[];
+  allowedNamespaces?: string[];
   selectedNs: string;
   onClose: () => void;
   onSuccess: (msg: string) => void;
 }) {
-  const nsOptions = editableNamespaces(namespaces);
-  const [ns, setNs] = useState(defaultBizNamespace(selectedNs, namespaces));
+  const nsOptions = editableNamespaces(namespaces, allowedNamespaces);
+  const initialNs = defaultBizNamespace(selectedNs, nsOptions);
+  const [ns, setNs] = useState(initialNs);
   const [name, setName] = useState("");
   const [secretType, setSecretType] = useState("Opaque");
   const [showPlain, setShowPlain] = useState(false);
@@ -484,18 +503,19 @@ export function SecretFormModal({
 
   useEffect(() => {
     if (!open) return;
-    setNs(defaultBizNamespace(selectedNs, namespaces));
+    setNs(initialNs);
     setName("");
     setSecretType("Opaque");
     setShowPlain(false);
     setRows([{ key: "DB_PASSWORD", value: "" }]);
     setErr("");
-  }, [open, selectedNs, namespaces]);
+  }, [open, initialNs]);
 
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!nsOptions.includes(ns)) return;
     setSaving(true);
     setErr("");
     const setData: Record<string, string> = {};
@@ -648,7 +668,7 @@ export function SecretFormModal({
           </button>
           <button
             type="submit"
-            disabled={saving || !name.trim()}
+            disabled={saving || !nsOptions.includes(ns) || !name.trim()}
             className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-400 disabled:opacity-50"
           >
             {saving ? "加密写入中..." : "创建 Secret"}
@@ -663,6 +683,7 @@ export function PVCFormModal({
   open,
   clusterId,
   namespaces,
+  allowedNamespaces,
   selectedNs,
   onClose,
   onSuccess,
@@ -670,12 +691,14 @@ export function PVCFormModal({
   open: boolean;
   clusterId: string;
   namespaces: ClusterNamespaceInfo[];
+  allowedNamespaces?: string[];
   selectedNs: string;
   onClose: () => void;
   onSuccess: (msg: string) => void;
 }) {
-  const nsOptions = editableNamespaces(namespaces);
-  const [ns, setNs] = useState(defaultBizNamespace(selectedNs, namespaces));
+  const nsOptions = editableNamespaces(namespaces, allowedNamespaces);
+  const initialNs = defaultBizNamespace(selectedNs, nsOptions);
+  const [ns, setNs] = useState(initialNs);
   const [name, setName] = useState("");
   const [size, setSize] = useState("10Gi");
   const [storageClass, setStorageClass] = useState("");
@@ -685,18 +708,19 @@ export function PVCFormModal({
 
   useEffect(() => {
     if (!open) return;
-    setNs(defaultBizNamespace(selectedNs, namespaces));
+    setNs(initialNs);
     setName("");
     setSize("10Gi");
     setStorageClass("");
     setAccessMode("ReadWriteOnce");
     setErr("");
-  }, [open, selectedNs, namespaces]);
+  }, [open, initialNs]);
 
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!nsOptions.includes(ns)) return;
     setSaving(true);
     setErr("");
     try {
@@ -831,7 +855,7 @@ export function PVCFormModal({
           </button>
           <button
             type="submit"
-            disabled={saving || !name.trim()}
+            disabled={saving || !nsOptions.includes(ns) || !name.trim()}
             className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
           >
             {saving ? "创建中..." : "创建存储卷 PVC"}

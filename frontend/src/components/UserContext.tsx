@@ -1,11 +1,14 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { API_BASE, ApprovalItem, FreezeWindowState, RuntimeStatus, TeamMember } from "@/lib/types";
-import { apiFetch } from "@/lib/api";
+import { API_BASE, ApprovalItem, FreezeWindowState, RuntimeStatus, RoleDefinition, TeamMember } from "@/lib/types";
+import { apiFetch, rbacRequest } from "@/lib/api";
 
 interface GovernanceContextValue {
   members: TeamMember[];
+  roles: RoleDefinition[];
+  refreshRoles: () => Promise<void>;
+  hasPermission: (code: string) => boolean;
   currentUser: TeamMember | null;
   demoAuthEnabled: boolean;
   setCurrentUsername: (username: string) => void;
@@ -38,6 +41,7 @@ async function requestSession(path: "me" | "login", username?: string, password?
 }
 
 export function GovernanceProvider({ children }: { children: React.ReactNode }) {
+  const [roles, setRoles] = useState<RoleDefinition[]>([]);
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [user, setUser] = useState<TeamMember | null>(null);
   const [demo, setDemo] = useState<boolean | null>(null);
@@ -61,6 +65,7 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
       if (session.demo_auth_enabled) {
         try { localStorage.setItem(USER_STORAGE_KEY, session.user.username); } catch { /* Cookies still work. */ }
       }
+      setMembers([]);
       setUser(confirmed.user);
     } catch (err) {
       setUser(null);
@@ -109,6 +114,16 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
       setError("退出失败，请检查网络后重试。");
     }
   };
+
+  const refreshRoles = useCallback(async () => {
+    const data = await rbacRequest<{ roles: RoleDefinition[] }>("roles");
+    setRoles(data.roles);
+  }, []);
+
+  useEffect(() => {
+    if (user) void refreshRoles().catch(() => setRoles([]));
+    else setRoles([]);
+  }, [user, refreshRoles]);
 
   const refreshGovernance = useCallback(async () => {
     try {
@@ -172,9 +187,14 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
     </main>
   );
 
+  const currentUser = members.find((member) => member.id === user.id) ?? user;
+  const currentRole = roles.find((role) => role.code === currentUser.role);
+  const hasPermission = (code: string) =>
+    currentUser.role === "platform_admin" || !!currentRole?.permissions.includes(code);
+
   return (
     <GovernanceContext.Provider key={user.id} value={{
-      members, currentUser: user, demoAuthEnabled: !!demo,
+      members, roles, refreshRoles, hasPermission, currentUser, demoAuthEnabled: !!demo,
       setCurrentUsername: (name) => { if (demo) void login(name); },
       logout, freeze, runtimeStatus, pendingApprovalCount, refreshGovernance, actorHeaders,
     }}>

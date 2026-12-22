@@ -318,6 +318,8 @@ func (s *Server) handleClusterPodExecWS(w http.ResponseWriter, r *http.Request) 
 	}
 
 	go func() {
+		authTicker := time.NewTicker(5 * time.Second)
+		defer authTicker.Stop()
 		pingTicker := time.NewTicker(execPingInterval)
 		defer pingTicker.Stop()
 		for {
@@ -338,6 +340,13 @@ func (s *Server) handleClusterPodExecWS(w http.ResponseWriter, r *http.Request) 
 				cancel()
 				_ = stdinW.Close()
 				return
+			case <-authTicker.C:
+				if !s.svc.ClusterExecAuthorized(ticket) {
+					setExitReason("终端权限已失效")
+					cancel()
+					_ = stdinW.Close()
+					return
+				}
 			case <-pingTicker.C:
 				writeMu.Lock()
 				_ = conn.SetWriteDeadline(time.Now().Add(execWriteWait))

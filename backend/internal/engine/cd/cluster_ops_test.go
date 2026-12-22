@@ -226,20 +226,20 @@ func TestClusterOverviewNodesAndMutations(t *testing.T) {
 	if err != nil || len(nss) != 2 || nss[0].Name != "dev" {
 		t.Fatalf("unexpected namespaces: %+v err=%v", nss, err)
 	}
-	if _, err := d.CreateNamespace(ctx, "INVALID_NS", nil); err == nil {
+	if _, err := d.CreateNamespace(ctx, "INVALID_NS", nil, "operator"); err == nil {
 		t.Fatal("expected invalid namespace error")
 	}
-	createdNS, err := d.CreateNamespace(ctx, "perf-lab", nil)
+	createdNS, err := d.CreateNamespace(ctx, "perf-lab", nil, "operator")
 	if err != nil || createdNS.Name != "perf-lab" {
 		t.Fatalf("CreateNamespace failed: %+v err=%v", createdNS, err)
 	}
 
 	// Scale, restart, YAML, delete pod
-	scaled, err := d.ScaleDeployment(ctx, "dev", "order-api", 4)
+	scaled, err := d.ScaleDeployment(ctx, "dev", "order-api", 4, "operator")
 	if err != nil || scaled.DesiredReplicas != 4 {
 		t.Fatalf("ScaleDeployment failed: %+v err=%v", scaled, err)
 	}
-	if err := d.RestartDeployment(ctx, "dev", "order-api"); err != nil {
+	if err := d.RestartDeployment(ctx, "dev", "order-api", "operator"); err != nil {
 		t.Fatalf("RestartDeployment failed: %v", err)
 	}
 	depYAML, err := d.GetDeploymentYAML(ctx, "dev", "order-api")

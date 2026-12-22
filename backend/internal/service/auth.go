@@ -177,6 +177,9 @@ func (s *KubeDockService) CanAccessApp(m TeamMember, code string, write bool) bo
 	if write {
 		return s.canWriteAppLocked(m.Username, code)
 	}
+	if !s.hasPermissionLocked(m.Username, PermAppRead) {
+		return false
+	}
 	if ownsApp(m, app) || inProject(m, app.ProjectCode) {
 		return true
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +16,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 )
+
+func stampOperatorAnnotations(meta *metav1.ObjectMeta, operator string) {
+	if meta.Annotations == nil {
+		meta.Annotations = map[string]string{}
+	}
+	if operator = strings.TrimSpace(operator); operator != "" {
+		meta.Annotations["kubedock.io/last-operator"] = operator
+	}
+	meta.Annotations["kubedock.io/last-operated-at"] = time.Now().UTC().Format(time.RFC3339)
+}
 
 // ApplyYAMLResult summarizes the outcome of applying a Kubernetes YAML manifest.
 type ApplyYAMLResult struct {
@@ -138,7 +149,7 @@ func (d *K8sDeployer) GetResourceYAML(ctx context.Context, kind, namespace, name
 }
 
 // UpsertConfigMap creates or updates a ConfigMap with structured key-value data.
-func (d *K8sDeployer) UpsertConfigMap(ctx context.Context, namespace, name string, data map[string]string) (*ClusterConfigMapInfo, string, error) {
+func (d *K8sDeployer) UpsertConfigMap(ctx context.Context, namespace, name string, data map[string]string, operator string) (*ClusterConfigMapInfo, string, error) {
 	if d == nil || d.client == nil {
 		return nil, "", errors.New("kubernetes client is not initialized")
 	}
@@ -170,6 +181,7 @@ func (d *K8sDeployer) UpsertConfigMap(ctx context.Context, namespace, name strin
 			},
 			Data: cleanData,
 		}
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		saved, err = d.client.CoreV1().ConfigMaps(namespace).Create(ctx, obj, metav1.CreateOptions{})
 		if err != nil {
 			return nil, "", fmt.Errorf("create configmap %s/%s: %w", namespace, name, err)
@@ -179,6 +191,7 @@ func (d *K8sDeployer) UpsertConfigMap(ctx context.Context, namespace, name strin
 	} else {
 		cp := existing.DeepCopy()
 		cp.Data = cleanData
+		stampOperatorAnnotations(&cp.ObjectMeta, operator)
 		saved, err = d.client.CoreV1().ConfigMaps(namespace).Update(ctx, cp, metav1.UpdateOptions{})
 		if err != nil {
 			return nil, "", fmt.Errorf("update configmap %s/%s: %w", namespace, name, err)
@@ -200,7 +213,7 @@ func (d *K8sDeployer) UpsertConfigMap(ctx context.Context, namespace, name strin
 
 // UpsertSecret creates a new Secret or incrementally patches keys on an existing Secret
 // without ever returning plaintext secret values.
-func (d *K8sDeployer) UpsertSecret(ctx context.Context, namespace, name, secretType string, setData map[string]string, deleteKeys []string) (*ClusterSecretInfo, string, error) {
+func (d *K8sDeployer) UpsertSecret(ctx context.Context, namespace, name, secretType string, setData map[string]string, deleteKeys []string, operator string) (*ClusterSecretInfo, string, error) {
 	if d == nil || d.client == nil {
 		return nil, "", errors.New("kubernetes client is not initialized")
 	}
@@ -239,6 +252,7 @@ func (d *K8sDeployer) UpsertSecret(ctx context.Context, namespace, name, secretT
 			Type: corev1.SecretType(secretType),
 			Data: rawData,
 		}
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		saved, err = d.client.CoreV1().Secrets(namespace).Create(ctx, obj, metav1.CreateOptions{})
 		if err != nil {
 			return nil, "", fmt.Errorf("create secret %s/%s: %w", namespace, name, err)
@@ -259,6 +273,7 @@ func (d *K8sDeployer) UpsertSecret(ctx context.Context, namespace, name, secretT
 				cp.Data[key] = []byte(v)
 			}
 		}
+		stampOperatorAnnotations(&cp.ObjectMeta, operator)
 		saved, err = d.client.CoreV1().Secrets(namespace).Update(ctx, cp, metav1.UpdateOptions{})
 		if err != nil {
 			return nil, "", fmt.Errorf("update secret %s/%s: %w", namespace, name, err)
@@ -280,7 +295,7 @@ func (d *K8sDeployer) UpsertSecret(ctx context.Context, namespace, name, secretT
 }
 
 // CreatePVC creates a PersistentVolumeClaim in a business namespace.
-func (d *K8sDeployer) CreatePVC(ctx context.Context, namespace, name, storageClass, size string, accessModes []string) (*ClusterPVCInfo, error) {
+func (d *K8sDeployer) CreatePVC(ctx context.Context, namespace, name, storageClass, size string, accessModes []string, operator string) (*ClusterPVCInfo, error) {
 	if d == nil || d.client == nil {
 		return nil, errors.New("kubernetes client is not initialized")
 	}
@@ -329,6 +344,7 @@ func (d *K8sDeployer) CreatePVC(ctx context.Context, namespace, name, storageCla
 	if sc := strings.TrimSpace(storageClass); sc != "" {
 		pvc.Spec.StorageClassName = &sc
 	}
+	stampOperatorAnnotations(&pvc.ObjectMeta, operator)
 	created, err := d.client.CoreV1().PersistentVolumeClaims(namespace).Create(ctx, pvc, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("create pvc %s/%s: %w", namespace, name, err)
@@ -357,12 +373,17 @@ func (d *K8sDeployer) CreatePVC(ctx context.Context, namespace, name, storageCla
 	}, nil
 }
 
-// ApplyResourceYAML parses a single Kubernetes YAML manifest and performs a safe Create-or-Update
-// for supported production resource kinds.
-func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNamespace string) (*ApplyYAMLResult, error) {
-	if d == nil || d.client == nil {
-		return nil, errors.New("kubernetes client is not initialized")
-	}
+// ResourceManifest holds the exact document and normalized target to authorize before applying.
+type ResourceManifest struct {
+	kind, namespace, name string
+	data                  []byte
+}
+
+func (m *ResourceManifest) Target() (kind, namespace, name string) {
+	return m.kind, m.namespace, m.name
+}
+
+func ParseResourceYAML(rawYAML, defaultNamespace string) (*ResourceManifest, error) {
 	rawYAML = strings.TrimSpace(rawYAML)
 	if rawYAML == "" {
 		return nil, errors.New("YAML 内容不能为空")
@@ -394,11 +415,35 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 		if ns == "" || ns == "all" {
 			ns = "default"
 		}
-		if isProtectedSystemNamespace(ns) {
-			return nil, fmt.Errorf("安全护栏：禁止通过控制台 YAML Apply 修改系统命名空间 %q", ns)
-		}
+	} else {
+		ns = ""
+	}
+	return &ResourceManifest{kind, ns, meta.Metadata.Name, jsonBytes}, nil
+}
+
+// ApplyResourceYAML parses a single Kubernetes YAML manifest and performs a safe Create-or-Update
+// for supported production resource kinds.
+func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNamespace string, operator string) (*ApplyYAMLResult, error) {
+	if d == nil || d.client == nil {
+		return nil, errors.New("kubernetes client is not initialized")
 	}
 
+	m, err := ParseResourceYAML(rawYAML, defaultNamespace)
+	if err != nil {
+		return nil, err
+	}
+	return d.ApplyManifest(ctx, m, operator)
+}
+
+func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, operator string) (*ApplyYAMLResult, error) {
+	if d == nil || d.client == nil || m == nil {
+		return nil, errors.New("missing client or manifest")
+	}
+	kind, ns, name := m.Target()
+	jsonBytes := m.data
+	if isProtectedSystemNamespace(ns) || IsProtectedService(kind, ns, name) {
+		return nil, errors.New("安全护栏：禁止修改系统资源")
+	}
 	switch kind {
 	case "Namespace":
 		var obj corev1.Namespace
@@ -408,6 +453,7 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 		if isProtectedSystemNamespace(obj.Name) {
 			return nil, fmt.Errorf("安全护栏：禁止修改系统命名空间 %q", obj.Name)
 		}
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().Namespaces().Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if _, err := d.client.CoreV1().Namespaces().Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
@@ -429,6 +475,7 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 			return nil, fmt.Errorf("解析 Deployment 失败：%w", err)
 		}
 		obj.Namespace = ns
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.AppsV1().Deployments(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if _, err := d.client.AppsV1().Deployments(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
@@ -450,6 +497,7 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 			return nil, fmt.Errorf("解析 Service 失败：%w", err)
 		}
 		obj.Namespace = ns
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().Services(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if _, err := d.client.CoreV1().Services(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
@@ -474,6 +522,7 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 			return nil, fmt.Errorf("解析 Ingress 失败：%w", err)
 		}
 		obj.Namespace = ns
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.NetworkingV1().Ingresses(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if _, err := d.client.NetworkingV1().Ingresses(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
@@ -495,6 +544,7 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 			return nil, fmt.Errorf("解析 ConfigMap 失败：%w", err)
 		}
 		obj.Namespace = ns
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().ConfigMaps(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if _, err := d.client.CoreV1().ConfigMaps(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
@@ -516,6 +566,7 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 			return nil, fmt.Errorf("解析 Secret 失败：%w", err)
 		}
 		obj.Namespace = ns
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().Secrets(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if _, err := d.client.CoreV1().Secrets(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
@@ -537,6 +588,7 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 			return nil, fmt.Errorf("解析 PersistentVolumeClaim 失败：%w", err)
 		}
 		obj.Namespace = ns
+		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if _, err := d.client.CoreV1().PersistentVolumeClaims(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
@@ -557,6 +609,10 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 	}
 }
 
+func IsProtectedService(kind, namespace, name string) bool {
+	return normalizeResourceKind(kind) == "Service" && strings.TrimSpace(namespace) == "default" && strings.TrimSpace(name) == "kubernetes"
+}
+
 // DeleteResource safely deletes a Kubernetes resource while protecting critical system namespaces.
 func (d *K8sDeployer) DeleteResource(ctx context.Context, kind, namespace, name string) error {
 	if d == nil || d.client == nil {
@@ -571,7 +627,7 @@ func (d *K8sDeployer) DeleteResource(ctx context.Context, kind, namespace, name 
 	if isProtectedSystemNamespace(namespace) {
 		return fmt.Errorf("安全护栏：禁止通过控制台删除系统命名空间 %q 中的资源", namespace)
 	}
-	if k == "Service" && namespace == "default" && name == "kubernetes" {
+	if IsProtectedService(k, namespace, name) {
 		return errors.New("安全护栏：禁止删除 Kubernetes 核心 API Service (default/kubernetes)")
 	}
 

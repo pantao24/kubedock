@@ -12,6 +12,7 @@ import {
   GitBranch,
   GitFork,
   History,
+  KeyRound,
   Layers,
   LayoutGrid,
   Moon,
@@ -41,7 +42,7 @@ interface CommandItem {
 interface Props {
   open: boolean;
   onClose: () => void;
-  onOpenCreateApp: () => void;
+  onOpenCreateApp?: () => void;
 }
 
 export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props) {
@@ -91,7 +92,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
         icon: Plus,
         action: () => {
           onClose();
-          onOpenCreateApp();
+          onOpenCreateApp?.();
         },
       },
       {
@@ -117,6 +118,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
       { id: "nav:teams", group: "页面导航", title: "部门与团队管理", subtitle: "/governance/teams", keywords: "teams department 部门 团队 小组 合并 拆分", icon: Building2, action: () => go("/governance/teams") },
       { id: "nav:projects", group: "页面导航", title: "项目与业务线", subtitle: "/governance/projects", keywords: "projects 项目 业务线", icon: FolderKanban, action: () => go("/governance/projects") },
       { id: "nav:members", group: "页面导航", title: "成员与交接 (RBAC)", subtitle: "/governance/members", keywords: "members rbac 成员 离职 交接 权限", icon: Users, action: () => go("/governance/members") },
+      { id: "nav:roles", group: "页面导航", title: "角色与权限", subtitle: "/governance/roles", keywords: "roles rbac 角色 权限", icon: KeyRound, action: () => go("/governance/roles") },
       { id: "nav:audit", group: "页面导航", title: "孤儿巡检与封网审计", subtitle: "/governance/audit", keywords: "orphan freeze audit 孤儿 封网 审计", icon: FileSearch, action: () => go("/governance/audit") },
       { id: "nav:envs", group: "页面导航", title: "标准环境目录 (SRE)", subtitle: "/settings/environments", keywords: "environments sre 标准 环境 目录 namespace", icon: Layers, action: () => go("/settings/environments") },
       { id: "nav:clusters", group: "页面导航", title: "K8s 集群管理控制台", subtitle: "/clusters", keywords: "clusters k8s 集群 节点 pod namespace kubeconfig", icon: Server, action: () => go("/clusters") },
@@ -125,7 +127,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
       { id: "nav:notify", group: "页面导航", title: "消息通知渠道", subtitle: "/settings/notifications", keywords: "notifications feishu dingtalk slack 通知 飞书 钉钉", icon: Bell, action: () => go("/settings/notifications") },
     ];
 
-    return [...appItems, ...quickItems, ...navItems];
+    return [...appItems, ...quickItems.filter(item => item.id !== "action:create-app" || !!onOpenCreateApp), ...navItems];
   }, [apps, onClose, onOpenCreateApp, router, theme, toggleTheme]);
 
   const filtered = useMemo(() => {

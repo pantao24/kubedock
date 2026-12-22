@@ -1,6 +1,7 @@
 "use client";
 
-import { apiFetch } from "@/lib/api";
+import RolesGovernancePanel from "@/components/RolesGovernancePanel";
+import { apiFetch, rbacRequest } from "@/lib/api";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -16,6 +17,7 @@ import {
   FolderKanban,
   GitFork,
   GitMerge,
+  KeyRound,
   Lightbulb,
   Lock,
   Plus,
@@ -32,7 +34,7 @@ import {
   AuditLog,
   OrphanServiceItem,
   Project,
-  ROLE_META,
+  getRoleMeta,
   Role,
   Team,
   TeamMember,
@@ -43,6 +45,7 @@ const TABS = [
   { id: "teams", label: "部门与团队", icon: Building2 },
   { id: "projects", label: "项目与业务线", icon: FolderKanban },
   { id: "members", label: "成员与交接 (RBAC)", icon: Users },
+  { id: "roles", label: "角色与权限", icon: KeyRound },
   { id: "audit", label: "孤儿巡检与封网审计", icon: FileSearch },
 ];
 
@@ -55,7 +58,9 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 export default function GovernanceSectionPage() {
   const params = useParams<{ section: string }>();
   const section = params?.section || "teams";
-  const { currentUser, freeze, actorHeaders, refreshGovernance } = useGovernance();
+  const { currentUser, roles, hasPermission, refreshRoles, freeze, actorHeaders, refreshGovernance } = useGovernance();
+  const manageRoles = hasPermission("org:manage");
+  const [changingRole, setChangingRole] = useState<number | null>(null);
 
   const [teams, setTeams] = useState<Team[]>([]);
   const [apps, setApps] = useState<AppSummary[]>([]);
@@ -172,14 +177,17 @@ export default function GovernanceSectionPage() {
   }, []);
 
   useEffect(() => {
-    loadData();
+    if (section !== "roles") void loadData();
+    if (section === "members") {
+      void refreshRoles().catch(() => setFeedback({type: "err", text: "无法加载角色列表，请刷新重试。"}));
+    }
     setShowForm(false);
     setShowMergeForm(false);
     setShowSplitForm(false);
     setShowHandoverForm(false);
     setEditingTeamId(null);
     setFeedback(null);
-  }, [section, loadData]);
+  }, [section, loadData, refreshRoles]);
 
   const teamsByDepartment = useMemo(() => {
     const map = new Map<string, Team[]>();
@@ -421,6 +429,22 @@ export default function GovernanceSectionPage() {
     }
   };
 
+  const changeMemberRole = async (member: TeamMember, roleCode: string) => {
+    if (changingRole !== null || member.role === roleCode) return;
+    setChangingRole(member.id);
+    setFeedback(null);
+    try {
+      const updated = await rbacRequest<TeamMember>(`members/${member.id}/role`, "PUT", { role_code: roleCode });
+      setMembers((prev) => prev.map((item) => item.id === updated.id ? updated : item));
+      setFeedback({ type: "ok", text: `已将「${updated.display_name}」的角色改为「${getRoleMeta(updated.role, roles).label}」。` });
+      await refreshGovernance();
+    } catch (err) {
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "角色变更失败，请重试。" });
+    } finally {
+      setChangingRole(null);
+    }
+  };
+
   const handleSetMemberStatus = async (m: TeamMember, nextStatus: string) => {
     setFeedback(null);
     const res = await apiFetch(`${API_BASE}/members/${m.id}/status`, {
@@ -541,7 +565,7 @@ export default function GovernanceSectionPage() {
             组织与发布治理中心
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            以不变团队 ID 化解小组更名与合并阵痛；通过主/协责组、离职一键交接与孤儿服务雷达，根治“服务没人认领”难题。
+            管理团队、项目与成员权限，跟踪服务归属和发布审计记录。
           </p>
         </div>
 
@@ -606,7 +630,7 @@ export default function GovernanceSectionPage() {
                 <ArrowRightLeft className="h-4 w-4" />
                 离职 / 转组一键交接
               </button>
-              <button
+              {manageRoles && <button disabled={!roles.length}
                 onClick={() => {
                   setShowForm((v) => !v);
                   setShowHandoverForm(false);
@@ -614,8 +638,8 @@ export default function GovernanceSectionPage() {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-400"
               >
                 <Plus className="h-4 w-4" />
-                添加成员授权
-              </button>
+                新增成员
+              </button>}
             </>
           )}
         </div>
@@ -649,7 +673,7 @@ export default function GovernanceSectionPage() {
       </div>
 
       {feedback && (
-        <div
+        <div role={feedback.type === "ok" ? "status" : "alert"}
           className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs ${
             feedback.type === "ok"
               ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
@@ -998,7 +1022,7 @@ export default function GovernanceSectionPage() {
                               </span>
                             </span>
                             <span className="text-[11px] text-slate-400">
-                              {ROLE_META[m.role]?.label || m.role}
+                              {getRoleMeta(m.role, roles).label}
                             </span>
                           </label>
                         );
@@ -1295,22 +1319,14 @@ export default function GovernanceSectionPage() {
         </div>
       )}
 
+      {section === "roles" && <RolesGovernancePanel />}
+
       {/* ==================== TAB 3: MEMBERS, STATUS & HANDOVER ==================== */}
       {section === "members" && (
         <div className="space-y-5">
-          {/* 4-Role Matrix Summary */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {(Object.keys(ROLE_META) as Role[]).map((r) => (
-              <div key={r} className="rounded-2xl border border-slate-800 bg-[#0f1629] p-4">
-                <span
-                  className={`inline-block rounded-md border px-2 py-0.5 text-xs font-semibold ${ROLE_META[r].color}`}
-                >
-                  {ROLE_META[r].label}
-                </span>
-                <p className="mt-2 text-xs leading-5 text-slate-400">{ROLE_META[r].desc}</p>
-              </div>
-            ))}
-          </div>
+          <Link href="/governance/roles" className="inline-flex items-center gap-2 text-xs text-sky-300 hover:underline">
+            <KeyRound size={14} /> 查看 {roles.length} 个角色的权限明细
+          </Link>
 
           {/* One-Click Batch Handover Form */}
           {showHandoverForm && (
@@ -1378,7 +1394,7 @@ export default function GovernanceSectionPage() {
           )}
 
           {/* Add Member Form */}
-          {showForm && (
+          {manageRoles && showForm && (
             <form
               onSubmit={handleAddMember}
               className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-3"
@@ -1424,14 +1440,12 @@ export default function GovernanceSectionPage() {
               <div>
                 <label className="mb-1 block text-xs text-slate-300">授予角色</label>
                 <select
+                  aria-label="授予角色"
                   value={mRole}
                   onChange={(e) => setMRole(e.target.value as Role)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
                 >
-                  <option value="platform_admin">平台管理员 (Platform Admin)</option>
-                  <option value="app_owner">应用负责人 (App Owner)</option>
-                  <option value="developer">普通研发 (Developer)</option>
-                  <option value="viewer">只读观察者 (Viewer)</option>
+                  {roles.map((role) => <option key={role.code} value={role.code}>{role.name} ({role.code})</option>)}
                 </select>
               </div>
               <div>
@@ -1505,14 +1519,25 @@ export default function GovernanceSectionPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
-                          ROLE_META[m.role]?.color || ""
-                        }`}
-                      >
-                        {ROLE_META[m.role]?.label || m.role}
-                      </span>
+                      {manageRoles && st === "active" && roles.length ? (
+                        <select
+                          aria-label={`修改${m.display_name}的角色`}
+                          value={m.role}
+                          disabled={changingRole !== null}
+                          onChange={(e) => void changeMemberRole(m, e.target.value)}
+                          className={`max-w-52 rounded-lg border px-2 py-1 text-xs font-medium disabled:opacity-60 ${getRoleMeta(m.role, roles).color}`}
+                        >
+                          {roles.map((role) => (
+                            <option className="bg-slate-900 text-white" key={role.code} value={role.code}>{role.name}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${getRoleMeta(m.role, roles).color}`}>
+                          {getRoleMeta(m.role, roles).label}
+                        </span>
+                      )}
 
+                      {currentUser?.role === "platform_admin" && <>
                       {st === "active" ? (
                         <>
                           <button
@@ -1559,6 +1584,7 @@ export default function GovernanceSectionPage() {
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
+                      </>}
                     </div>
                   </div>
                 );
