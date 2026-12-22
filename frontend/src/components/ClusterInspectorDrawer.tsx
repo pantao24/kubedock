@@ -3,10 +3,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   AlertTriangle,
   Box,
   Check,
   Copy,
+  Edit3,
   FileCode2,
   Globe,
   HardDrive,
@@ -16,10 +18,13 @@ import {
   Lock,
   PauseCircle,
   PlayCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Server,
+  ShieldCheck,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -49,6 +54,8 @@ export type InspectedTarget =
   | { kind: "Secret"; data: ClusterSecretInfo }
   | { kind: "PersistentVolumeClaim"; data: ClusterPVCInfo };
 
+const PROTECTED_NS = new Set(["kube-system", "kube-public", "kube-node-lease"]);
+
 interface Props {
   clusterId: string;
   target: InspectedTarget | null;
@@ -59,6 +66,7 @@ interface Props {
   onOpenScale: (dep: ClusterDeploymentInfo) => void;
   onRestartDeployment: (dep: ClusterDeploymentInfo) => void;
   onDeletePod: (pod: ClusterPodInfo) => void;
+  onResourceMutated: (message: string, closeDrawer?: boolean) => void;
 }
 
 function formatCores(millis: number): string {
@@ -101,15 +109,38 @@ export default function ClusterInspectorDrawer({
   onOpenScale,
   onRestartDeployment,
   onDeletePod,
+  onResourceMutated,
 }: Props) {
   const [activeTab, setActiveTab] = useState<"overview" | "events" | "logs" | "yaml">(initialTab);
   const [events, setEvents] = useState<ClusterEventInfo[]>([]);
   const [eventsLoading, setEventsLoading] = useState(false);
 
+  // YAML viewer + online editor
   const [yamlText, setYamlText] = useState("");
+  const [yamlEditing, setYamlEditing] = useState(false);
+  const [yamlSaving, setYamlSaving] = useState(false);
   const [yamlLoading, setYamlLoading] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // ConfigMap inline editor
+  const [cmEditing, setCmEditing] = useState(false);
+  const [cmRows, setCmRows] = useState<Array<{ key: string; value: string }>>([]);
+  const [cmSaving, setCmSaving] = useState(false);
+
+  // Secret incremental patch editor
+  const [secNewKey, setSecNewKey] = useState("");
+  const [secNewVal, setSecNewVal] = useState("");
+  const [secSaving, setSecSaving] = useState(false);
+
+  // Safe typed-name Delete confirmation
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteConfirmName, setDeleteConfirmName] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  // Drawer inline error banner
+  const [drawerErr, setDrawerErr] = useState("");
+
+  // Pod logs
   const [container, setContainer] = useState("");
   const [tail, setTail] = useState(200);
   const [logFilter, setLogFilter] = useState("");
@@ -121,12 +152,24 @@ export default function ClusterInspectorDrawer({
     setActiveTab(initialTab);
     setEvents([]);
     setYamlText("");
+    setYamlEditing(false);
+    setCmEditing(false);
+    setDeleteOpen(false);
+    setDeleteConfirmName("");
+    setDrawerErr("");
+    setSecNewKey("");
+    setSecNewVal("");
     setLogs("");
     setLogFilter("");
     if (target.kind === "Pod") {
       setContainer(target.data.containers?.[0] || "");
     } else {
       setContainer("");
+    }
+    if (target.kind === "ConfigMap") {
+      setCmRows(
+        target.data.data_keys.map((k) => ({ key: k, value: target.data.data?.[k] ?? "" }))
+      );
     }
   }, [target, initialTab]);
 
@@ -138,6 +181,26 @@ export default function ClusterInspectorDrawer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [target, onClose]);
+
+  const supportsYAML =
+    target !== null &&
+    target.kind !== "Node" &&
+    target.kind !== "Secret";
+
+  const isProtected =
+    target !== null &&
+    target.kind !== "Node" &&
+    (PROTECTED_NS.has(target.data.namespace) ||
+      (target.kind === "Service" &&
+        target.data.namespace === "default" &&
+        target.data.name === "kubernetes"));
+
+  const canDeleteResource =
+    isAdmin &&
+    target !== null &&
+    target.kind !== "Node" &&
+    target.kind !== "Pod" &&
+    !isProtected;
 
   const loadEvents = useCallback(async () => {
     if (!target) return;
@@ -160,12 +223,11 @@ export default function ClusterInspectorDrawer({
   }, [clusterId, target]);
 
   const loadYAML = useCallback(async () => {
-    if (!target || (target.kind !== "Deployment" && target.kind !== "Pod")) return;
+    if (!target || target.kind === "Node" || target.kind === "Secret") return;
     setYamlLoading(true);
     try {
-      const segment = target.kind === "Deployment" ? "deployments" : "pods";
       const res = await apiFetch(
-        `${API_BASE}/clusters/${clusterId}/${segment}/${encodeURIComponent(
+        `${API_BASE}/clusters/${clusterId}/resources/${encodeURIComponent(target.kind)}/${encodeURIComponent(
           target.data.namespace
         )}/${encodeURIComponent(target.data.name)}/yaml`
       );
@@ -204,14 +266,12 @@ export default function ClusterInspectorDrawer({
   useEffect(() => {
     if (!target) return;
     if (activeTab === "events") void loadEvents();
-    if (activeTab === "yaml" && (target.kind === "Deployment" || target.kind === "Pod")) {
-      void loadYAML();
-    }
+    if (activeTab === "yaml" && supportsYAML) void loadYAML();
     if (activeTab === "logs" && target.kind === "Pod") {
       const c = container || target.data.containers?.[0] || "";
       void loadLogs(c, tail);
     }
-  }, [activeTab, target, loadEvents, loadYAML, loadLogs, container, tail]);
+  }, [activeTab, target, supportsYAML, loadEvents, loadYAML, loadLogs, container, tail]);
 
   const filteredLogs = useMemo(() => {
     const q = logFilter.trim().toLowerCase();
@@ -250,14 +310,118 @@ export default function ClusterInspectorDrawer({
   if (target.kind === "Pod" && isAdmin) {
     tabs.push({ id: "logs", label: "容器日志", icon: Terminal });
   }
-  if (target.kind === "Deployment" || target.kind === "Pod") {
-    tabs.push({ id: "yaml", label: "实时 YAML", icon: FileCode2 });
+  if (supportsYAML) {
+    tabs.push({ id: "yaml", label: "YAML", icon: FileCode2 });
   }
 
   const handleCopy = (key: string, txt: string) => {
     navigator.clipboard?.writeText(txt);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
+  };
+
+  const handleSaveYAML = async () => {
+    if (target.kind === "Node") return;
+    setYamlSaving(true);
+    setDrawerErr("");
+    try {
+      const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ yaml: yamlText, default_namespace: target.data.namespace }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDrawerErr(data.error || "保存 YAML 失败");
+        return;
+      }
+      setYamlEditing(false);
+      onResourceMutated(`已更新 ${data.kind} ${data.namespace}/${data.name}`, false);
+      await loadYAML();
+    } finally {
+      setYamlSaving(false);
+    }
+  };
+
+  const handleSaveConfigMap = async () => {
+    if (target.kind !== "ConfigMap") return;
+    setCmSaving(true);
+    setDrawerErr("");
+    const data: Record<string, string> = {};
+    for (const r of cmRows) {
+      if (r.key.trim()) data[r.key.trim()] = r.value;
+    }
+    try {
+      const res = await apiFetch(
+        `${API_BASE}/clusters/${clusterId}/configmaps/${encodeURIComponent(
+          target.data.namespace
+        )}/${encodeURIComponent(target.data.name)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ data }),
+        }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDrawerErr(body.error || "更新 ConfigMap 失败");
+        return;
+      }
+      setCmEditing(false);
+      onResourceMutated(`已更新 ConfigMap ${target.data.namespace}/${target.data.name}`, true);
+    } finally {
+      setCmSaving(false);
+    }
+  };
+
+  const handlePatchSecret = async (setData: Record<string, string>, deleteKeys: string[]) => {
+    if (target.kind !== "Secret") return;
+    setSecSaving(true);
+    setDrawerErr("");
+    try {
+      const res = await apiFetch(
+        `${API_BASE}/clusters/${clusterId}/secrets/${encodeURIComponent(
+          target.data.namespace
+        )}/${encodeURIComponent(target.data.name)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: target.data.type, set_data: setData, delete_keys: deleteKeys }),
+        }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDrawerErr(body.error || "更新 Secret 失败");
+        return;
+      }
+      setSecNewKey("");
+      setSecNewVal("");
+      onResourceMutated(`已安全更新 Secret ${target.data.namespace}/${target.data.name}`, true);
+    } finally {
+      setSecSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (target.kind === "Node" || deleteConfirmName.trim() !== target.data.name) return;
+    setDeleting(true);
+    setDrawerErr("");
+    try {
+      const res = await apiFetch(
+        `${API_BASE}/clusters/${clusterId}/resources/${encodeURIComponent(target.kind)}/${encodeURIComponent(
+          target.data.namespace
+        )}/${encodeURIComponent(target.data.name)}`,
+        { method: "DELETE" }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDrawerErr(body.error || "删除资源失败");
+        return;
+      }
+      onResourceMutated(`已永久删除 ${target.kind} ${target.data.namespace}/${target.data.name}`, true);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -270,7 +434,7 @@ export default function ClusterInspectorDrawer({
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-300">
                 <TitleIcon className="h-3 w-3" aria-hidden="true" />
                 {target.kind === "PersistentVolumeClaim" ? "PVC" : target.kind}
@@ -278,6 +442,12 @@ export default function ClusterInspectorDrawer({
               {target.kind !== "Node" && (
                 <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
                   {target.data.namespace}
+                </span>
+              )}
+              {isProtected && (
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">
+                  <ShieldCheck className="h-3 w-3" />
+                  系统核心保护（只读）
                 </span>
               )}
             </div>
@@ -371,9 +541,69 @@ export default function ClusterInspectorDrawer({
                   重建 Pod
                 </button>
               )}
+              {canDeleteResource && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteOpen((v) => !v);
+                    setDeleteConfirmName("");
+                    setDrawerErr("");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  删除
+                </button>
+              )}
             </div>
           )}
         </div>
+
+        {/* Typed-Name Production Delete Confirmation Guardrail */}
+        {deleteOpen && target.kind !== "Node" && (
+          <div className="border-b border-rose-500/30 bg-rose-500/10 px-5 py-3 text-xs">
+            <div className="flex items-start gap-2 text-rose-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <div className="flex-1">
+                <div className="font-semibold">高危生产操作确认：永久删除 {target.kind}</div>
+                <p className="mt-0.5 text-[11px] opacity-90">
+                  请输入完整资源名称 <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-white">{target.data.name}</code> 以解锁删除按钮（该操作将写入审计日志）。
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <input
+                    value={deleteConfirmName}
+                    onChange={(e) => setDeleteConfirmName(e.target.value)}
+                    placeholder={`输入 ${target.data.name} 确认`}
+                    className="min-w-[200px] flex-1 rounded-lg border border-rose-500/40 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDeleteOpen(false)}
+                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting || deleteConfirmName.trim() !== target.data.name}
+                    onClick={handleConfirmDelete}
+                    className="rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-40"
+                  >
+                    {deleting ? "删除中..." : "确认永久删除"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Drawer Error Banner */}
+        {drawerErr && (
+          <div className="mx-5 mt-3 flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{drawerErr}</span>
+          </div>
+        )}
 
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto p-5 text-xs">
@@ -593,22 +823,6 @@ export default function ClusterInspectorDrawer({
                   ))}
                 </div>
               </div>
-
-              {target.data.labels && Object.keys(target.data.labels).length > 0 && (
-                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                  <div className="mb-2 font-semibold text-white">Pod Labels</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {Object.entries(target.data.labels).map(([k, v]) => (
-                      <span
-                        key={k}
-                        className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
-                      >
-                        {k}={v}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -695,14 +909,97 @@ export default function ClusterInspectorDrawer({
             </div>
           )}
 
-          {/* CONFIGMAP OVERVIEW */}
+          {/* CONFIGMAP OVERVIEW + INLINE KEY-VALUE EDITOR */}
           {activeTab === "overview" && target.kind === "ConfigMap" && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-slate-400">
-                <span>共 {target.data.data_keys.length} 项配置键值</span>
-                <span className="font-mono text-[11px]">创建于 {formatAge(target.data.created_at)} 前</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-400">
+                  共 {cmEditing ? cmRows.length : target.data.data_keys.length} 项配置键值 · 创建于 {formatAge(target.data.created_at)} 前
+                </span>
+                {isAdmin && !isProtected && (
+                  <div className="flex items-center gap-1.5">
+                    {cmEditing ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setCmRows((prev) => [...prev, { key: "", value: "" }])}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-slate-800"
+                        >
+                          <Plus className="h-3 w-3" />
+                          加一项
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCmEditing(false);
+                            setCmRows(
+                              target.data.data_keys.map((k) => ({
+                                key: k,
+                                value: target.data.data?.[k] ?? "",
+                              }))
+                            );
+                          }}
+                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cmSaving}
+                          onClick={handleSaveConfigMap}
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-medium text-white hover:bg-sky-400 disabled:opacity-50"
+                        >
+                          <Save className="h-3 w-3" />
+                          {cmSaving ? "保存中..." : "保存更改"}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCmEditing(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-500/50"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                        在线编辑键值
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-              {target.data.data_keys.length === 0 ? (
+
+              {cmEditing ? (
+                <div className="space-y-2.5">
+                  {cmRows.map((row, idx) => (
+                    <div key={idx} className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={row.key}
+                          onChange={(e) =>
+                            setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
+                          }
+                          placeholder="Key"
+                          className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-sky-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setCmRows((prev) => prev.filter((_, i) => i !== idx))}
+                          className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={row.value}
+                        onChange={(e) =>
+                          setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
+                        }
+                        className="w-full rounded-lg border border-slate-700 bg-[#070b14] p-2.5 font-mono text-[11px] text-slate-200"
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : target.data.data_keys.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-slate-500">
                   空 ConfigMap，暂无数据项
                 </div>
@@ -731,7 +1028,7 @@ export default function ClusterInspectorDrawer({
                           )}
                         </button>
                       </div>
-                      <pre className="max-h-60 overflow-auto bg-[#070b14] p-3 font-mono text-[11px] leading-5 text-slate-200 whitespace-pre-wrap break-all">
+                      <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all bg-[#070b14] p-3 font-mono text-[11px] leading-5 text-slate-200">
                         {val || "(空字符串)"}
                       </pre>
                     </div>
@@ -741,7 +1038,7 @@ export default function ClusterInspectorDrawer({
             </div>
           )}
 
-          {/* SECRET OVERVIEW (REDACTED) */}
+          {/* SECRET OVERVIEW + SAFE INCREMENTAL KEY PATCH */}
           {activeTab === "overview" && target.kind === "Secret" && (
             <div className="space-y-4">
               <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-emerald-200">
@@ -749,7 +1046,7 @@ export default function ClusterInspectorDrawer({
                 <div>
                   <div className="font-semibold">安全脱敏保护已生效</div>
                   <p className="mt-0.5 text-[11px] opacity-85">
-                    为防止敏感密钥通过控制台或浏览器日志泄露，KubeDock 仅展示 Secret 元信息与键名，永不回显密文明文。
+                    KubeDock 永不回显 Secret 密文明文。如需轮换或新增密钥，可直接在下方按 Key 增量覆盖（未改动的旧 Key 保持原样）。
                   </p>
                 </div>
               </div>
@@ -768,7 +1065,7 @@ export default function ClusterInspectorDrawer({
               </div>
 
               <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="mb-2 font-semibold text-white">包含的 Key 列表</div>
+                <div className="mb-2 font-semibold text-white">现有脱敏 Key 列表</div>
                 <div className="space-y-1.5">
                   {target.data.data_keys.length === 0 ? (
                     <div className="text-slate-500">(无键值)</div>
@@ -776,15 +1073,61 @@ export default function ClusterInspectorDrawer({
                     target.data.data_keys.map((k) => (
                       <div
                         key={k}
-                        className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px]"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px]"
                       >
                         <span className="text-slate-200">{k}</span>
-                        <span className="text-slate-500">••••••••••••</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-500">••••••••••••</span>
+                          {isAdmin && !isProtected && (
+                            <button
+                              type="button"
+                              disabled={secSaving}
+                              onClick={() => {
+                                if (window.confirm(`确认从 Secret「${target.data.name}」中移除键「${k}」吗？`)) {
+                                  void handlePatchSecret({}, [k]);
+                                }
+                              }}
+                              className="rounded px-1.5 py-0.5 text-[10px] text-rose-400 hover:bg-rose-500/15"
+                            >
+                              移除
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))
                   )}
                 </div>
               </div>
+
+              {isAdmin && !isProtected && (
+                <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                  <div className="font-semibold text-white">新增或轮换单个 Key（直接输入明文）</div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      value={secNewKey}
+                      onChange={(e) => setSecNewKey(e.target.value)}
+                      placeholder="Key 名称（同名则覆盖更新）"
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                    <input
+                      type="password"
+                      value={secNewVal}
+                      onChange={(e) => setSecNewVal(e.target.value)}
+                      placeholder="新的 Secret 值"
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={secSaving || !secNewKey.trim() || !secNewVal}
+                    onClick={() => void handlePatchSecret({ [secNewKey.trim()]: secNewVal }, [])}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {secSaving ? "写入中..." : "安全写入 / 更新该密钥"}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -934,32 +1277,82 @@ export default function ClusterInspectorDrawer({
             </div>
           )}
 
-          {/* YAML TAB */}
-          {activeTab === "yaml" && (target.kind === "Deployment" || target.kind === "Pod") && (
+          {/* YAML VIEWER + ONLINE EDITOR TAB */}
+          {activeTab === "yaml" && supportsYAML && (
             <div className="flex h-full flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">已自动剔除 managedFields 冗余元数据</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy("__yaml__", yamlText)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
-                >
-                  {copiedKey === "__yaml__" ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      已复制
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      复制 YAML
-                    </>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-400">
+                  {yamlEditing
+                    ? "编辑模式：修改后点击「保存并 Apply」立即生效"
+                    : "已自动剔除 managedFields 冗余元数据"}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {isAdmin && !isProtected && target.kind !== "Pod" && (
+                    yamlEditing ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setYamlEditing(false);
+                            void loadYAML();
+                          }}
+                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={yamlSaving}
+                          onClick={handleSaveYAML}
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-medium text-white hover:bg-sky-400 disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          {yamlSaving ? "Apply 中..." : "保存并 Apply"}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setYamlEditing(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        在线编辑 YAML
+                      </button>
+                    )
                   )}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy("__yaml__", yamlText)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                  >
+                    {copiedKey === "__yaml__" ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        已复制
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        复制 YAML
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-              <pre className="min-h-[400px] flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-slate-200">
-                {yamlLoading ? "正在拉取实时 YAML..." : yamlText}
-              </pre>
+
+              {yamlEditing ? (
+                <textarea
+                  value={yamlText}
+                  onChange={(e) => setYamlText(e.target.value)}
+                  spellCheck={false}
+                  className="min-h-[420px] flex-1 rounded-xl border border-sky-500/40 bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-slate-200"
+                />
+              ) : (
+                <pre className="min-h-[420px] flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-slate-200">
+                  {yamlLoading ? "正在拉取实时 YAML..." : yamlText}
+                </pre>
+              )}
             </div>
           )}
         </div>

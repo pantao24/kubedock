@@ -419,3 +419,162 @@ func (s *KubeDockService) ListClusterEventsFiltered(ctx context.Context, id int6
 func IsPermissionDeniedErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "权限不足")
 }
+
+// GetClusterResourceYAML returns clean YAML for Deployment, Pod, Service, Ingress, ConfigMap, or PVC.
+func (s *KubeDockService) GetClusterResourceYAML(ctx context.Context, id int64, kind, namespace, name string) (string, error) {
+	s.mu.RLock()
+	_, d, err := s.clusterByIDLocked(id)
+	s.mu.RUnlock()
+	if err != nil {
+		return "", err
+	}
+	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return d.GetResourceYAML(qctx, kind, namespace, name)
+}
+
+// ApplyClusterYAML applies a Kubernetes YAML manifest (Platform Admin only, audited).
+func (s *KubeDockService) ApplyClusterYAML(ctx context.Context, id int64, rawYAML, defaultNamespace, actor string) (*cd.ApplyYAMLResult, error) {
+	s.mu.Lock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	cfg, d, err := s.clusterByIDLocked(id)
+	if actorRole != RolePlatformAdmin {
+		s.recordAuditLocked(actorName, actorRole, "cluster_apply_yaml", fmt.Sprintf("cluster/%d", id), "blocked", "仅平台管理员可下发集群 YAML")
+		s.mu.Unlock()
+		return nil, errors.New("权限不足：仅平台管理员可执行 YAML 创建或更新")
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	res, err := d.ApplyResourceYAML(qctx, rawYAML, defaultNamespace)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.recordAuditLocked(actorName, actorRole, "cluster_apply_yaml", fmt.Sprintf("cluster/%s", cfg.Name), "blocked", fmt.Sprintf("YAML Apply 失败：%v", err))
+		return nil, err
+	}
+	target := fmt.Sprintf("cluster/%s/%s/%s/%s", cfg.Name, res.Kind, res.Namespace, res.Name)
+	s.recordAuditLocked(actorName, actorRole, "cluster_apply_yaml", target, "allowed", fmt.Sprintf("YAML %s %s %s/%s 成功", res.Action, res.Kind, res.Namespace, res.Name))
+	return res, nil
+}
+
+// UpsertClusterConfigMap creates or updates a ConfigMap (Platform Admin only, audited).
+func (s *KubeDockService) UpsertClusterConfigMap(ctx context.Context, id int64, namespace, name string, data map[string]string, actor string) (*cd.ClusterConfigMapInfo, string, error) {
+	s.mu.Lock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	cfg, d, err := s.clusterByIDLocked(id)
+	if actorRole != RolePlatformAdmin {
+		s.recordAuditLocked(actorName, actorRole, "cluster_upsert_configmap", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", "仅平台管理员可创建或修改 ConfigMap")
+		s.mu.Unlock()
+		return nil, "", errors.New("权限不足：仅平台管理员可创建或编辑 ConfigMap")
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, "", err
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cm, action, err := d.UpsertConfigMap(qctx, namespace, name, data)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.recordAuditLocked(actorName, actorRole, "cluster_upsert_configmap", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, namespace, name), "blocked", fmt.Sprintf("写入 ConfigMap 失败：%v", err))
+		return nil, "", err
+	}
+	s.recordAuditLocked(actorName, actorRole, "cluster_upsert_configmap", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, cm.Namespace, cm.Name), "allowed", fmt.Sprintf("%s ConfigMap（共 %d 项配置键）", action, len(cm.DataKeys)))
+	return cm, action, nil
+}
+
+// UpsertClusterSecret creates or patches a Secret (Platform Admin only; audit log NEVER contains secret values).
+func (s *KubeDockService) UpsertClusterSecret(ctx context.Context, id int64, namespace, name, secretType string, setData map[string]string, deleteKeys []string, actor string) (*cd.ClusterSecretInfo, string, error) {
+	s.mu.Lock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	cfg, d, err := s.clusterByIDLocked(id)
+	if actorRole != RolePlatformAdmin {
+		s.recordAuditLocked(actorName, actorRole, "cluster_upsert_secret", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", "仅平台管理员可创建或修改 Secret")
+		s.mu.Unlock()
+		return nil, "", errors.New("权限不足：仅平台管理员可创建或编辑 Secret")
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, "", err
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	sec, action, err := d.UpsertSecret(qctx, namespace, name, secretType, setData, deleteKeys)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.recordAuditLocked(actorName, actorRole, "cluster_upsert_secret", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, namespace, name), "blocked", "写入 Secret 失败")
+		return nil, "", err
+	}
+	s.recordAuditLocked(actorName, actorRole, "cluster_upsert_secret", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, sec.Namespace, sec.Name), "allowed", fmt.Sprintf("%s Secret（当前共 %d 个脱敏键）", action, sec.KeyCount))
+	return sec, action, nil
+}
+
+// CreateClusterPVC creates a PersistentVolumeClaim (Platform Admin only, audited).
+func (s *KubeDockService) CreateClusterPVC(ctx context.Context, id int64, namespace, name, storageClass, size string, accessModes []string, actor string) (*cd.ClusterPVCInfo, error) {
+	s.mu.Lock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	cfg, d, err := s.clusterByIDLocked(id)
+	if actorRole != RolePlatformAdmin {
+		s.recordAuditLocked(actorName, actorRole, "cluster_create_pvc", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", "仅平台管理员可创建存储卷 PVC")
+		s.mu.Unlock()
+		return nil, errors.New("权限不足：仅平台管理员可创建 PVC")
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	pvc, err := d.CreatePVC(qctx, namespace, name, storageClass, size, accessModes)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.recordAuditLocked(actorName, actorRole, "cluster_create_pvc", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, namespace, name), "blocked", fmt.Sprintf("创建 PVC 失败：%v", err))
+		return nil, err
+	}
+	s.recordAuditLocked(actorName, actorRole, "cluster_create_pvc", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, pvc.Namespace, pvc.Name), "allowed", fmt.Sprintf("创建 PVC %s/%s（%s）", pvc.Namespace, pvc.Name, pvc.Capacity))
+	return pvc, nil
+}
+
+// DeleteClusterResource deletes a supported K8s resource with system-namespace guardrails (Platform Admin only).
+func (s *KubeDockService) DeleteClusterResource(ctx context.Context, id int64, kind, namespace, name, actor string) error {
+	s.mu.Lock()
+	actorName, actorRole := s.resolveActorLocked(actor)
+	cfg, d, err := s.clusterByIDLocked(id)
+	if actorRole != RolePlatformAdmin {
+		s.recordAuditLocked(actorName, actorRole, "cluster_delete_resource", fmt.Sprintf("cluster/%d/%s/%s/%s", id, kind, namespace, name), "blocked", "仅平台管理员可删除集群资源")
+		s.mu.Unlock()
+		return errors.New("权限不足：仅平台管理员可删除集群资源")
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err = d.DeleteResource(qctx, kind, namespace, name)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.recordAuditLocked(actorName, actorRole, "cluster_delete_resource", fmt.Sprintf("cluster/%s/%s/%s/%s", cfg.Name, kind, namespace, name), "blocked", fmt.Sprintf("删除资源失败：%v", err))
+		return err
+	}
+	s.recordAuditLocked(actorName, actorRole, "cluster_delete_resource", fmt.Sprintf("cluster/%s/%s/%s/%s", cfg.Name, kind, namespace, name), "allowed", fmt.Sprintf("已删除 %s %s/%s", kind, namespace, name))
+	return nil
+}

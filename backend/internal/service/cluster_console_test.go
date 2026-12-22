@@ -121,4 +121,36 @@ func TestClusterConsoleServiceAndRBAC(t *testing.T) {
 	if !foundAdminScale {
 		t.Fatalf("expected allowed cluster_scale_deployment audit log, got: %+v", audits)
 	}
+
+	// 5. Production write operations: RBAC enforcement & zero secret value leakage in audit logs
+	if _, _, err := svc.UpsertClusterConfigMap(ctx, 1, "dev", "app-cfg", map[string]string{"A": "1"}, "limin"); !IsPermissionDeniedErr(err) {
+		t.Fatalf("expected non-admin configmap write blocked, got %v", err)
+	}
+	if _, _, err := svc.UpsertClusterSecret(ctx, 1, "dev", "app-sec", "Opaque", map[string]string{"TOKEN": "ultra-secret-token-999"}, nil, "xiaoming"); !IsPermissionDeniedErr(err) {
+		t.Fatalf("expected non-admin secret write blocked, got %v", err)
+	}
+	if _, err := svc.CreateClusterPVC(ctx, 1, "dev", "data-vol", "local-path", "5Gi", []string{"ReadWriteOnce"}, "limin"); !IsPermissionDeniedErr(err) {
+		t.Fatalf("expected non-admin pvc create blocked, got %v", err)
+	}
+	if _, err := svc.ApplyClusterYAML(ctx, 1, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: y\n  namespace: dev\n", "dev", "limin"); !IsPermissionDeniedErr(err) {
+		t.Fatalf("expected non-admin yaml apply blocked, got %v", err)
+	}
+	if err := svc.DeleteClusterResource(ctx, 1, "ConfigMap", "dev", "app-cfg", "limin"); !IsPermissionDeniedErr(err) {
+		t.Fatalf("expected non-admin delete resource blocked, got %v", err)
+	}
+
+	if _, action, err := svc.UpsertClusterSecret(ctx, 1, "dev", "app-sec", "Opaque", map[string]string{"TOKEN": "ultra-secret-token-999"}, nil, "zhangwei"); err != nil || action != "created" {
+		t.Fatalf("admin create secret failed: action=%s err=%v", action, err)
+	}
+	if pvc, err := svc.CreateClusterPVC(ctx, 1, "dev", "data-vol", "local-path", "5Gi", []string{"ReadWriteOnce"}, "zhangwei"); err != nil || pvc.Capacity != "5Gi" {
+		t.Fatalf("admin create pvc failed: pvc=%+v err=%v", pvc, err)
+	}
+	if err := svc.DeleteClusterResource(ctx, 1, "PersistentVolumeClaim", "dev", "data-vol", "zhangwei"); err != nil {
+		t.Fatalf("admin delete pvc failed: %v", err)
+	}
+	for _, a := range svc.ListAuditLogs() {
+		if strings.Contains(a.Detail, "ultra-secret-token-999") {
+			t.Fatalf("secret plaintext leaked into audit log: %+v", a)
+		}
+	}
 }

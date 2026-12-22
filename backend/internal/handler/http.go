@@ -134,6 +134,12 @@ func (s *Server) routes() {
 	s.route("DELETE /api/v1/clusters/{id}/pods/{namespace}/{podName}", s.handleClusterDeletePod)
 	s.route("GET /api/v1/clusters/{id}/network", s.handleClusterNetwork)
 	s.route("GET /api/v1/clusters/{id}/events", s.handleClusterEvents)
+	s.route("GET /api/v1/clusters/{id}/resources/{kind}/{namespace}/{name}/yaml", s.handleClusterResourceYAML)
+	s.route("POST /api/v1/clusters/{id}/apply", s.handleClusterApplyYAML)
+	s.route("PUT /api/v1/clusters/{id}/configmaps/{namespace}/{name}", s.handleClusterUpsertConfigMap)
+	s.route("PUT /api/v1/clusters/{id}/secrets/{namespace}/{name}", s.handleClusterUpsertSecret)
+	s.route("POST /api/v1/clusters/{id}/pvcs", s.handleClusterCreatePVC)
+	s.route("DELETE /api/v1/clusters/{id}/resources/{kind}/{namespace}/{name}", s.handleClusterDeleteResource)
 
 	s.route("GET /api/v1/registries", s.handleListRegistries)
 	s.route("POST /api/v1/registries", s.handleAddRegistry)
@@ -576,6 +582,124 @@ func (s *Server) handleClusterEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": items})
+}
+
+func (s *Server) handleClusterResourceYAML(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	out, err := s.svc.GetClusterResourceYAML(r.Context(), id, r.PathValue("kind"), r.PathValue("namespace"), r.PathValue("name"))
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"yaml": out})
+}
+
+func (s *Server) handleClusterApplyYAML(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	var req struct {
+		YAML             string `json:"yaml"`
+		DefaultNamespace string `json:"default_namespace"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	res, err := s.svc.ApplyClusterYAML(r.Context(), id, req.YAML, req.DefaultNamespace, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleClusterUpsertConfigMap(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	var req struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	cm, action, err := s.svc.UpsertClusterConfigMap(r.Context(), id, r.PathValue("namespace"), r.PathValue("name"), req.Data, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"configmap": cm, "action": action})
+}
+
+func (s *Server) handleClusterUpsertSecret(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	var req struct {
+		Type       string            `json:"type"`
+		SetData    map[string]string `json:"set_data"`
+		DeleteKeys []string          `json:"delete_keys"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	sec, action, err := s.svc.UpsertClusterSecret(r.Context(), id, r.PathValue("namespace"), r.PathValue("name"), req.Type, req.SetData, req.DeleteKeys, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"secret": sec, "action": action})
+}
+
+func (s *Server) handleClusterCreatePVC(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	var req struct {
+		Namespace    string   `json:"namespace"`
+		Name         string   `json:"name"`
+		StorageClass string   `json:"storage_class"`
+		Size         string   `json:"size"`
+		AccessModes  []string `json:"access_modes"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	pvc, err := s.svc.CreateClusterPVC(r.Context(), id, req.Namespace, req.Name, req.StorageClass, req.Size, req.AccessModes, principal(r).Username)
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, pvc)
+}
+
+func (s *Server) handleClusterDeleteResource(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid cluster id")
+		return
+	}
+	if err := s.svc.DeleteClusterResource(r.Context(), id, r.PathValue("kind"), r.PathValue("namespace"), r.PathValue("name"), principal(r).Username); err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func (s *Server) handleListRegistries(w http.ResponseWriter, r *http.Request) {

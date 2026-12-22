@@ -52,6 +52,12 @@ import ClusterCharts from "@/components/ClusterCharts";
 import ClusterInspectorDrawer, {
   InspectedTarget,
 } from "@/components/ClusterInspectorDrawer";
+import {
+  ApplyYAMLModal,
+  ConfigMapFormModal,
+  PVCFormModal,
+  SecretFormModal,
+} from "@/components/ClusterCreateModals";
 
 type TabId = "overview" | "workloads" | "network" | "config" | "storage" | "namespaces" | "events";
 type WorkloadSubTab = "all" | "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods";
@@ -123,6 +129,12 @@ export default function ClusterDetailPage() {
   // Create namespace inline form
   const [newNsName, setNewNsName] = useState("");
   const [creatingNs, setCreatingNs] = useState(false);
+
+  // Create resource modals
+  const [showApplyYAML, setShowApplyYAML] = useState(false);
+  const [showCreateCM, setShowCreateCM] = useState(false);
+  const [showCreateSecret, setShowCreateSecret] = useState(false);
+  const [showCreatePVC, setShowCreatePVC] = useState(false);
 
   // Lens Slide-Over Inspector Drawer + Scale Modal
   const [inspected, setInspected] = useState<{
@@ -222,6 +234,15 @@ export default function ClusterDetailPage() {
       loadTabData(tab, selectedNs);
     }
   }, [tab, selectedNs, detail?.live, loadTabData]);
+
+  const handleResourceMutated = async (msg: string, closeDrawer = false) => {
+    setNotice({ kind: "ok", text: msg });
+    if (closeDrawer) setInspected(null);
+    await loadOverview(true);
+    if (detail?.live && tab !== "overview") {
+      await loadTabData(tab, selectedNs);
+    }
+  };
 
   const handleRefresh = async () => {
     setNotice(null);
@@ -495,7 +516,17 @@ export default function ClusterDetailPage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && detail?.live && (
+            <button
+              type="button"
+              onClick={() => setShowApplyYAML(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              创建资源 (YAML)
+            </button>
+          )}
           {isAdmin && (
             <button
               type="button"
@@ -509,10 +540,10 @@ export default function ClusterDetailPage() {
           <button
             type="button"
             onClick={handleRefresh}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:border-slate-700 hover:text-white"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading || tabLoading ? "animate-spin" : ""}`} />
-            刷新实时数据
+            刷新数据
           </button>
         </div>
       </div>
@@ -1523,10 +1554,32 @@ export default function ClusterDetailPage() {
                     </button>
                   ))}
                 </div>
-                <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <Lock className="h-3.5 w-3.5 text-emerald-400" />
-                  Secret 默认安全脱敏，永不回显密文
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                    <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                    Secret 默认安全脱敏，永不回显密文
+                  </span>
+                  {isAdmin && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateCM(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        新建 ConfigMap
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateSecret(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-400"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        新建 Secret
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Unified Filter Bar */}
@@ -1735,6 +1788,16 @@ export default function ClusterDetailPage() {
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
                   />
                 </div>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreatePVC(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新建存储卷 (PVC)
+                  </button>
+                )}
               </div>
 
               {/* PVCs Full-Width Table */}
@@ -1906,6 +1969,41 @@ export default function ClusterDetailPage() {
         onOpenScale={(dep) => setScaleModal({ dep, replicas: dep.desired_replicas, saving: false })}
         onRestartDeployment={handleRestartDeployment}
         onDeletePod={handleDeletePod}
+        onResourceMutated={handleResourceMutated}
+      />
+
+      {/* Production Create Resource Modals */}
+      <ApplyYAMLModal
+        open={showApplyYAML}
+        clusterId={clusterId}
+        namespaces={namespaces}
+        selectedNs={selectedNs}
+        onClose={() => setShowApplyYAML(false)}
+        onSuccess={(msg) => void handleResourceMutated(msg, false)}
+      />
+      <ConfigMapFormModal
+        open={showCreateCM}
+        clusterId={clusterId}
+        namespaces={namespaces}
+        selectedNs={selectedNs}
+        onClose={() => setShowCreateCM(false)}
+        onSuccess={(msg) => void handleResourceMutated(msg, false)}
+      />
+      <SecretFormModal
+        open={showCreateSecret}
+        clusterId={clusterId}
+        namespaces={namespaces}
+        selectedNs={selectedNs}
+        onClose={() => setShowCreateSecret(false)}
+        onSuccess={(msg) => void handleResourceMutated(msg, false)}
+      />
+      <PVCFormModal
+        open={showCreatePVC}
+        clusterId={clusterId}
+        namespaces={namespaces}
+        selectedNs={selectedNs}
+        onClose={() => setShowCreatePVC(false)}
+        onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
 
       {/* Scale Deployment Modal */}
