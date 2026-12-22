@@ -55,6 +55,7 @@ import ClusterInspectorDrawer, {
 import {
   ApplyYAMLModal,
   ConfigMapFormModal,
+  NamespaceFormModal,
   PVCFormModal,
   SecretFormModal,
 } from "@/components/ClusterCreateModals";
@@ -126,15 +127,12 @@ export default function ClusterDetailPage() {
   const [tabLoading, setTabLoading] = useState<boolean>(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
-  // Create namespace inline form
-  const [newNsName, setNewNsName] = useState("");
-  const [creatingNs, setCreatingNs] = useState(false);
-
   // Create resource modals
   const [showApplyYAML, setShowApplyYAML] = useState(false);
   const [showCreateCM, setShowCreateCM] = useState(false);
   const [showCreateSecret, setShowCreateSecret] = useState(false);
   const [showCreatePVC, setShowCreatePVC] = useState(false);
+  const [showCreateNS, setShowCreateNS] = useState(false);
 
   // Lens Slide-Over Inspector Drawer + Scale Modal
   const [inspected, setInspected] = useState<{
@@ -285,31 +283,6 @@ export default function ClusterDetailPage() {
     setNotice({ kind: "ok", text: `节点 ${nodeName} 已${label}` });
     setInspected(null);
     await loadOverview(false);
-  };
-
-  const handleCreateNamespace = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newNsName.trim()) return;
-    setCreatingNs(true);
-    setNotice(null);
-    try {
-      const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/namespaces`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newNsName.trim() }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setNotice({ kind: "err", text: data.error || "创建命名空间失败" });
-        return;
-      }
-      setNewNsName("");
-      setNotice({ kind: "ok", text: `已新建命名空间 ${data.name}` });
-      await loadTabData("namespaces", selectedNs);
-      await loadOverview(true);
-    } finally {
-      setCreatingNs(false);
-    }
   };
 
   const handleScaleSubmit = async () => {
@@ -794,27 +767,27 @@ export default function ClusterDetailPage() {
           {/* TAB 2: NAMESPACES */}
           {tab === "namespaces" && (
             <div className="space-y-4">
-              {isAdmin && (
-                <form
-                  onSubmit={handleCreateNamespace}
-                  className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-[#0f1629] p-3.5"
-                >
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
+                <div className="relative min-w-[240px] flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
                   <input
-                    value={newNsName}
-                    onChange={(e) => setNewNsName(e.target.value)}
-                    placeholder="新建命名空间名称（小写字母/数字/连字符，例如 perf 或 staging）"
-                    className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="按命名空间名称筛选..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
                   />
+                </div>
+                {isAdmin && (
                   <button
-                    type="submit"
-                    disabled={creatingNs || !newNsName.trim()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
+                    type="button"
+                    onClick={() => setShowCreateNS(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    {creatingNs ? "创建中..." : "新建命名空间"}
+                    新建命名空间
                   </button>
-                </form>
-              )}
+                )}
+              </div>
 
               <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
                 <table className="w-full text-left text-xs">
@@ -830,7 +803,12 @@ export default function ClusterDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
-                    {namespaces.map((ns) => (
+                    {namespaces
+                      .filter((ns) => {
+                        const q = searchQuery.trim().toLowerCase();
+                        return !q || ns.name.toLowerCase().includes(q);
+                      })
+                      .map((ns) => (
                       <tr key={ns.name} className="hover:bg-slate-800/30">
                         <td className="px-4 py-3 font-mono font-medium text-white">{ns.name}</td>
                         <td className="px-4 py-3">
@@ -2019,6 +1997,12 @@ export default function ClusterDetailPage() {
         namespaces={namespaces}
         selectedNs={selectedNs}
         onClose={() => setShowCreatePVC(false)}
+        onSuccess={(msg) => void handleResourceMutated(msg, false)}
+      />
+      <NamespaceFormModal
+        open={showCreateNS}
+        clusterId={clusterId}
+        onClose={() => setShowCreateNS(false)}
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
 

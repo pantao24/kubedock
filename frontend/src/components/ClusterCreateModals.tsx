@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  FolderOpen,
   HardDrive,
   KeyRound,
   Lock,
@@ -834,6 +835,219 @@ export function PVCFormModal({
             className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
           >
             {saving ? "创建中..." : "创建存储卷 PVC"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/* ============================================================================
+   5. Create Namespace Structured Modal (consistent with ConfigMap/Secret/PVC)
+   ============================================================================ */
+
+export function NamespaceFormModal({
+  open,
+  clusterId,
+  onClose,
+  onSuccess,
+}: {
+  open: boolean;
+  clusterId: string;
+  onClose: () => void;
+  onSuccess: (message: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [envTag, setEnvTag] = useState("");
+  const [labelRows, setLabelRows] = useState<Array<{ key: string; value: string }>>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (open) {
+      setName("");
+      setEnvTag("");
+      setLabelRows([]);
+      setError("");
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const isValidDNS = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(name.trim());
+  const isReserved = name.trim().startsWith("kube-");
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (isReserved) {
+      setError("禁止创建以 kube- 开头的系统保留命名空间");
+      return;
+    }
+    if (!isValidDNS) {
+      setError("命名空间名称必须符合 DNS-1123 规范：仅包含小写字母、数字和连字符，且以字母或数字开头结尾");
+      return;
+    }
+
+    const labels: Record<string, string> = {};
+    if (envTag) labels["kubedock.io/env"] = envTag;
+    for (const r of labelRows) {
+      if (r.key.trim() && r.value.trim()) {
+        labels[r.key.trim()] = r.value.trim();
+      }
+    }
+
+    setSaving(true);
+    setError("");
+    try {
+      const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/namespaces`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed, labels }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "创建命名空间失败");
+        return;
+      }
+      onSuccess(`已新建命名空间 ${data.name || trimmed}`);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <form
+        onSubmit={handleSubmit}
+        className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-2xl border border-slate-700 bg-[#0d1425] shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-white">
+            <FolderOpen className="h-4 w-4 text-sky-400" />
+            新建命名空间 (Namespace)
+          </div>
+          <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          {error && (
+            <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-200">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {error}
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1 block text-slate-300">命名空间名称（DNS-1123 规范）</label>
+            <input
+              required
+              autoFocus
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
+                setError("");
+              }}
+              placeholder="例如：staging、perf-trade、ops-tools"
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
+            />
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] text-slate-500">常用建议：</span>
+              {["staging", "qa-core", "perf", "ops-tools"].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setName(preset)}
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                    name === preset
+                      ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                      : "border-slate-800 bg-slate-900 text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-slate-300">环境用途标签（可选，自动写入 kubedock.io/env）</label>
+            <select
+              value={envTag}
+              onChange={(e) => setEnvTag(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+            >
+              <option value="">不设置环境标签</option>
+              <option value="dev">开发环境 (dev)</option>
+              <option value="qa">测试环境 (qa)</option>
+              <option value="staging">预发环境 (staging)</option>
+              <option value="prod">生产环境 (prod)</option>
+              <option value="tools">基础工具 / 运维空间 (tools)</option>
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-300">自定义 Labels（可选，如归属业务线/团队）</span>
+              <button
+                type="button"
+                onClick={() => setLabelRows((prev) => [...prev, { key: "", value: "" }])}
+                className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加标签
+              </button>
+            </div>
+            {labelRows.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 px-3 py-2.5 text-[11px] text-slate-500">
+                暂未添加额外标签（将自动附加创建人审计标签 <span className="font-mono">kubedock.io/created-by</span>）
+              </div>
+            ) : (
+              labelRows.map((row, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input
+                    value={row.key}
+                    onChange={(e) =>
+                      setLabelRows((prev) => prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
+                    }
+                    placeholder="Key（例如 team）"
+                    className="w-40 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
+                  />
+                  <input
+                    value={row.value}
+                    onChange={(e) =>
+                      setLabelRows((prev) => prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
+                    }
+                    placeholder="Value（例如 trade-core）"
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setLabelRows((prev) => prev.filter((_, i) => i !== idx))}
+                    className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+          <button type="button" onClick={onClose} className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800">
+            取消
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !name.trim()}
+            className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
+          >
+            {saving ? "创建中..." : "创建命名空间"}
           </button>
         </div>
       </form>

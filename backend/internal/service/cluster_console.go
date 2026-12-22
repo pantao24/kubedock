@@ -206,6 +206,11 @@ func (s *KubeDockService) ListClusterNamespaces(ctx context.Context, id int64) (
 
 // CreateClusterNamespace creates a new Namespace in a live cluster (Platform Admin only).
 func (s *KubeDockService) CreateClusterNamespace(ctx context.Context, id int64, name, actor string) (*cd.NamespaceInfo, error) {
+	return s.CreateClusterNamespaceWithLabels(ctx, id, name, nil, actor)
+}
+
+// CreateClusterNamespaceWithLabels creates a new Namespace with optional custom K8s labels (Platform Admin only).
+func (s *KubeDockService) CreateClusterNamespaceWithLabels(ctx context.Context, id int64, name string, extraLabels map[string]string, actor string) (*cd.NamespaceInfo, error) {
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
@@ -219,11 +224,20 @@ func (s *KubeDockService) CreateClusterNamespace(ctx context.Context, id int64, 
 		return nil, err
 	}
 
+	labels := map[string]string{
+		"kubedock.io/created-by": actorName,
+	}
+	for k, v := range extraLabels {
+		kk := strings.TrimSpace(k)
+		vv := strings.TrimSpace(v)
+		if kk != "" && vv != "" && kk != "kubedock.io/created-by" {
+			labels[kk] = vv
+		}
+	}
+
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	created, err := d.CreateNamespace(qctx, name, map[string]string{
-		"kubedock.io/created-by": actorName,
-	})
+	created, err := d.CreateNamespace(qctx, name, labels)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {

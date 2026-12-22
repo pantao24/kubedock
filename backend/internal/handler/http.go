@@ -422,13 +422,14 @@ func (s *Server) handleClusterCreateNamespace(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req struct {
-		Name string `json:"name"`
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	created, err := s.svc.CreateClusterNamespace(r.Context(), id, req.Name, principal(r).Username)
+	created, err := s.svc.CreateClusterNamespaceWithLabels(r.Context(), id, req.Name, req.Labels, principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
