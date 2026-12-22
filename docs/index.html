@@ -1,0 +1,1221 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KubeDock — 面向中小企业的 Kubernetes 原生 CI/CD 与集群运维平台</title>
+  <meta name="description" content="KubeDock 是一款基于 Go、Next.js 与 Kubernetes client-go 构建的开源 CI/CD 与多集群运维控制平面，集成 DAG 流水线、Rootless Kaniko、多策略发布回滚、双向漂移纠偏、实时日志流、Web 终端与企业级组织权限治理。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-canvas: #060b18;
+      --bg-surface: rgba(15, 22, 41, 0.78);
+      --bg-surface-solid: #0f1629;
+      --bg-elevated: rgba(20, 30, 56, 0.85);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(56, 189, 248, 0.35);
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #3b82f6;
+      --cyan: #0ea5e9;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --code-bg: #070c1a;
+      --shadow-card: 0 20px 50px -24px rgba(2, 6, 23, 0.85);
+      --aurora-1: rgba(37, 99, 235, 0.22);
+      --aurora-2: rgba(14, 165, 233, 0.16);
+    }
+
+    html[data-theme="light"] {
+      --bg-canvas: #f4f8ff;
+      --bg-surface: rgba(255, 255, 255, 0.86);
+      --bg-surface-solid: #ffffff;
+      --bg-elevated: #ffffff;
+      --border: rgba(15, 23, 42, 0.1);
+      --border-strong: rgba(37, 99, 235, 0.35);
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --cyan: #0284c7;
+      --emerald: #059669;
+      --amber: #d97706;
+      --code-bg: #0b1120;
+      --shadow-card: 0 18px 42px -24px rgba(15, 23, 42, 0.16);
+      --aurora-1: rgba(37, 99, 235, 0.1);
+      --aurora-2: rgba(14, 165, 233, 0.09);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      line-height: 1.6;
+      overflow-x: hidden;
+      background-image:
+        radial-gradient(ellipse 70% 45% at 20% -5%, var(--aurora-1), transparent 65%),
+        radial-gradient(ellipse 60% 40% at 85% 5%, var(--aurora-2), transparent 65%);
+      background-attachment: fixed;
+    }
+
+    code, pre, .mono {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Sticky Glass Navbar */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: color-mix(in srgb, var(--bg-canvas) 78%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.02em;
+    }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #2563eb, #0ea5e9);
+      display: grid;
+      place-items: center;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 16px;
+      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.35);
+    }
+    .brand-ver {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+    .nav-links a:hover { color: var(--text-primary); }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.2s, color 0.2s, background 0.2s;
+    }
+    .icon-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #2563eb, #0284c7);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 10px 26px -8px rgba(37, 99, 235, 0.6);
+      cursor: pointer;
+      transition: transform 0.15s, filter 0.15s;
+    }
+    .btn-primary:hover { transform: translateY(-1px); filter: brightness(1.08); }
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 10px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .btn-secondary:hover { border-color: var(--border-strong); }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 40px;
+      text-align: center;
+    }
+    .hero-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      color: #38bdf8;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 22px;
+    }
+    html[data-theme="light"] .hero-pill { color: #1d4ed8; }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.2);
+    }
+    .hero h1 {
+      font-size: clamp(28px, 4.1vw, 48px);
+      line-height: 1.18;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      max-width: 1060px;
+      margin: 0 auto 18px;
+    }
+    .gradient-text {
+      background: linear-gradient(120deg, #60a5fa, #22d3ee 55%, #34d399);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    html[data-theme="light"] .gradient-text {
+      background: linear-gradient(120deg, #1d4ed8, #0284c7 60%, #059669);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .hero p.subtitle {
+      font-size: clamp(15px, 1.8vw, 18px);
+      color: var(--text-secondary);
+      max-width: 740px;
+      margin: 0 auto 30px;
+    }
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 38px;
+    }
+    .metrics-bar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      max-width: 920px;
+      margin: 0 auto;
+    }
+    .metric-card {
+      padding: 16px 14px;
+      border-radius: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+    .metric-val {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+    .metric-lbl {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    /* Section Headings */
+    section { padding: 56px 0; }
+    .sec-head {
+      text-align: center;
+      max-width: 720px;
+      margin: 0 auto 36px;
+    }
+    .sec-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin-bottom: 8px;
+    }
+    .sec-head h2 {
+      font-size: clamp(24px, 3.2vw, 34px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 10px;
+    }
+    .sec-head p {
+      font-size: 15px;
+      color: var(--text-secondary);
+    }
+
+    /* Interactive Screenshot Showcase */
+    .showcase-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    .tab-btn {
+      padding: 8px 15px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .tab-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+    .tab-btn.active {
+      background: linear-gradient(135deg, #2563eb, #0284c7);
+      border-color: transparent;
+      color: #ffffff;
+      box-shadow: 0 8px 22px -6px rgba(37, 99, 235, 0.55);
+    }
+
+    .browser-frame {
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface-solid);
+      overflow: hidden;
+      box-shadow: var(--shadow-card);
+    }
+    .browser-chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg-surface-solid) 88%, var(--accent) 4%);
+      gap: 12px;
+    }
+    .chrome-dots {
+      display: flex;
+      gap: 7px;
+    }
+    .chrome-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--border);
+    }
+    .chrome-dots span:nth-child(1) { background: #ef4444; }
+    .chrome-dots span:nth-child(2) { background: #f59e0b; }
+    .chrome-dots span:nth-child(3) { background: #10b981; }
+    .chrome-url {
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding: 4px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg-canvas) 60%, transparent);
+    }
+    .chrome-hint {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .shot-stage {
+      position: relative;
+      cursor: zoom-in;
+      background: #070b14;
+    }
+    .shot-stage img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .shot-caption {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .shot-caption strong { color: var(--text-primary); }
+
+    /* Feature Grid */
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .feature-card {
+      padding: 24px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      backdrop-filter: blur(12px);
+      transition: transform 0.2s, border-color 0.2s;
+    }
+    .feature-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+    }
+    .feature-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 16px;
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+      color: #38bdf8;
+      border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    html[data-theme="light"] .feature-icon { color: #2563eb; }
+    .feature-card h3 {
+      font-size: 16px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .feature-card p {
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      margin-bottom: 12px;
+    }
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mini-tag {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      background: color-mix(in srgb, var(--bg-canvas) 55%, transparent);
+    }
+
+    /* Architecture Flow */
+    .arch-card {
+      padding: 28px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      box-shadow: var(--shadow-card);
+    }
+    .arch-flow {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 14px;
+      align-items: stretch;
+    }
+    .arch-node {
+      position: relative;
+      padding: 18px 14px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg-surface-solid) 85%, var(--accent) 5%);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .arch-step {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--cyan);
+      letter-spacing: 0.06em;
+    }
+    .arch-node h4 { font-size: 14px; font-weight: 700; }
+    .arch-node p { font-size: 12px; color: var(--text-secondary); }
+    .arch-pillars {
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px dashed var(--border);
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .pillar {
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg-canvas) 55%, transparent);
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+    .pillar strong { display: block; color: var(--text-primary); margin-bottom: 3px; font-size: 13px; }
+
+    /* Comparison Table */
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      box-shadow: var(--shadow-card);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      text-align: left;
+    }
+    th, td {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      background: color-mix(in srgb, var(--bg-surface-solid) 88%, var(--accent) 5%);
+    }
+    tr:last-child td { border-bottom: none; }
+    .col-hl {
+      background: color-mix(in srgb, var(--accent) 8%, transparent);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .yes { color: var(--emerald); font-weight: 600; }
+    .mid { color: var(--amber); }
+    .no { color: var(--text-muted); }
+
+    /* Quickstart */
+    .qs-box {
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      overflow: hidden;
+      box-shadow: var(--shadow-card);
+    }
+    .qs-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .qs-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+    .qs-tab {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .qs-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface-solid);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--border-strong); }
+    .qs-code {
+      background: var(--code-bg);
+      color: #e2e8f0;
+      padding: 20px 22px;
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.7;
+    }
+    .qs-note {
+      padding: 12px 18px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      border-top: 1px solid var(--border);
+    }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(2, 6, 23, 0.88);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 92vh;
+      border-radius: 14px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      box-shadow: 0 30px 90px rgba(0, 0, 0, 0.75);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 0 48px;
+      margin-top: 32px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .footer-links { display: flex; gap: 20px; }
+    .footer-links a:hover { color: var(--text-primary); }
+
+    @media (max-width: 960px) {
+      .nav-links { display: none; }
+      .metrics-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .arch-flow { grid-template-columns: 1fr; }
+      .arch-pillars { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .feature-grid { grid-template-columns: 1fr; }
+      .chrome-hint { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Sticky Topbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <span class="brand-mark">K</span>
+        <span>KubeDock</span>
+        <span class="brand-ver mono">v0.9</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#showcase" data-i18n="nav_showcase">界面实景</a>
+        <a href="#features" data-i18n="nav_features">核心能力</a>
+        <a href="#architecture" data-i18n="nav_arch">技术架构</a>
+        <a href="#compare" data-i18n="nav_compare">方案对比</a>
+        <a href="#quickstart" data-i18n="nav_quickstart">快速部署</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="langToggle" class="icon-btn" type="button" title="Switch Language">EN</button>
+        <button id="themeToggle" class="icon-btn" type="button" title="Toggle Theme">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span id="themeLabel">亮色</span>
+        </button>
+        <a class="btn-primary" style="padding:7px 14px;font-size:13px;" href="https://github.com/pantao24/kubedock" target="_blank" rel="noopener">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.69 1.25 3.35.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.95 10.95 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-pill">
+          <span class="pulse-dot"></span>
+          <span data-i18n="hero_pill">Apache-2.0 开源 · Go + Next.js + Kubernetes client-go</span>
+        </div>
+        <h1>
+          <span data-i18n="hero_title_1">面向中小企业的生产级</span><br />
+          <span class="gradient-text" data-i18n="hero_title_2">Kubernetes 原生 CI/CD 与集群运维平台</span>
+        </h1>
+        <p class="subtitle" data-i18n="hero_sub">
+          一套轻量化控制平面替代 Jenkins + ArgoCD + Lens + Excel 权限台账：原生 DAG 流水线、Rootless Kaniko 构建、蓝绿/灰度发布与秒级回滚、双向配置漂移纠偏、实时日志流与 Web 终端开箱即用。
+        </p>
+        <div class="hero-cta">
+          <a href="#quickstart" class="btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span data-i18n="cta_start">5 分钟快速部署</span>
+          </a>
+          <a href="#showcase" class="btn-secondary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+            <span data-i18n="cta_preview">查看真实界面</span>
+          </a>
+          <a href="https://github.com/pantao24/kubedock" target="_blank" rel="noopener" class="btn-secondary">
+            <span data-i18n="cta_repo">源码与文档</span> →
+          </a>
+        </div>
+
+        <div class="metrics-bar">
+          <div class="metric-card">
+            <div class="metric-val mono">Go + client-go</div>
+            <div class="metric-lbl" data-i18n="m1">零 Jenkins / 零 Agent 侵入</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val mono">xterm.js + SSE</div>
+            <div class="metric-lbl" data-i18n="m2">浏览器直连容器终端与实时日志</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val mono">Sync &amp; Adopt</div>
+            <div class="metric-lbl" data-i18n="m3">双向配置漂移巡检与一键纠偏</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val mono">RBAC + AES-256</div>
+            <div class="metric-lbl" data-i18n="m4">系统空间硬保护与全链路审计</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Real Screenshot Showcase -->
+    <section id="showcase">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-kicker">LIVE PRODUCT PREVIEW</div>
+          <h2 data-i18n="sc_title">真实运行界面预览（非原型图）</h2>
+          <p data-i18n="sc_sub">所有截图均采集自连接真实 Kubernetes 集群（client-go）与 PostgreSQL 16 的运行态控制台，点击图片可放大查看细节。</p>
+        </div>
+
+        <div class="showcase-tabs" role="tablist">
+          <button class="tab-btn active" data-shot="dashboard" type="button" data-i18n="tab_dash">集群监控大屏</button>
+          <button class="tab-btn" data-shot="terminal" type="button" data-i18n="tab_term">容器在线终端 (Exec)</button>
+          <button class="tab-btn" data-shot="logs" type="button" data-i18n="tab_logs">SSE 实时日志流</button>
+          <button class="tab-btn" data-shot="workbench" type="button" data-i18n="tab_drift">漂移巡检与资源拓扑</button>
+          <button class="tab-btn" data-shot="apps" type="button" data-i18n="tab_apps">多团队应用总览</button>
+        </div>
+
+        <div class="browser-frame">
+          <div class="browser-chrome">
+            <div class="chrome-dots"><span></span><span></span><span></span></div>
+            <div class="chrome-url mono" id="shotUrl">https://kubedock.internal/clusters/1</div>
+            <div class="chrome-hint" data-i18n="click_zoom">点击画面放大查看</div>
+          </div>
+          <div class="shot-stage" id="shotStage">
+            <img id="shotImg" src="assets/cluster-dashboard.png" alt="KubeDock Cluster Dashboard" />
+          </div>
+          <div class="shot-caption">
+            <div><strong id="shotName">K8s 集群可视化监控大屏</strong> — <span id="shotDesc">CPU / 内存 / Pod 三环水位、10s 实时采样趋势图、Top 6 命名空间资源排行、工作负载健康矩阵与节点调度控制。</span></div>
+            <span class="mono" style="font-size:11px;color:var(--emerald);">● Real Kubernetes v1.36</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section id="features">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-kicker">PRODUCTION CAPABILITIES</div>
+          <h2 data-i18n="feat_title">为什么中小企业可以直接拿它上生产？</h2>
+          <p data-i18n="feat_sub">从代码推送到集群运维的每一个高频痛点，都按生产安全标准闭环落地。</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            </div>
+            <h3 data-i18n="f1_t">K8s 原生 DAG 流水线与构建</h3>
+            <p data-i18n="f1_d">基于纯 Go DAG 引擎支持并行编排与环检测；拉起临时 K8s Job 执行 Rootless Kaniko 无特权镜像构建并推送至任意 OCI V2 镜像仓库。</p>
+            <div class="tag-row">
+              <span class="mini-tag">DAG 并行调度</span>
+              <span class="mini-tag">Rootless Kaniko</span>
+              <span class="mini-tag">Git Webhook 验签</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+            </div>
+            <h3 data-i18n="f2_t">Lens 级多集群运维与全资源 CRUD</h3>
+            <p data-i18n="f2_d">统一纳管多套 K8s 集群，支持 Deployment/Service/Ingress/ConfigMap/Secret/PVC 可视化创建、在线 YAML 编辑与输入名称二次确认防误删。</p>
+            <div class="tag-row">
+              <span class="mini-tag">YAML 模板 Apply</span>
+              <span class="mini-tag">Secret 永不回显</span>
+              <span class="mini-tag">系统空间硬保护</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            </div>
+            <h3 data-i18n="f3_t">在线容器终端 & SSE 实时日志</h3>
+            <p data-i18n="f3_d">内置 xterm.js 交互终端（自动探测 bash/sh、30s 一次性签名票据、15 分钟空闲断连、全程审计）与支持关键词高亮/崩溃前日志的 SSE 流式日志台。</p>
+            <div class="tag-row">
+              <span class="mini-tag">WebSocket SPDY</span>
+              <span class="mini-tag">30s 一次性票据</span>
+              <span class="mini-tag">崩溃前 Previous 日志</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            </div>
+            <h3 data-i18n="f4_t">双向配置漂移巡检与多策略发布</h3>
+            <p data-i18n="f4_d">实时比对平台配置与集群线上实际运行态，支持「以平台为准纠偏」与「吸收线上配置」双向对齐；支持滚动、蓝绿、灰度发布与秒级回滚。</p>
+            <div class="tag-row">
+              <span class="mini-tag">Drift Detection</span>
+              <span class="mini-tag">Blue-Green / Canary</span>
+              <span class="mini-tag">4 层资源拓扑</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            </div>
+            <h3 data-i18n="f5_t">企业组织治理与孤儿服务雷达</h3>
+            <p data-i18n="f5_d">解决研发团队合并、拆分、更名与人员离职导致的“无人认领服务”痛点：内置交接向导、孤儿巡检、P0 多人会签审批与生产封网窗口。</p>
+            <div class="tag-row">
+              <span class="mini-tag">团队合并/拆分</span>
+              <span class="mini-tag">离职批量交接</span>
+              <span class="mini-tag">P0 会签审批</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>
+            </div>
+            <h3 data-i18n="f6_t">标准环境目录与研发特性泳道</h3>
+            <p data-i18n="f6_d">运维统一定义环境标准与配额，研发按需一键启用；多需求并行开发可创建隔离 Feature Swimlane 独立部署、用完一键回收集群资源。</p>
+            <div class="tag-row">
+              <span class="mini-tag">环境差异化配额</span>
+              <span class="mini-tag">并行研发泳道</span>
+              <span class="mini-tag">AES-256-GCM 加密</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-kicker">CLEAN ARCHITECTURE</div>
+          <h2 data-i18n="arch_title">严格分层、零厂商绑定的核心架构</h2>
+          <p data-i18n="arch_sub">核心流水线与发布状态机只面向接口编程，本地零依赖可启动，生产无缝切换真实 Kubernetes 与 PostgreSQL。</p>
+        </div>
+
+        <div class="arch-card">
+          <div class="arch-flow">
+            <div class="arch-node">
+              <span class="arch-step mono">01 · TRIGGER</span>
+              <h4>Git & Webhook</h4>
+              <p>GitHub / GitLab / Gitea 签名校验、幂等去重或控制台一键触发</p>
+            </div>
+            <div class="arch-node">
+              <span class="arch-step mono">02 · ENGINE</span>
+              <h4>DAG 编排调度器</h4>
+              <p>环检测、拓扑分层并行、环境串行锁与 P0 会签审批门禁</p>
+            </div>
+            <div class="arch-node">
+              <span class="arch-step mono">03 · BUILD</span>
+              <h4>K8s Job + Kaniko</h4>
+              <p>无 Docker Daemon 风险的 Rootless 镜像构建，自动回收临时 Job</p>
+            </div>
+            <div class="arch-node">
+              <span class="arch-step mono">04 · ARTIFACT</span>
+              <h4>OCI V2 镜像仓库</h4>
+              <p>Harbor / ACR / GHCR / 私有仓统一适配与 Digest 溯源</p>
+            </div>
+            <div class="arch-node">
+              <span class="arch-step mono">05 · RUNTIME</span>
+              <h4>Multi-Cluster CD</h4>
+              <p>多策略发布、双向漂移纠偏、SSE 实时日志与 SPDY Web 终端</p>
+            </div>
+          </div>
+
+          <div class="arch-pillars">
+            <div class="pillar">
+              <strong>Go 1.25 后端控制平面</strong>
+              纯标准库 HTTP + <code>client-go</code> + <code>pgx/v5</code>，单二进制常驻内存 &lt; 60MB，全量开启 <code>-race</code> 竞态测试守护。
+            </div>
+            <div class="pillar">
+              <strong>Next.js 15 现代控制台</strong>
+              React 19 + Tailwind CSS v4 + Recharts + xterm.js，Modern Cloud Glass 暗/亮双主题，全同源代理与严格会话隔离。
+            </div>
+            <div class="pillar">
+              <strong>纵深生产安全模型</strong>
+              Bcrypt 会话登录、AES-256-GCM 静态凭据加密、系统命名空间硬拦截、Secret 审计零泄露、Webhook SSRF 出站防护。
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison -->
+    <section id="compare">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-kicker">COMPARISON</div>
+          <h2 data-i18n="cmp_title">对比传统拼装方案</h2>
+          <p data-i18n="cmp_sub">中小团队不需要维护四五个割裂的工具链，也不需要为重型商业 PaaS 付费。</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>能力维度</th>
+                <th class="col-hl">KubeDock（本项目）</th>
+                <th>Jenkins + 脚本</th>
+                <th>ArgoCD + Lens</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>开箱即用学习成本</td>
+                <td class="col-hl yes">✓ 极低（全中文运维诊断 + 表单向导）</td>
+                <td class="no">高（插件冲突 + Groovy 脚本维护）</td>
+                <td class="mid">中（需维护 GitOps 仓库 + 客户端分发）</td>
+              </tr>
+              <tr>
+                <td>CI 构建 + CD 发布一体化</td>
+                <td class="col-hl yes">✓ 原生 DAG + Kaniko + 多策略发布</td>
+                <td class="mid">偏 CI，K8s 蓝绿/灰度需自写脚本</td>
+                <td class="no">仅 CD，仍需另建 CI 系统</td>
+              </tr>
+              <tr>
+                <td>线上配置漂移巡检</td>
+                <td class="col-hl yes">✓ 双向同步（以平台为准 / 吸收线上）</td>
+                <td class="no">不支持</td>
+                <td class="yes">✓ 单向 GitOps 同步</td>
+              </tr>
+              <tr>
+                <td>浏览器 Web 终端 & 实时日志</td>
+                <td class="col-hl yes">✓ 内置 xterm.js + 一次性票据 + 全审计</td>
+                <td class="no">不支持</td>
+                <td class="mid">Lens 为桌面端，难以统一审计权限</td>
+              </tr>
+              <tr>
+                <td>组织治理 / 离职交接 / 会签审批</td>
+                <td class="col-hl yes">✓ 原生支持部门/团队合并拆分与孤儿雷达</td>
+                <td class="no">缺失</td>
+                <td class="no">缺失（需外挂工单系统）</td>
+              </tr>
+              <tr>
+                <td>资源占用与硬件门槛</td>
+                <td class="col-hl yes">✓ 极轻（2C4G 即可连 K3s 全栈运行）</td>
+                <td class="no">重（JVM 常驻内存高）</td>
+                <td class="mid">中等（多组件常驻）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quickstart -->
+    <section id="quickstart">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-kicker">5-MINUTE QUICKSTART</div>
+          <h2 data-i18n="qs_title">5 分钟本地体验或上线部署</h2>
+          <p data-i18n="qs_sub">支持零 Kubernetes 离线演示、Docker Compose 一键全栈以及 Kubernetes Helm 生产级部署。</p>
+        </div>
+
+        <div class="qs-box">
+          <div class="qs-head">
+            <div class="qs-tabs">
+              <button class="qs-tab active" data-qs="compose" type="button">Docker Compose（推荐体验）</button>
+              <button class="qs-tab" data-qs="helm" type="button">Kubernetes / K3s Helm（生产）</button>
+              <button class="qs-tab" data-qs="local" type="button">本地源码启动（零 K8s）</button>
+            </div>
+            <button id="copyCodeBtn" class="copy-btn" type="button">复制命令</button>
+          </div>
+          <pre class="qs-code"><code id="qsCode">git clone https://github.com/pantao24/kubedock.git
+cd kubedock
+POSTGRES_PASSWORD=change-me docker compose up -d --build
+
+# 浏览器打开控制台：http://localhost:3000
+# Go API 服务端口：:8080  |  本地 OCI 镜像仓库：:5001</code></pre>
+          <div class="qs-note" id="qsNote">
+            提示：Compose 与本地开发默认启用演示认证方便快速体验；公网或企业生产环境请按 Helm 方式关闭演示认证并配置高熵 <code>KUBEDOCK_SECRET_KEY</code>。
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="brand" style="font-size:15px;">
+        <span class="brand-mark" style="width:26px;height:26px;font-size:13px;">K</span>
+        <span>KubeDock</span>
+        <span style="font-weight:400;color:var(--text-muted);">· Apache-2.0 Open Source</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/pantao24/kubedock" target="_blank" rel="noopener">GitHub 仓库</a>
+        <a href="https://github.com/pantao24/kubedock/blob/main/README_ZH.md" target="_blank" rel="noopener">中文文档</a>
+        <a href="https://github.com/pantao24/kubedock/blob/main/README.md" target="_blank" rel="noopener">English Docs</a>
+        <a href="https://github.com/pantao24/kubedock/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">贡献指南</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <img id="lightboxImg" src="" alt="Enlarged Preview" />
+  </div>
+
+  <script>
+    const SHOTS = {
+      dashboard: {
+        img: "assets/cluster-dashboard.png",
+        url: "https://kubedock.internal/clusters/1",
+        zh: { name: "K8s 集群可视化监控大屏", desc: "CPU / 内存 / Pod 三环水位、10s 实时采样趋势图、Top 6 命名空间资源排行、工作负载健康矩阵与节点调度控制。" },
+        en: { name: "Cluster Telemetry Dashboard", desc: "Real-time CPU/Memory/Pod capacity donuts, 10s live area trends, Top 6 namespace usage ranking, and workload health matrix." }
+      },
+      terminal: {
+        img: "assets/pod-exec-terminal.png",
+        url: "https://kubedock.internal/clusters/1?tab=workloads&drawer=terminal",
+        zh: { name: "容器在线终端（Web Exec Shell）", desc: "内置 xterm.js 终端，自动探测 bash/sh、30s 一次性签名票据鉴权、全屏自适应缩放、15 分钟空闲自动回收并写入审计日志。" },
+        en: { name: "Interactive Web Exec Terminal", desc: "Built-in xterm.js terminal over WebSocket SPDY with auto bash/sh fallback, 30s single-use signed ticket, and full session auditing." }
+      },
+      logs: {
+        img: "assets/pod-live-logs.png",
+        url: "https://kubedock.internal/clusters/1?tab=workloads&drawer=logs",
+        zh: { name: "SSE 实时流式日志控制台", desc: "支持多容器切换、实时跟踪/暂停、时间戳、上一次崩溃前日志（Previous）、关键词过滤高亮、自动滚底与一键下载 .log。" },
+        en: { name: "Live SSE Streaming Pod Logs", desc: "Follow live container stdout over SSE with container switcher, timestamps, previous crash logs, keyword highlighting, and .log download." }
+      },
+      workbench: {
+        img: "assets/app-workbench.png",
+        url: "https://kubedock.internal/apps/order-api",
+        zh: { name: "应用工作台：双向配置漂移巡检与 4 层拓扑", desc: "实时比对平台配置与集群线上状态（OutOfSync），支持「一键同步纠偏」与「吸收线上配置」，下钻查看 Ingress → Service → Deployment → Pod 拓扑。" },
+        en: { name: "App Workbench: Drift Detection & 4-Layer Topology", desc: "Detects live K8s OutOfSync drift with bidirectional Sync & Adopt controls plus interactive Ingress → Service → Deployment → Pod topology." }
+      },
+      apps: {
+        img: "assets/apps-overview.png",
+        url: "https://kubedock.internal/apps",
+        zh: { name: "企业级应用总览与组织治理", desc: "按部门、小组、项目与核心等级（P0/P1/P2）多维筛选，一眼掌握主备负责人、协责团队与各环境发布策略及副本状态。" },
+        en: { name: "Enterprise Apps & Organization Governance", desc: "Filter services by department, team, project, and P0/P1/P2 tier with clear primary/backup ownership and live multi-env deployment status." }
+      }
+    };
+
+    const QS = {
+      compose: {
+        code: `git clone https://github.com/pantao24/kubedock.git
+cd kubedock
+POSTGRES_PASSWORD=change-me docker compose up -d --build
+
+# 浏览器打开控制台：http://localhost:3000
+# Go API 服务端口：:8080  |  本地 OCI 镜像仓库：:5001`,
+        note: "提示：Compose 与本地开发默认启用演示认证方便快速体验；公网或企业生产环境请按 Helm 方式关闭演示认证并配置高熵 KUBEDOCK_SECRET_KEY。"
+      },
+      helm: {
+        code: `# 1. 创建命名空间并生成严格认证 Secret（AES-256 密钥 + bcrypt 密码哈希）
+kubectl create namespace kubedock
+umask 077
+openssl rand -hex 32 | tr -d '\\n' > secret-key
+htpasswd -nBC 12 zhangwei | python3 -c 'import json,sys; print(json.dumps(dict([sys.stdin.read().strip().split(":", 1)])))' > password-hashes
+kubectl -n kubedock create secret generic kubedock-auth \\
+  --from-file=secret-key --from-file=password-hashes
+
+# 2. 使用 Helm 一键部署到 Kubernetes / K3s 集群
+helm install kubedock ./deploy/helm/kubedock \\
+  --namespace kubedock \\
+  --set postgresql.password='replace-with-strong-password'`,
+        note: "Helm Chart 默认开启严格生产认证模式，并内置 ServiceAccount RBAC、PostgreSQL StatefulSet 与 Ingress 模板。"
+      },
+      local: {
+        code: `git clone https://github.com/pantao24/kubedock.git
+cd kubedock
+
+# 同时启动 Go 后端 (:8080) 与 Next.js 前端 (:3000)
+# 自动探测本机 OrbStack / Docker Desktop K8s；无 K8s 时自动进入 Mock 演示模式
+make dev`,
+        note: "环境要求：Go 1.25+、Node.js 22+、pnpm。无需任何外部组件即可在 30 秒内跑通完整 UI 与流水线演示。"
+      }
+    };
+
+    const I18N = {
+      en: {
+        nav_showcase: "Preview",
+        nav_features: "Capabilities",
+        nav_arch: "Architecture",
+        nav_compare: "Compare",
+        nav_quickstart: "Quickstart",
+        hero_pill: "Apache-2.0 Open Source · Go + Next.js + Kubernetes client-go",
+        hero_title_1: "Production-Grade Open Source",
+        hero_title_2: "Kubernetes-Native CI/CD & Cluster Console",
+        hero_sub: "Replace fragmented Jenkins, ArgoCD, Lens, and permission spreadsheets with one clean control plane: DAG pipelines, Rootless Kaniko builds, Blue-Green/Canary rollouts, bidirectional drift reconciliation, live SSE logs, and audited Web Exec terminals.",
+        cta_start: "5-Min Quickstart",
+        cta_preview: "Live UI Preview",
+        cta_repo: "GitHub Repo",
+        m1: "Zero Jenkins / Zero Agent Lock-in",
+        m2: "Browser Web Exec & Live SSE Logs",
+        m3: "Bidirectional Drift Sync & Adopt",
+        m4: "Protected System NS & Full Audit",
+        sc_title: "Live Product Screenshots",
+        sc_sub: "Captured directly from KubeDock running against a real Kubernetes cluster and PostgreSQL 16. Click any screenshot to zoom.",
+        tab_dash: "Cluster Dashboard",
+        tab_term: "Web Exec Terminal",
+        tab_logs: "Live SSE Logs",
+        tab_drift: "Drift & Topology",
+        tab_apps: "Apps & Governance",
+        click_zoom: "Click image to zoom",
+        feat_title: "Built for SME Production Environments",
+        feat_sub: "Every high-frequency delivery and cluster operations workflow ships with enterprise guardrails.",
+        f1_t: "K8s-Native DAG Pipelines & Builds",
+        f1_d: "Pure Go DAG engine with cycle detection and parallel stages; runs ephemeral Rootless Kaniko Jobs pushing directly to any OCI V2 registry.",
+        f2_t: "Lens-Style Multi-Cluster Operations",
+        f2_d: "Visual telemetry, YAML template apply, structured ConfigMap/Secret/PVC CRUD, typed-name delete confirmation, and kube-system write protection.",
+        f3_t: "Audited Web Terminal & Live Logs",
+        f3_d: "Embedded xterm.js WebSocket SPDY shell with 30s single-use ticket, auto bash/sh fallback, 15m idle timeout, and SSE streaming log console.",
+        f4_t: "Bidirectional Drift & Multi-Strategy CD",
+        f4_d: "Detect live OutOfSync drift and reconcile either way (Sync from platform or Adopt live config), plus Rolling, Blue-Green, Canary, and instant rollback.",
+        f5_t: "Org Governance & Orphan Radar",
+        f5_d: "Handle team merges, splits, renames, and member offboarding cleanly with handover wizards, orphan service detection, and P0 multi-approver gates.",
+        f6_t: "Env Catalog & Feature Swimlanes",
+        f6_d: "SRE-managed environment standards with per-env quotas, isolated parallel dev swimlanes, and signed GitHub/GitLab/Gitea webhooks.",
+        arch_title: "Strict Engine Boundaries, Zero Vendor Lock-In",
+        arch_sub: "Core orchestration speaks only to clean interfaces—run locally with zero K8s or connect production clusters seamlessly.",
+        cmp_title: "How KubeDock Compares",
+        cmp_sub: "Purpose-built for growing engineering teams who want production rigor without maintaining five separate tools.",
+        qs_title: "Up and Running in 5 Minutes",
+        qs_sub: "Start locally without K8s, spin up Docker Compose, or deploy production-hardened via Helm."
+      }
+    };
+
+    // Save initial Chinese texts for seamless round-trip toggling
+    const ZH_TEXTS = {};
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      ZH_TEXTS[el.dataset.i18n] = el.textContent;
+    });
+
+    let currentLang = "zh";
+    let currentShot = "dashboard";
+
+    function renderShot(key) {
+      currentShot = key;
+      const item = SHOTS[key];
+      document.getElementById("shotImg").src = item.img;
+      document.getElementById("shotUrl").textContent = item.url;
+      document.getElementById("shotName").textContent = item[currentLang].name;
+      document.getElementById("shotDesc").textContent = item[currentLang].desc;
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.shot === key);
+      });
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => renderShot(btn.dataset.shot));
+    });
+
+    // Quickstart tabs + copy
+    document.querySelectorAll(".qs-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.qs;
+        document.querySelectorAll(".qs-tab").forEach((b) => b.classList.toggle("active", b === btn));
+        document.getElementById("qsCode").textContent = QS[key].code;
+        document.getElementById("qsNote").textContent = QS[key].note;
+      });
+    });
+
+    document.getElementById("copyCodeBtn").addEventListener("click", async () => {
+      const text = document.getElementById("qsCode").textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        const btn = document.getElementById("copyCodeBtn");
+        btn.textContent = currentLang === "zh" ? "已复制 ✓" : "Copied ✓";
+        setTimeout(() => { btn.textContent = currentLang === "zh" ? "复制命令" : "Copy"; }, 1800);
+      } catch {}
+    });
+
+    // Theme switch
+    const html = document.documentElement;
+    document.getElementById("themeToggle").addEventListener("click", () => {
+      const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      html.setAttribute("data-theme", next);
+      document.getElementById("themeLabel").textContent =
+        next === "dark" ? (currentLang === "zh" ? "亮色" : "Light") : (currentLang === "zh" ? "暗色" : "Dark");
+    });
+
+    // Language switch
+    document.getElementById("langToggle").addEventListener("click", () => {
+      currentLang = currentLang === "zh" ? "en" : "zh";
+      document.getElementById("langToggle").textContent = currentLang === "zh" ? "EN" : "中文";
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const k = el.dataset.i18n;
+        el.textContent = currentLang === "zh" ? ZH_TEXTS[k] : (I18N.en[k] || ZH_TEXTS[k]);
+      });
+      const isDark = html.getAttribute("data-theme") === "dark";
+      document.getElementById("themeLabel").textContent =
+        isDark ? (currentLang === "zh" ? "亮色" : "Light") : (currentLang === "zh" ? "暗色" : "Dark");
+      document.getElementById("copyCodeBtn").textContent = currentLang === "zh" ? "复制命令" : "Copy";
+      renderShot(currentShot);
+    });
+
+    // Lightbox zoom
+    const lb = document.getElementById("lightbox");
+    const lbImg = document.getElementById("lightboxImg");
+    document.getElementById("shotStage").addEventListener("click", () => {
+      lbImg.src = document.getElementById("shotImg").src;
+      lb.classList.add("open");
+    });
+    lb.addEventListener("click", () => lb.classList.remove("open"));
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") lb.classList.remove("open");
+    });
+  </script>
+</body>
+</html>

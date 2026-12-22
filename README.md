@@ -1,31 +1,56 @@
+<div align="center">
+
 # KubeDock
 
-KubeDock is an open-source, Kubernetes-native CI/CD control plane built with Go and Next.js.
+**Production-Grade, Open-Source Kubernetes-Native CI/CD & Multi-Cluster Operations Platform**
 
-[中文文档](README_ZH.md) · [Contributing](CONTRIBUTING.md)
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![Next.js](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![Kubernetes](https://img.shields.io/badge/Kubernetes-client--go-326CE5?style=flat-square&logo=kubernetes&logoColor=white)](https://kubernetes.io/)
+[![License](https://img.shields.io/badge/License-Apache--2.0-10B981?style=flat-square)](LICENSE)
+
+[**Live Product Showcase**](https://pantao24.github.io/kubedock/) · [**中文文档**](README_ZH.md) · [**Contributing**](CONTRIBUTING.md)
+
+</div>
+
+---
+
+KubeDock is an open-source, Kubernetes-native CI/CD and cluster operations control plane built with **Go, Next.js, PostgreSQL, and `client-go`**. Designed for small-to-medium engineering organizations, it unifies pipelines, deployments, drift reconciliation, cluster CRUD, live logs, Web Exec terminals, and team governance into one lightweight, audited platform.
+
+## Product Screenshots
+
+> Captured directly from a live KubeDock instance connected to Kubernetes (`client-go`) and PostgreSQL 16.
+
+| Cluster Telemetry Dashboard | Interactive Web Exec Shell (`xterm.js`) |
+| :---: | :---: |
+| ![Cluster Dashboard](docs/assets/cluster-dashboard.png) | ![Pod Web Exec Terminal](docs/assets/pod-exec-terminal.png) |
+| **Live SSE Pod Log Streaming** | **Bidirectional Drift Detection & 4-Layer Topology** |
+| ![Pod Live Logs](docs/assets/pod-live-logs.png) | ![App Drift & Topology](docs/assets/app-workbench.png) |
 
 ## Capabilities
 
-- Pure Kubernetes native CI/CD using ephemeral Jobs and direct `client-go` deployments.
-- DAG pipeline engine with parallel scheduling and live SSE logs.
-- Rootless Kaniko builds and OCI V2 registry integration.
-- Rolling, Blue-Green, and Canary releases with rollback.
-- GitHub, GitLab, and Gitea signed push webhooks.
-- Organization and team governance: rename, merge, split, handover, and orphan radar.
-- SRE environment catalog and feature swimlanes.
-- Responsive console with light and dark themes.
+- **Kubernetes-Native CI/CD**: Pure Go DAG engine with cycle detection and parallel stages, ephemeral K8s Jobs for rootless Kaniko builds, and OCI V2 registry integration.
+- **Multi-Strategy CD & Instant Rollback**: Rolling, Blue-Green, and Canary traffic-isolated rollouts with per-environment serialization locks and emergency rollback.
+- **Lens-Style Multi-Cluster Operations**: Visual CPU/Memory/Pod telemetry, YAML template Apply, structured ConfigMap/Secret/PVC CRUD, online YAML editing, typed-name delete confirmation, and `kube-system` write guardrails.
+- **Audited Web Exec Shell & Live SSE Logs**: Embedded `xterm.js` over WebSocket SPDY with 30s single-use tickets, auto `bash`/`sh` fallback, 15m idle disconnect, and live SSE streaming logs (container switcher, timestamps, previous crash logs, keyword highlight, `.log` download).
+- **Bidirectional Drift Reconciliation**: Detect live `OutOfSync` differences and reconcile either from platform config (**Sync**) or adopt live cluster state (**Adopt**), paired with an `Ingress → Service → Deployment → Pod` topology view.
+- **Enterprise Org Governance**: Department/team rename, merge, split, offboarding handover wizard, orphan service radar, P0 multi-approver release gates, freeze windows, and full audit logs.
+- **Git Webhooks & Feature Swimlanes**: Signed GitHub/GitLab/Gitea push webhooks, SRE environment catalog with per-env quotas, and isolated parallel development swimlanes.
+
+## Architecture
 
 ```mermaid
 flowchart LR
-  Git[Git push webhook] --> API[Go API and governance]
+  Git[Git push webhook] --> API[Go control plane & RBAC/audit]
   API --> DAG[DAG scheduler]
   DAG --> Jobs[Kubernetes CI Jobs]
   Jobs --> Kaniko[Rootless Kaniko]
   Kaniko --> OCI[OCI V2 registry]
   OCI --> CD[Rolling / Blue-Green / Canary]
-  CD --> K8s[Kubernetes workloads]
-  API --> SSE[Live SSE logs]
-  UI[Next.js console] <--> API
+  CD --> K8s[Multi-cluster Kubernetes]
+  K8s <--> Ops[Drift sync / SSE live logs / SPDY Web Exec]
+  UI[Next.js 15 console] <--> API
+  UI <--> Ops
 ```
 
 ## Quickstart
@@ -64,7 +89,7 @@ For production, configure a managed PostgreSQL DSN/Secret, TLS ingress, image re
 
 ## Development and checks
 
-Requires Go 1.25+, Node.js 22, pnpm, and optionally Docker, Helm, and Kubernetes.
+Requires Go 1.25+, Node.js 22+, pnpm, and optionally Docker, Helm, and Kubernetes.
 
 ```sh
 make test

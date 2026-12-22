@@ -1,31 +1,70 @@
+<div align="center">
+
 # KubeDock
 
-KubeDock 是基于 Go、Next.js 与 Kubernetes 的开源 CI/CD 控制平面。
+**面向中小企业的开源 Kubernetes 原生 CI/CD 与多集群运维控制平面**
 
-[English](README.md) · [贡献指南](CONTRIBUTING.md)
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![Next.js](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![Kubernetes](https://img.shields.io/badge/Kubernetes-client--go-326CE5?style=flat-square&logo=kubernetes&logoColor=white)](https://kubernetes.io/)
+[![License](https://img.shields.io/badge/License-Apache--2.0-10B981?style=flat-square)](LICENSE)
 
-## 功能
+[**项目官网介绍页**](https://pantao24.github.io/kubedock/) · [**English README**](README.md) · [**贡献指南**](CONTRIBUTING.md)
 
-- Kubernetes 原生 CI/CD：通过临时 Job 执行任务，并使用 `client-go` 部署。
-- DAG 流水线引擎：并行调度、实时 SSE 日志。
-- Rootless Kaniko 镜像构建与 OCI V2 Registry 集成。
-- Rolling、Blue-Green、Canary 发布和快速回滚。
-- GitHub、GitLab、Gitea 签名 Push Webhook。
-- 组织与团队治理：重命名、合并、拆分、交接和孤儿服务雷达。
-- SRE 环境目录与 Feature Swimlane。
-- 支持浅色和深色主题的管理控制台。
+</div>
+
+---
+
+KubeDock 基于 **Go + Next.js + PostgreSQL + Kubernetes `client-go`** 构建，目标是用一套轻量化、可审计、开箱即用的控制平面，替代中小团队常见但维护成本高昂的「Jenkins + ArgoCD + Lens + Excel 权限表」拼装体系。
+
+## 真实界面预览
+
+> 以下截图均来自连接真实 Kubernetes 集群（`client-go`）与 PostgreSQL 16 的运行态界面。
+
+| 集群可视化监控大屏 | 容器在线终端（Web Exec Shell） |
+| :---: | :---: |
+| ![Cluster Dashboard](docs/assets/cluster-dashboard.png) | ![Pod Web Exec Terminal](docs/assets/pod-exec-terminal.png) |
+| **SSE 实时流式日志控制台** | **双向配置漂移巡检与 4 层资源拓扑** |
+| ![Pod Live Logs](docs/assets/pod-live-logs.png) | ![App Drift & Topology](docs/assets/app-workbench.png) |
+
+## 核心能力
+
+### 1. Kubernetes 原生 CI/CD 引擎
+- **DAG 并行流水线**：纯 Go 实现环检测、拓扑分层并行调度与实时 SSE 步骤日志。
+- **Rootless Kaniko 镜像构建**：通过临时 K8s Job 执行无特权镜像构建并推送至任意 OCI V2 镜像仓库（Harbor / ACR / GHCR / 本地仓库）。
+- **多策略发布与秒级回滚**：内置 Rolling、Blue-Green、Canary 流量隔离发布、环境串行锁与紧急回滚。
+- **Git Webhook 自动化**：支持 GitHub / GitLab / Gitea 签名验签、幂等去重与模拟推送演练。
+
+### 2. Lens + KubeSphere 级多集群运维控制台
+- **可视化监控大屏**：CPU / 内存 / Pod 三环容量水位、10s 实时采样趋势图、Top 6 命名空间排行与 6 类工作负载健康矩阵。
+- **全资源生产级 CRUD**：支持 YAML 模板 Apply（Deployment / Service / Ingress / ConfigMap / Secret / PVC）、结构化表单创建、抽屉内在线 YAML/键值编辑。
+- **容器在线终端（Web Exec Shell）**：内置 `xterm.js` + WebSocket SPDY 桥接，自动探测 `bash/sh`，采用 **30s 一次性签名票据鉴权**、**15 分钟空闲自动断连**与全会话审计。
+- **实时流式日志（Follow SSE）**：支持多容器切换、实时跟踪/暂停、时间戳、查看崩溃前日志（`Previous`）、关键词过滤高亮与一键下载 `.log`。
+- **防误删与系统保护**：删除业务资源需**手工输入完整资源名**确认；前后端双重禁止对 `kube-system` / `kube-public` / `kube-node-lease` 与 `default/kubernetes` 的写/删/Exec 操作；Secret 永不回显明文、审计日志零泄露。
+
+### 3. 双向配置漂移巡检（Drift Detection）
+- 实时比对平台期望配置与线上 K8s 实际运行态，识别镜像、副本、CPU/内存配额、端口与 Ingress 漂移（`Synced` / `OutOfSync` / `Missing`）。
+- 同时支持 **「一键同步纠偏（以平台为准）」** 与 **「吸收线上配置（以线上为准）」** 双向对齐，并展示 `Ingress → Service → Deployment → Pod` 实时资源拓扑。
+
+### 4. 中小企业组织与发布治理
+- **组织架构解耦**：支持部门/小组重命名、团队合并、小组拆分、成员离职批量交接与 **孤儿服务巡检雷达**。
+- **安全与合规门禁**：P0 核心应用多人会签审批、全局封网窗口、AES-256-GCM 静态凭据加密与全链路操作审计。
+- **SRE 环境目录与研发特性泳道**：运维统一管理标准环境与配额，研发按需启用环境或创建隔离 Feature Swimlane 并行联调。
+
+## 架构概览
 
 ```mermaid
 flowchart LR
-  Git[Git Push Webhook] --> API[Go API 与治理]
+  Git[Git Push Webhook] --> API[Go 控制平面 & RBAC/审计]
   API --> DAG[DAG 调度器]
   DAG --> Jobs[Kubernetes CI Jobs]
   Jobs --> Kaniko[Rootless Kaniko]
   Kaniko --> OCI[OCI V2 Registry]
-  OCI --> CD[多策略发布与回滚]
-  CD --> K8s[Kubernetes 工作负载]
-  API --> SSE[实时 SSE 日志]
-  UI[Next.js 控制台] <--> API
+  OCI --> CD[Rolling / Blue-Green / Canary]
+  CD --> K8s[Multi-Cluster Kubernetes]
+  K8s <--> Ops[漂移纠偏 / SSE 实时日志 / SPDY Web 终端]
+  UI[Next.js 15 控制台] <--> API
+  UI <--> Ops
 ```
 
 ## 快速开始
@@ -46,7 +85,7 @@ POSTGRES_PASSWORD=change-me docker compose up --build
 
 访问 http://localhost:3000；API 位于 :8080，Registry 位于 :5001。
 
-### 登录与密钥
+### 登录与密钥（生产安全基线）
 
 - 本地和 Compose 默认 `KUBEDOCK_DEMO_AUTH=true`。演示账号可以仅凭用户名登录，也可以通过 `X-KubeDock-User` 切换到任一在职账号，包括平台管理员。请勿将演示端口暴露到公网。
 - 生产环境设置 `KUBEDOCK_DEMO_AUTH=false`，通过 `KUBEDOCK_PASSWORD_HASHES` 提供从成员用户名到 bcrypt 哈希的 JSON 对象。只有哈希和在职账号都存在时才能登录。新增账号或修改密码后更新配置并重启后端。移除成员时同步移除对应的哈希，防止用户名复用。
@@ -84,7 +123,7 @@ helm install kubedock ./deploy/helm/kubedock \
 
 ## 开发验证
 
-需要 Go 1.25+、Node.js 22、pnpm；Docker、Helm 和 Kubernetes 按需安装。
+需要 Go 1.25+、Node.js 22+、pnpm；Docker、Helm 和 Kubernetes 按需安装。
 
 ```sh
 make test
