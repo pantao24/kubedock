@@ -595,7 +595,7 @@ export default function ClusterDetailPage() {
                   usedText={formatBytes(ov.memory_requested_bytes)}
                   totalText={formatBytes(ov.memory_allocatable_bytes)}
                   subText={`上限 ${formatBytes(ov.memory_limit_bytes)}`}
-                  tone="emerald"
+                  tone="cyan"
                   icon={<HardDrive className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />}
                 />
 

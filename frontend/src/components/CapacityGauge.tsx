@@ -8,12 +8,13 @@ interface CapacityGaugeProps {
   usedText: string;
   totalText: string;
   subText?: string;
-  tone?: "accent" | "emerald" | "amber" | "rose";
+  tone?: "accent" | "cyan" | "emerald" | "amber" | "rose";
   icon?: React.ReactNode;
 }
 
 const TONE_STROKE: Record<NonNullable<CapacityGaugeProps["tone"]>, string> = {
   accent: "var(--kd-accent)",
+  cyan: "var(--kd-cyan-500)",
   emerald: "#22c55e",
   amber: "#f59e0b",
   rose: "#ef4444",

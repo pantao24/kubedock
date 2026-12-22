@@ -1,8 +1,8 @@
 # KubeDock Design System — Master Specification (`MASTER.md`)
 
 > **Source of Truth**: Generated with `ui-ux-pro-max` + `design-system` three-layer token architecture.
-> **Aesthetic Direction**: **Precision Engineering (Swiss Minimal + Linear Evolved)**
-> **Design Dials**: Density `8/10` (Dense Ops Dashboard) · Motion `3/10` (Subtle `150–200ms`) · Dual Theme (`Dark` default + `Light` pure paper, both WCAG AA `≥ 4.5:1`)
+> **Aesthetic Direction**: **Modern Cloud Glass (现代云原生微玻璃风 · Cloud Glass + Royal Blue)**
+> **Design Dials**: Density `8/10` (Dense Ops Dashboard) · Motion `3/10` (Subtle `150–200ms`) · Dual Theme (`Dark Aurora Glass` + `Light Airy Sky Glass`, both WCAG AA `≥ 4.5:1`)
 
 ---
 
@@ -11,68 +11,39 @@
 ### Layer 1: Primitives
 | Token | Value | Role |
 |---|---|---|
-| `--kd-carbon-950` | `#08090a` | Dark canvas |
-| `--kd-carbon-925` | `#0c0d10` | Dark sidebar rail |
-| `--kd-carbon-900` | `#111216` | Dark surface card |
-| `--kd-carbon-850` | `#16181e` | Dark elevated / input |
-| `--kd-carbon-800` | `#1d2028` | Dark subtle pill / hover |
-| `--kd-paper-50` | `#f8f9fb` | Light canvas |
-| `--kd-paper-100` | `#f2f4f7` | Light sidebar rail |
-| `--kd-paper-0` | `#ffffff` | Light surface card |
-| `--kd-paper-150` | `#eef0f5` | Light subtle pill |
-| `--kd-indigo-500` | `#5e6ad2` | Brand primary (dark) |
-| `--kd-indigo-400` | `#7480e8` | Brand primary hover (dark) |
-| `--kd-indigo-600` | `#4f46e5` | Brand primary (light) |
-| `--kd-indigo-700` | `#4338ca` | Brand primary hover (light) |
+| `--kd-navy-950` | `#081022` | Dark aurora canvas |
+| `--kd-sky-50` | `#eef4ff` | Light airy canvas |
+| `--kd-blue-600` | `#2563eb` | Brand Royal Blue CTA |
+| `--kd-blue-700` | `#1d4ed8` | Brand Royal Blue Hover / Light text |
+| `--kd-cyan-500` | `#0ea5e9` | Cloud Cyan metric secondary |
+| `--kd-cyan-400` | `#38bdf8` | Cloud Cyan dark highlight |
 | `--kd-emerald-500` | `#22c55e` | Healthy / Running semantic |
-| `--kd-amber-500` | `#f59e0b` | Warning / Pending / Approval |
-| `--kd-rose-500` | `#ef4444` | Danger / Failed / Destructive |
+| `--kd-amber-500` | `#f59e0b` | Warning / Pending semantic |
+| `--kd-rose-500` | `#ef4444` | Danger / Destructive semantic |
 
-### Layer 2: Semantic Tokens (Dark vs. Light)
+### Layer 2: Semantic Tokens (Dark Aurora Glass vs. Light Sky Glass)
 | Semantic Token | Dark (`data-theme="dark"`) | Light (`data-theme="light"`) |
 |---|---|---|
-| `--kd-bg` | `#08090a` | `#f8f9fb` |
-| `--kd-sidebar` | `#0c0d10` | `#f2f4f7` |
-| `--kd-surface` | `#111216` | `#ffffff` |
-| `--kd-elevated` | `#16181e` | `#f5f6f9` |
-| `--kd-subtle` | `#1d2028` | `#eceff4` |
-| `--kd-border` | `rgba(255, 255, 255, 0.08)` | `rgba(15, 23, 42, 0.085)` |
-| `--kd-border-strong` | `rgba(255, 255, 255, 0.15)` | `rgba(15, 23, 42, 0.16)` |
-| `--kd-fg` | `#f4f5f7` | `#0f172a` |
-| `--kd-fg-secondary` | `#c5cbd5` | `#334155` |
-| `--kd-fg-muted` | `#878f9c` | `#64748b` |
-| `--kd-accent` | `#5e6ad2` | `#4f46e5` |
-| `--kd-accent-hover` | `#6e7ae2` | `#4338ca` |
-| `--kd-accent-soft` | `rgba(94, 106, 210, 0.15)` | `rgba(79, 70, 229, 0.10)` |
-| `--kd-ring` | `#818cf8` | `#4f46e5` |
-| `--kd-code-bg` | `#0a0b0e` | `#111318` |
-
-### Layer 3: Component Tokens
-- `--kd-radius-sm`: `6px` (badges, kbd, compact controls)
-- `--kd-radius-md`: `8px` (buttons, inputs, nav rows)
-- `--kd-radius-lg`: `12px` (cards, tables, panels)
-- `--kd-radius-xl`: `16px` (modals, dialogs)
-- `--kd-topbar-h`: `48px`
-- `--kd-sidebar-w`: `232px`
+| `--kd-bg` | `#081022` + subtle multi-point blue/cyan radial ambient mesh | `#eef4ff` + soft airy sky/indigo radial ambient mesh |
+| `--kd-sidebar` | `rgba(11, 19, 38, 0.72)` (`blur(18px)`) | `rgba(255, 255, 255, 0.72)` (`blur(18px)`) |
+| `--kd-surface` | `rgba(17, 27, 50, 0.62)` (`blur(14px)`) | `rgba(255, 255, 255, 0.76)` (`blur(14px)`) |
+| `--kd-modal-surface` | `rgba(13, 22, 43, 0.90)` (`blur(20px)`) | `rgba(255, 255, 255, 0.94)` (`blur(20px)`) |
+| `--kd-elevated` | `rgba(255, 255, 255, 0.055)` | `rgba(255, 255, 255, 0.86)` |
+| `--kd-subtle` | `rgba(255, 255, 255, 0.09)` | `rgba(226, 236, 252, 0.72)` |
+| `--kd-border` | `rgba(148, 197, 255, 0.14)` | `rgba(37, 99, 235, 0.13)` |
+| `--kd-border-strong` | `rgba(148, 197, 255, 0.24)` | `rgba(37, 99, 235, 0.22)` |
+| `--kd-fg` | `#f8fafc` | `#0f172a` |
+| `--kd-fg-secondary` | `#d8e4f8` | `#334155` |
+| `--kd-fg-muted` | `#94a9c9` | `#52647e` |
+| `--kd-accent` | `#2563eb` | `#2563eb` |
+| `--kd-accent-hover` | `#3b82f6` | `#1d4ed8` |
+| `--kd-ring` | `#60a5fa` | `#2563eb` |
+| `--kd-code-bg` | `#070d1b` | `#0f172a` |
 
 ---
 
-## 2. Typography & Tabular Precision
-- **UI Sans**: `IBM Plex Sans` via `next/font/google` (`--font-sans`), fallback system sans
-- **Code / Metrics Mono**: `JetBrains Mono` via `next/font/google` (`--font-mono`), fallback monospace
-- **Tabular Numerals**: Always apply `font-variant-numeric: tabular-nums` to tables, KPI metrics, replica counts, CPU/Memory quotas, timestamps, and IDs.
-- **Scale (Dense Dashboard 8/10)**:
-  - Page Title (`h1`): `20px / 1.3`, `font-weight: 600`, `letter-spacing: -0.02em`
-  - Section Title (`h2`): `14px / 1.4`, `font-weight: 600`
-  - Body / Table Cell: `12px–13px / 1.5`
-  - Micro Label / Column Header: `11px`, `font-weight: 500`, uppercase optional with subtle tracking
-
----
-
-## 3. Interaction, Accessibility & Anti-Patterns
-- **Zero Raw Emojis as UI Icons**: Use Lucide SVG icons (`14px–16px`, `strokeWidth={1.75}`) consistently across all pages, banners, and modals.
-- **Pointer Affordance**: Every interactive control (`button`, `a[href]`, `select`, clickable card) must have `cursor: pointer`.
-- **Keyboard Focus (WCAG 2.2)**: Crisp `2px solid var(--kd-ring)` with `outline-offset: 2px` on `:focus-visible`.
-- **Reduced Motion**: Respect `@media (prefers-reduced-motion: reduce)`.
-- **No Unnecessary Nesting**: Prefer crisp 1px hairlines over stacked shadows; keep code/terminal/YAML blocks consistently high-contrast dark (`--kd-code-bg`) in both themes.
-- **Data Visualization**: Use clean SVG radial capacity gauges and hairline progress bars for cluster/node resource utilization rather than raw text-only blocks.
+## 2. Typography, Glass Craft & Accessibility
+- **Fonts**: Self-hosted `IBM Plex Sans` (`--font-sans`) + `JetBrains Mono` (`--font-mono`) via `next/font/google`, `tabular-nums` everywhere numeric.
+- **Glass Specular Rim**: Every glass surface carries a crisp top-edge specular reflection (`inset 0 1px 0 rgba(255,255,255,0.12)` in dark, `rgba(255,255,255,0.92)` in light) and soft ambient depth shadow.
+- **Modal Readability Rule**: Dialogs and overlays increase surface opacity (`0.90–0.94`) with `blur(20px)` so background content never compromises text contrast.
+- **Zero Raw Emojis as UI Icons**, universal `cursor: pointer`, WCAG 2.2 `2px` `:focus-visible` ring, and `prefers-reduced-motion` support.

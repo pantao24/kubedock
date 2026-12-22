@@ -8,97 +8,105 @@
 /* ============================================================================
    KubeDock Design System — Three-Layer Token Architecture
    Layer 1: Primitives -> Layer 2: Semantic -> Layer 3: Component
-   Direction: Precision Engineering (Swiss Minimal + Linear Evolved)
+   Direction: Modern Cloud Glass (方案 C · 现代云原生微玻璃风 + Royal Blue)
    ============================================================================ */
 
 :root {
   /* Layer 1: Primitives */
-  --kd-carbon-950: #08090a;
-  --kd-carbon-925: #0c0d10;
-  --kd-carbon-900: #111216;
-  --kd-carbon-850: #16181e;
-  --kd-carbon-800: #1d2028;
-  --kd-carbon-750: #252933;
+  --kd-navy-950: #081022;
+  --kd-sky-50: #eef4ff;
 
-  --kd-paper-0: #ffffff;
-  --kd-paper-50: #f8f9fb;
-  --kd-paper-100: #f2f4f7;
-  --kd-paper-150: #eceff4;
-  --kd-paper-200: #e2e6ee;
+  --kd-blue-400: #60a5fa;
+  --kd-blue-500: #3b82f6;
+  --kd-blue-600: #2563eb;
+  --kd-blue-700: #1d4ed8;
 
-  --kd-indigo-400: #7480e8;
-  --kd-indigo-500: #5e6ad2;
-  --kd-indigo-600: #4f46e5;
-  --kd-indigo-700: #4338ca;
+  --kd-cyan-400: #38bdf8;
+  --kd-cyan-500: #0ea5e9;
+  --kd-cyan-600: #0284c7;
 
-  --kd-emerald-400: #34d399;
   --kd-emerald-500: #22c55e;
+  --kd-emerald-600: #059669;
   --kd-emerald-700: #047857;
-  --kd-amber-400: #fbbf24;
+  --kd-amber-500: #f59e0b;
   --kd-amber-700: #b45309;
-  --kd-rose-400: #fb7185;
+  --kd-rose-500: #ef4444;
   --kd-rose-700: #be123c;
 
   /* Layer 3: Component Geometry */
-  --kd-radius-sm: 6px;
-  --kd-radius-md: 8px;
-  --kd-radius-lg: 12px;
-  --kd-radius-xl: 16px;
+  --kd-radius-sm: 8px;
+  --kd-radius-md: 10px;
+  --kd-radius-lg: 14px;
+  --kd-radius-xl: 18px;
   --kd-topbar-h: 48px;
   --kd-sidebar-w: 232px;
 }
 
-/* Layer 2: Semantic Tokens — Dark Carbon (Default) */
+/* Layer 2: Semantic Tokens — Dark Aurora Glass */
 :root,
 html[data-theme="dark"] {
   color-scheme: dark;
-  --kd-bg: var(--kd-carbon-950);
-  --kd-sidebar: var(--kd-carbon-925);
-  --kd-surface: var(--kd-carbon-900);
-  --kd-elevated: var(--kd-carbon-850);
-  --kd-subtle: var(--kd-carbon-800);
-  --kd-hover: rgba(255, 255, 255, 0.055);
-  --kd-border: rgba(255, 255, 255, 0.08);
-  --kd-border-strong: rgba(255, 255, 255, 0.14);
-  --kd-fg: #f4f5f7;
-  --kd-fg-secondary: #c5cbd5;
-  --kd-fg-muted: #878f9c;
-  --kd-fg-subtle: #646c79;
-  --kd-accent: var(--kd-indigo-500);
-  --kd-accent-hover: var(--kd-indigo-400);
-  --kd-accent-soft: rgba(94, 106, 210, 0.16);
-  --kd-accent-border: rgba(129, 140, 248, 0.34);
-  --kd-ring: #818cf8;
-  --kd-code-bg: #0a0b0e;
-  --kd-topbar-bg: rgba(8, 9, 10, 0.82);
-  --kd-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --kd-modal-backdrop: rgba(4, 5, 7, 0.72);
+  --kd-bg: var(--kd-navy-950);
+  --kd-bg-mesh:
+    radial-gradient(circle at 10% 10%, rgba(37, 99, 235, 0.24), transparent 42%),
+    radial-gradient(circle at 88% 82%, rgba(14, 165, 233, 0.17), transparent 44%),
+    radial-gradient(circle at 76% 10%, rgba(99, 102, 241, 0.16), transparent 36%);
+  --kd-sidebar: rgba(11, 19, 38, 0.72);
+  --kd-surface: rgba(17, 27, 50, 0.62);
+  --kd-modal-surface: rgba(12, 20, 40, 0.90);
+  --kd-elevated: rgba(255, 255, 255, 0.055);
+  --kd-input-bg: rgba(8, 15, 32, 0.68);
+  --kd-subtle: rgba(255, 255, 255, 0.085);
+  --kd-hover: rgba(148, 197, 255, 0.10);
+  --kd-border: rgba(148, 197, 255, 0.14);
+  --kd-border-strong: rgba(148, 197, 255, 0.24);
+  --kd-fg: #f8fafc;
+  --kd-fg-secondary: #d4e1f5;
+  --kd-fg-muted: #93a8c7;
+  --kd-fg-subtle: #6e83a3;
+  --kd-accent: var(--kd-blue-600);
+  --kd-accent-hover: var(--kd-blue-500);
+  --kd-accent-soft: rgba(59, 130, 246, 0.20);
+  --kd-accent-border: rgba(96, 165, 250, 0.38);
+  --kd-accent-glow: 0 4px 14px rgba(37, 99, 235, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --kd-ring: var(--kd-blue-400);
+  --kd-code-bg: #070d1b;
+  --kd-topbar-bg: rgba(10, 18, 36, 0.74);
+  --kd-card-shadow: 0 8px 28px rgba(2, 6, 23, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --kd-modal-backdrop: rgba(3, 8, 20, 0.68);
 }
 
-/* Layer 2: Semantic Tokens — Crisp Pure Paper Light (WCAG AA >= 4.5:1) */
+/* Layer 2: Semantic Tokens — Light Airy Sky Glass (WCAG AA >= 4.5:1) */
 html[data-theme="light"] {
   color-scheme: light;
-  --kd-bg: var(--kd-paper-50);
-  --kd-sidebar: var(--kd-paper-100);
-  --kd-surface: var(--kd-paper-0);
-  --kd-elevated: #f5f6f9;
-  --kd-subtle: var(--kd-paper-150);
-  --kd-hover: #e7ebf2;
-  --kd-border: rgba(15, 23, 42, 0.09);
-  --kd-border-strong: rgba(15, 23, 42, 0.17);
+  --kd-bg: var(--kd-sky-50);
+  --kd-bg-mesh:
+    radial-gradient(circle at 8% 8%, rgba(59, 130, 246, 0.17), transparent 44%),
+    radial-gradient(circle at 92% 14%, rgba(14, 165, 233, 0.15), transparent 40%),
+    radial-gradient(circle at 76% 90%, rgba(165, 180, 252, 0.22), transparent 48%);
+  --kd-sidebar: rgba(255, 255, 255, 0.72);
+  --kd-surface: rgba(255, 255, 255, 0.76);
+  --kd-modal-surface: rgba(255, 255, 255, 0.94);
+  --kd-elevated: rgba(255, 255, 255, 0.84);
+  --kd-input-bg: rgba(255, 255, 255, 0.92);
+  --kd-subtle: rgba(226, 236, 252, 0.72);
+  --kd-hover: rgba(37, 99, 235, 0.08);
+  --kd-border: rgba(37, 99, 235, 0.13);
+  --kd-border-strong: rgba(37, 99, 235, 0.22);
   --kd-fg: #0f172a;
   --kd-fg-secondary: #334155;
-  --kd-fg-muted: #526075;
+  --kd-fg-muted: #52647e;
   --kd-fg-subtle: #64748b;
-  --kd-accent: var(--kd-indigo-600);
-  --kd-accent-hover: var(--kd-indigo-700);
-  --kd-accent-soft: rgba(79, 70, 229, 0.10);
-  --kd-accent-border: rgba(79, 70, 229, 0.28);
-  --kd-ring: var(--kd-indigo-600);
-  --kd-code-bg: #111318;
-  --kd-topbar-bg: rgba(248, 249, 251, 0.86);
-  --kd-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.02);
-  --kd-modal-backdrop: rgba(15, 23, 42, 0.36);
+  --kd-accent: var(--kd-blue-600);
+  --kd-accent-hover: var(--kd-blue-700);
+  --kd-accent-soft: rgba(37, 99, 235, 0.11);
+  --kd-accent-border: rgba(37, 99, 235, 0.30);
+  --kd-accent-glow: 0 4px 12px rgba(37, 99, 235, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --kd-ring: var(--kd-blue-600);
+  --kd-code-bg: #0f172a;
+  --kd-topbar-bg: rgba(255, 255, 255, 0.74);
+  --kd-card-shadow: 0 8px 24px rgba(37, 99, 235, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --kd-modal-backdrop: rgba(15, 23, 42, 0.34);
 }
 
 /* ============================================================================
@@ -107,21 +115,21 @@ html[data-theme="light"] {
 
 body {
   background-color: var(--kd-bg);
+  background-image: var(--kd-bg-mesh);
+  background-attachment: fixed;
   color: var(--kd-fg);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  transition: background-color 160ms ease, color 160ms ease;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
-/* Tabular numerals for Swiss-grade metric alignment */
 table,
 .font-mono,
 .kd-num {
   font-variant-numeric: tabular-nums;
 }
 
-/* Guaranteed pointer affordance on all interactive controls */
 button:not(:disabled),
 a[href],
 select:not(:disabled),
@@ -138,13 +146,11 @@ input:disabled {
   cursor: not-allowed;
 }
 
-/* Crisp WCAG 2.2 Keyboard Focus Ring */
 :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--kd-ring);
   outline-offset: 2px;
 }
 
-/* Respect user motion preference */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -161,17 +167,20 @@ input:disabled {
   height: var(--kd-topbar-h);
   background-color: var(--kd-topbar-bg);
   border-bottom: 1px solid var(--kd-border);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 .kd-surface {
   background-color: var(--kd-surface);
   border: 1px solid var(--kd-border);
   box-shadow: var(--kd-card-shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .kd-nav-active {
-  background-color: var(--kd-subtle);
+  background-color: var(--kd-accent-soft);
   color: var(--kd-fg);
   position: relative;
 }
@@ -188,23 +197,32 @@ input:disabled {
 }
 
 /* ============================================================================
-   Unified Dark Theme Utility Bridge (maps existing utility classes cleanly
-   onto Layer 2 Semantic Tokens so every page & modal shares one truth)
+   Cloud Glass Dark Mode Bridge
    ============================================================================ */
 
 html[data-theme="dark"] .bg-\[\#090d16\] {
-  background-color: var(--kd-bg);
+  background-color: transparent;
 }
 
 html[data-theme="dark"] .bg-\[\#0b1120\] {
   background-color: var(--kd-sidebar);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 html[data-theme="dark"] .bg-\[\#0f1629\],
-html[data-theme="dark"] .bg-\[\#0d1425\],
 html[data-theme="dark"] .bg-\[\#0d1322\]\/90 {
   background-color: var(--kd-surface);
   box-shadow: var(--kd-card-shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+html[data-theme="dark"] .bg-\[\#0d1425\] {
+  background-color: var(--kd-modal-surface);
+  box-shadow: var(--kd-card-shadow);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
 }
 
 html[data-theme="dark"] .bg-slate-900,
@@ -218,11 +236,14 @@ html[data-theme="dark"] .bg-slate-900\/30 {
   background-color: var(--kd-elevated);
 }
 
+html[data-theme="dark"] input.bg-slate-900,
+html[data-theme="dark"] select.bg-slate-900,
+html[data-theme="dark"] textarea.bg-slate-900,
 html[data-theme="dark"] .bg-slate-950,
 html[data-theme="dark"] .bg-slate-950\/70,
 html[data-theme="dark"] .bg-slate-950\/60,
 html[data-theme="dark"] .bg-slate-950\/50 {
-  background-color: #0c0d11;
+  background-color: var(--kd-input-bg);
 }
 
 html[data-theme="dark"] .bg-slate-800,
@@ -269,7 +290,7 @@ html[data-theme="dark"] .text-white {
 
 html[data-theme="dark"] .text-slate-100,
 html[data-theme="dark"] .text-slate-200 {
-  color: #dcdfe6;
+  color: #e2ecfa;
 }
 
 html[data-theme="dark"] .text-slate-300 {
@@ -287,7 +308,7 @@ html[data-theme="dark"] .text-slate-500 {
 html[data-theme="dark"] .bg-sky-500 {
   background-color: var(--kd-accent);
   color: #ffffff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--kd-accent-glow);
 }
 
 html[data-theme="dark"] .bg-sky-500:hover,
@@ -302,7 +323,7 @@ html[data-theme="dark"] .bg-sky-500\/15 {
 }
 
 html[data-theme="dark"] .bg-sky-500\/10 {
-  background-color: rgba(94, 106, 210, 0.11);
+  background-color: rgba(59, 130, 246, 0.13);
 }
 
 html[data-theme="dark"] .ring-sky-500\/30,
@@ -315,15 +336,15 @@ html[data-theme="dark"] .border-sky-500\/30 {
 
 html[data-theme="dark"] .text-sky-300,
 html[data-theme="dark"] .text-sky-400 {
-  color: #a5b0ff;
+  color: #7dd3fc;
 }
 
 html[data-theme="dark"] .text-sky-200 {
-  color: #cbd2ff;
+  color: #bae6fd;
 }
 
 html[data-theme="dark"] .bg-emerald-500 {
-  background-color: #059669;
+  background-color: var(--kd-emerald-600);
   color: #ffffff;
 }
 
@@ -345,27 +366,39 @@ html[data-theme="dark"] .bg-black\/60 {
 }
 
 /* ============================================================================
-   Unified Light Theme Utility Bridge (Pure Paper, High-Contrast AA/AAA)
+   Cloud Glass Light Mode Bridge (Airy Frosted Glass + Royal Blue)
    ============================================================================ */
 
 html[data-theme="light"] body {
   background-color: var(--kd-bg);
+  background-image: var(--kd-bg-mesh);
+  background-attachment: fixed;
   color: var(--kd-fg);
 }
 
 html[data-theme="light"] .bg-\[\#090d16\] {
-  background-color: var(--kd-bg);
+  background-color: transparent;
 }
 
 html[data-theme="light"] .bg-\[\#0b1120\] {
   background-color: var(--kd-sidebar);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 html[data-theme="light"] .bg-\[\#0f1629\],
-html[data-theme="light"] .bg-\[\#0d1425\],
 html[data-theme="light"] .bg-\[\#0d1322\]\/90 {
   background-color: var(--kd-surface);
   box-shadow: var(--kd-card-shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+html[data-theme="light"] .bg-\[\#0d1425\] {
+  background-color: var(--kd-modal-surface);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
 }
 
 html[data-theme="light"] .bg-slate-900,
@@ -375,12 +408,18 @@ html[data-theme="light"] .bg-slate-900\/70,
 html[data-theme="light"] .bg-slate-900\/60,
 html[data-theme="light"] .bg-slate-900\/50,
 html[data-theme="light"] .bg-slate-900\/40,
-html[data-theme="light"] .bg-slate-900\/30,
+html[data-theme="light"] .bg-slate-900\/30 {
+  background-color: var(--kd-elevated);
+}
+
+html[data-theme="light"] input.bg-slate-900,
+html[data-theme="light"] select.bg-slate-900,
+html[data-theme="light"] textarea.bg-slate-900,
 html[data-theme="light"] .bg-slate-950,
 html[data-theme="light"] .bg-slate-950\/70,
 html[data-theme="light"] .bg-slate-950\/60,
 html[data-theme="light"] .bg-slate-950\/50 {
-  background-color: var(--kd-elevated);
+  background-color: var(--kd-input-bg);
 }
 
 html[data-theme="light"] .bg-slate-800,
@@ -453,7 +492,7 @@ html[data-theme="light"] .text-sky-200,
 html[data-theme="light"] .text-sky-300,
 html[data-theme="light"] .text-sky-400,
 html[data-theme="light"] .text-sky-500 {
-  color: var(--kd-indigo-700);
+  color: var(--kd-blue-700);
 }
 
 html[data-theme="light"] .text-emerald-200,
@@ -466,7 +505,7 @@ html[data-theme="light"] .text-emerald-500 {
 html[data-theme="light"] .text-indigo-200,
 html[data-theme="light"] .text-indigo-300,
 html[data-theme="light"] .text-indigo-400 {
-  color: var(--kd-indigo-700);
+  color: var(--kd-blue-700);
 }
 
 html[data-theme="light"] .text-amber-200,
@@ -484,7 +523,7 @@ html[data-theme="light"] .text-rose-400 {
 html[data-theme="light"] .bg-sky-500 {
   background-color: var(--kd-accent);
   color: #ffffff;
-  box-shadow: 0 1px 2px rgba(79, 70, 229, 0.25);
+  box-shadow: var(--kd-accent-glow);
 }
 
 html[data-theme="light"] .bg-sky-500:hover,
@@ -494,17 +533,16 @@ html[data-theme="light"] .hover\:bg-sky-500:hover {
   color: #ffffff;
 }
 
-/* Keep white text inside solid primary/semantic buttons in light mode */
 html[data-theme="light"] .bg-emerald-500,
 html[data-theme="light"] .bg-emerald-500.text-white,
 html[data-theme="light"] .bg-emerald-500.text-slate-950 {
-  background-color: #059669;
+  background-color: var(--kd-emerald-600);
   color: #ffffff;
 }
 
 html[data-theme="light"] .bg-emerald-500:hover,
 html[data-theme="light"] .hover\:bg-emerald-400:hover {
-  background-color: #047857;
+  background-color: var(--kd-emerald-700);
   color: #ffffff;
 }
 
@@ -522,27 +560,27 @@ html[data-theme="light"] .bg-amber-500 {
 
 html[data-theme="light"] .bg-sky-500\/15,
 html[data-theme="light"] .bg-indigo-500\/15 {
-  background-color: rgba(79, 70, 229, 0.10);
+  background-color: rgba(37, 99, 235, 0.11);
 }
 
 html[data-theme="light"] .bg-sky-500\/10,
 html[data-theme="light"] .bg-indigo-500\/10 {
-  background-color: rgba(79, 70, 229, 0.07);
+  background-color: rgba(37, 99, 235, 0.08);
 }
 
 html[data-theme="light"] .bg-emerald-500\/15,
 html[data-theme="light"] .bg-emerald-500\/10 {
-  background-color: rgba(16, 185, 129, 0.12);
+  background-color: rgba(16, 185, 129, 0.13);
 }
 
 html[data-theme="light"] .bg-amber-500\/15,
 html[data-theme="light"] .bg-amber-500\/10 {
-  background-color: rgba(245, 158, 11, 0.13);
+  background-color: rgba(245, 158, 11, 0.14);
 }
 
 html[data-theme="light"] .bg-rose-500\/15,
 html[data-theme="light"] .bg-rose-500\/10 {
-  background-color: rgba(244, 63, 94, 0.11);
+  background-color: rgba(244, 63, 94, 0.12);
 }
 
 html[data-theme="light"] .border-sky-500\/50,
@@ -582,7 +620,7 @@ html[data-theme="light"] pre.bg-\[\#070b14\].text-emerald-300 {
 
 html[data-theme="light"] .bg-\[\#070b14\] .text-sky-300,
 html[data-theme="light"] pre.bg-\[\#070b14\].text-sky-300 {
-  color: #a5b4fc;
+  color: #7dd3fc;
 }
 
 html[data-theme="light"] .bg-\[\#070b14\] .text-rose-300,
@@ -600,7 +638,7 @@ html[data-theme="light"] .bg-black\/60 {
   background-color: var(--kd-modal-backdrop);
 }
 
-/* Precision scrollbar */
+/* Translucent scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -609,9 +647,9 @@ html[data-theme="light"] .bg-black\/60 {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(135, 143, 156, 0.28);
+  background: rgba(147, 168, 199, 0.30);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(135, 143, 156, 0.46);
+  background: rgba(147, 168, 199, 0.50);
 }
