@@ -15,9 +15,9 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
-import { API_BASE, ClusterNamespaceInfo } from "@/lib/types";
+import { API_BASE, ClusterNamespaceInfo, ClusterPermissionSummary } from "@/lib/types";
 
-import { systemNamespaces } from "@/lib/clusterPermissions";
+import { systemNamespaces, canApplyKind } from "@/lib/clusterPermissions";
 
 function editableNamespaces(list: ClusterNamespaceInfo[], allowed?: string[]): string[] {
   const names = (allowed ?? list.map(n => n.name)).filter(ns => !systemNamespaces.has(ns));
@@ -146,6 +146,7 @@ export function ApplyYAMLModal({
   open,
   clusterId,
   namespaces,
+  clusterPerms,
   allowedNamespaces,
   selectedNs,
   onClose,
@@ -154,6 +155,7 @@ export function ApplyYAMLModal({
   open: boolean;
   clusterId: string;
   namespaces: ClusterNamespaceInfo[];
+  clusterPerms: ClusterPermissionSummary;
   allowedNamespaces?: string[];
   selectedNs: string;
   onClose: () => void;
@@ -172,9 +174,10 @@ export function ApplyYAMLModal({
     setErr("");
     setDefaultNs(initialNs);
     const tpls = buildTemplates(initialNs);
-    setActiveTpl("deployment");
-    setYamlText(tpls.deployment.yaml);
-  }, [open, initialNs]);
+    const first = Object.keys(tpls).find((kind) => canApplyKind(clusterPerms, initialNs, kind)) ?? "";
+    setActiveTpl(first);
+    setYamlText(tpls[first]?.yaml ?? "");
+  }, [open, initialNs, clusterPerms]);
 
   if (!open) return null;
 
@@ -212,7 +215,7 @@ export function ApplyYAMLModal({
             <div>
               <h3 className="text-sm font-semibold text-white">通过 YAML 创建 / 更新 K8s 资源</h3>
               <p className="text-[11px] text-slate-400">
-                支持 Deployment / Service / Ingress / ConfigMap / Secret / PVC{allowedNamespaces === undefined ? " / Namespace" : ""}（禁止修改系统命名空间）
+                仅显示当前空间可用模板。提交时将按清单中的实际资源和命名空间再次校验权限。
               </p>
             </div>
           </div>
@@ -227,12 +230,17 @@ export function ApplyYAMLModal({
               const next = e.target.value;
               setDefaultNs(next);
               // Only replace untouched generated templates. User-provided YAML is authoritative.
-              if (yamlText === templates[activeTpl].yaml) setYamlText(buildTemplates(next)[activeTpl].yaml);
+              const nextTemplates = buildTemplates(next);
+              const kind = canApplyKind(clusterPerms, next, activeTpl)
+                ? activeTpl
+                : (Object.keys(nextTemplates).find((k) => canApplyKind(clusterPerms, next, k)) ?? "");
+              if (yamlText === templates[activeTpl]?.yaml) setYamlText(nextTemplates[kind]?.yaml ?? "");
+              setActiveTpl(kind);
             }}>
             {nsOptions.map(ns => <option key={ns}>{ns}</option>)}
           </select>
           <span className="mr-1 text-[11px] text-slate-400">资源模板</span>
-          {Object.entries(templates).map(([key, tpl]) => (
+          {Object.entries(templates).filter(([key]) => canApplyKind(clusterPerms, defaultNs, key)).map(([key, tpl]) => (
             <button
               key={key}
               type="button"

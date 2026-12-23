@@ -1,20 +1,26 @@
 "use client";
 
 import { ShieldCheck } from "lucide-react";
-import { capabilities, namespaceCapabilities } from "@/lib/clusterPermissions";
+import { capabilities, getActionDecision } from "@/lib/clusterPermissions";
 import type { ClusterPermissionSummary } from "@/lib/types";
 
 export default function ClusterPermissionScope({ perms }: { perms: ClusterPermissionSummary }) {
-  if (perms.is_cluster_admin) return null;
+  const decision = (ns: string, action: string) => getActionDecision(perms, ns, action).decision;
   const entries = Object.keys(perms.namespaces)
     .sort()
-    .map((ns) => namespaceCapabilities(perms, ns))
-    .filter((cap) => cap.env_tier !== "system" && capabilities.some(([key]) => cap[key]));
+    .map((ns) => perms.namespaces[ns])
+    .filter(
+      (cap) =>
+        cap.env_tier !== "system" && capabilities.some(([key]) => decision(cap.namespace, key) !== "deny"),
+    );
   return (
     <section className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs">
       <h2 className="flex flex-wrap items-center gap-2 font-semibold text-sky-300">
         <ShieldCheck size={16} />
-        {perms.role_name} · 已授权 {entries.length} 个命名空间
+        {perms.role_name} ·{" "}
+        {perms.all_namespaces
+          ? "全部命名空间，以下列出已返回的业务空间规则"
+          : `已授权 ${entries.length} 个命名空间`}
       </h2>
       {entries.length === 0 ? (
         <p className="mt-2 leading-5 text-slate-300">
@@ -35,12 +41,23 @@ export default function ClusterPermissionScope({ perms }: { perms: ClusterPermis
                   非生产
                 </span>
               )}
-              <span className="text-[11px] text-slate-300">
+              <span className="text-[11px] leading-5 text-slate-300">
                 {capabilities
-                  .filter(([key]) => cap[key])
+                  .filter(([key]) => decision(cap.namespace, key) === "allow")
                   .map(([, label]) => label)
                   .join(" · ")}
               </span>
+              {capabilities
+                .filter(([key]) => decision(cap.namespace, key) === "approve")
+                .map(([key, label]) => (
+                  <span
+                    key={key}
+                    className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300"
+                    title={cap.actions[key].policy_name || cap.actions[key].reason}
+                  >
+                    {label}（需审批）
+                  </span>
+                ))}
               {cap.expires_at && (
                 <time className="text-[11px] text-amber-300" dateTime={cap.expires_at}>
                   临时授权最早于 {new Date(cap.expires_at).toLocaleString("zh-CN", { hour12: false })} 到期

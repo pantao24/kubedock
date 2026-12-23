@@ -332,7 +332,7 @@ func (s *KubeDockService) CreateProject(actor, code, name, desc, lead string, na
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "org_team:manage") {
 		s.recordAuditLocked(actorName, actorRole, "create_project", "project/"+code, "blocked", "仅平台管理员可新建业务线项目")
 		return nil, errors.New("权限不足：仅平台管理员（Platform Admin）可以创建新项目")
 	}
@@ -378,12 +378,15 @@ func (s *KubeDockService) AddMember(actor, username, displayName, email string, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if !s.hasPermissionLocked(actor, PermOrgManage) {
+	if !s.hasPermissionLocked(actor, "member:manage") || !s.hasPermissionLocked(actor, "role:assign") {
 		s.recordAuditLocked(actorName, actorRole, "add_member", "member/"+username, "blocked", "缺少组织管理权限")
 		return nil, errors.New("权限不足：需要组织管理权限")
 	}
 	if s.roleLocked(string(role)) == nil {
 		return nil, fmt.Errorf("不支持的角色: %s", role)
+	}
+	if err := s.delegateLocked(actor, s.roleLocked(string(role)), username); err != nil {
+		return nil, err
 	}
 	username, displayName = strings.TrimSpace(username), strings.TrimSpace(displayName)
 	for _, m := range s.members {
@@ -429,7 +432,7 @@ func (s *KubeDockService) DeleteMember(actor string, id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "member:manage") {
 		s.recordAuditLocked(actorName, actorRole, "delete_member", fmt.Sprintf("member/%d", id), "blocked", "越权拦截：非平台管理员尝试移除成员")
 		return errors.New("权限不足：仅平台管理员可移除成员")
 	}
@@ -459,7 +462,7 @@ func (s *KubeDockService) SetFreezeWindow(actor string, enabled bool, reason str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "freeze:manage") {
 		s.recordAuditLocked(actorName, actorRole, "toggle_freeze", "platform/prod-freeze", "blocked", "越权拦截：仅平台管理员可开关全局生产封网")
 		return nil, errors.New("权限不足：仅平台管理员（Platform Admin）可以开启或解除全局生产封网")
 	}
@@ -538,7 +541,7 @@ func (s *KubeDockService) ListApprovals() []ApprovalItem {
 				Branch:      r.Branch,
 				Commit:      r.Commit,
 				Initiator:   r.Initiator,
-				Policy:      app.ApprovalPolicy,
+				Policy:      s.releasePolicyLocked(app, r.Initiator),
 				ApprovedBy:  approvedBy,
 				Status:      status,
 				CreatedAt:   r.CreatedAt,
@@ -630,9 +633,14 @@ func (s *KubeDockService) DecideDemoApproval(id, actor string, approved bool, co
 }
 
 func (s *KubeDockService) validateApprovalGuardrailsLocked(actorName string, actorRole Role, appCode, initiator string, policy ApprovalPolicy, approved bool) error {
-	if actorRole == RoleDeveloper || actorRole == RoleViewer {
+	m, ok := s.activeMemberLocked(actorName)
+	if policy.ForbidSelfApprove && initiator != "" && (initiator == actorName || initiator == m.Username) {
+		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", fmt.Sprintf("触发防自审红线：发起人「%s」不能审批自己发起的生产发布", actorName))
+		return fmt.Errorf("触发防自审红线：该服务已开启「禁止自审」，发起人「%s」不能审批自己的发布单，请切换至另一位负责人复核", actorName)
+	}
+	if !ok || !s.hasPermissionLocked(m.Username, PermReleaseApprove) || (!slices.Contains(policy.Approvers, m.DisplayName) && !slices.Contains(policy.Approvers, m.Username)) {
 		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", fmt.Sprintf("越权拦截：角色 %s 无权审批生产发布", actorRole))
-		return fmt.Errorf("权限不足：当前身份「%s」角色为 %s，无权审批生产环境发布（需应用负责人或平台管理员）", actorName, actorRole)
+		return fmt.Errorf("权限不足：当前身份「%s」角色为 %s，无权审批生产环境发布（需具备发布审批权限并列入候选名单）", actorName, actorRole)
 	}
 	if approved && s.freeze.Enabled {
 		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", "全局生产封网生效中，拦截常规生产审批放行")
@@ -644,32 +652,6 @@ func (s *KubeDockService) validateApprovalGuardrailsLocked(actorName string, act
 				s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", "孤儿服务拦截："+orphanMsg)
 				return fmt.Errorf("孤儿服务拦截：%s。请先在治理中心或应用页认领新负责人后再放行生产发布（紧急回滚不受影响）", orphanMsg)
 			}
-		}
-	}
-	if approved && policy.ForbidSelfApprove && initiator != "" && initiator == actorName {
-		s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", fmt.Sprintf("触发防自审红线：发起人「%s」不能审批自己发起的生产发布", actorName))
-		return fmt.Errorf("触发防自审红线：该服务已开启「禁止自审」，发起人「%s」不能审批自己的发布单，请切换至另一位负责人复核", actorName)
-	}
-	// If App Owner, verify they own this app or are in approvers list
-	if actorRole == RoleAppOwner {
-		allowed := false
-		for _, ap := range policy.Approvers {
-			if ap == actorName {
-				allowed = true
-				break
-			}
-		}
-		if app := s.apps[appCode]; app != nil {
-			for _, ow := range app.Owners {
-				if ow == actorName {
-					allowed = true
-					break
-				}
-			}
-		}
-		if !allowed {
-			s.recordAuditLocked(actorName, actorRole, "approve_step", fmt.Sprintf("app/%s/prod", appCode), "blocked", fmt.Sprintf("跨服务越权拦截：「%s」不是 %s 的负责人或指定审批人", actorName, appCode))
-			return fmt.Errorf("权限隔离拦截：「%s」不是服务 %s 的负责人或指定审批人，不能越权审批其他团队的服务", actorName, appCode)
 		}
 	}
 	return nil

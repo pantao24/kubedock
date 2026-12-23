@@ -1,6 +1,7 @@
 "use client";
 
-import { apiFetch } from "@/lib/api";
+import ChangeRequestCard from "@/components/ChangeRequestCard";
+import { apiFetch, rbacRequest } from "@/lib/api";
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -9,36 +10,77 @@ import {
   CheckCircle2,
   ExternalLink,
   GitBranch,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   User,
   XCircle,
 } from "lucide-react";
-import { API_BASE, ApprovalItem, getRoleMeta } from "@/lib/types";
+import { API_BASE, ApprovalItem, ChangeRequest, ClusterConfig, getRoleMeta } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
 
 export default function ApprovalsCenterPage() {
-  const { currentUser, roles, demoAuthEnabled, actorHeaders, refreshGovernance } = useGovernance();
+  const { currentUser, roles, hasPermission, demoAuthEnabled, actorHeaders, refreshGovernance } =
+    useGovernance();
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
-  const [filter, setFilter] = useState<"pending" | "all">("pending");
+  const [changes, setChanges] = useState<ChangeRequest[]>([]);
+  const [clusters, setClusters] = useState<ClusterConfig[]>([]);
+  const [filter, setFilter] = useState<"all" | "changes" | "releases">("all");
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [comments, setComments] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string>("");
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const loadApprovals = useCallback(async () => {
-    try {
-      const response = await apiFetch(`${API_BASE}/approvals`);
-      if (!response.ok) throw new Error();
-      const res = await response.json();
-      setApprovals(res.approvals || []);
-    } catch {
-      setFeedback({ type: "err", text: "审批列表加载失败，请刷新重试。" });
-    }
+    setLoading(true);
+    const [a, c, k] = await Promise.allSettled([
+      rbacRequest<{ approvals: ApprovalItem[] }>("approvals"),
+      rbacRequest<{ change_requests: ChangeRequest[] }>("change-requests"),
+      rbacRequest<{ clusters: ClusterConfig[] }>("clusters"),
+    ]);
+    if (a.status === "fulfilled") setApprovals(a.value.approvals || []);
+    if (c.status === "fulfilled") setChanges(c.value.change_requests || []);
+    if (k.status === "fulfilled") setClusters(k.value.clusters || []);
+    setFailed(a.status === "rejected" || c.status === "rejected");
+    setLoading(false);
+    setNow(Date.now());
   }, []);
-
   useEffect(() => {
-    loadApprovals();
+    void loadApprovals();
   }, [loadApprovals]);
+  useEffect(() => {
+    const future = changes
+      .filter((c) => ["pending", "blocked_freeze"].includes(c.status))
+      .map((c) => Date.parse(c.expires_at))
+      .filter((t) => t > now);
+    if (!future.length) return;
+    const timer = window.setTimeout(
+      () => {
+        setNow(Date.now());
+        void refreshGovernance();
+      },
+      Math.min(2147483647, Math.max(1, Math.min(...future) - Date.now() + 10)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [changes, now, refreshGovernance]);
+  useEffect(() => {
+    if (loading || !changes.some((c) => c.status === "executing")) return;
+    const timer = window.setTimeout(() => void loadApprovals(), 4000);
+    return () => window.clearTimeout(timer);
+  }, [changes, loading, loadApprovals]);
+  const canSign = (a: ApprovalItem) =>
+    !!currentUser &&
+    hasPermission("release:approve") &&
+    (a.policy.approvers || []).some((name) =>
+      [currentUser.display_name, currentUser.username].includes(name),
+    ) &&
+    !(
+      a.policy.forbid_self_approve && [currentUser.display_name, currentUser.username].includes(a.initiator)
+    ) &&
+    !(a.approved_by || []).includes(currentUser.display_name);
 
   const handleDecide = async (item: ApprovalItem, approved: boolean) => {
     setBusyId(item.id);
@@ -75,16 +117,24 @@ export default function ApprovalsCenterPage() {
     }
   };
 
-  const visible = approvals.filter((a) => (filter === "pending" ? a.status === "pending" : true));
-  const pendingCount = approvals.filter((a) => a.status === "pending").length;
+  const visible = filter === "changes" ? [] : approvals.filter((a) => !pendingOnly || a.status === "pending");
+  const visibleChanges =
+    filter === "releases"
+      ? []
+      : changes.filter((c) => !pendingOnly || (c.status === "pending" && Date.parse(c.expires_at) > now));
+  const tabs = [
+    ["all", "全部工单", changes.length + approvals.length],
+    ["changes", "线上变更审批", changes.length],
+    ["releases", "生产发布审批", approvals.length],
+  ] as const;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-white">生产发布审批中心</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">审批中心</h1>
           <p className="mt-1 text-xs text-slate-400">
-            集中处理跨项目的生产发布审批：支持会签（AND）/ 或签（OR）、防自审校验、跨团队权限隔离与全局封网拦截。
+            集中处理线上变更与生产发布，查看审批进度和实际执行结果。
           </p>
         </div>
         {currentUser && (
@@ -126,46 +176,67 @@ export default function ApprovalsCenterPage() {
         </div>
       )}
 
-      {/* Filter Tabs */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {tabs.map(([key, label, count]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={filter === key}
+            onClick={() => setFilter(key)}
+            className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${filter === key ? "bg-sky-500 text-white" : "border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"}`}
+          >
+            {label} ({count})
+          </button>
+        ))}
+        <label className="ml-auto flex items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            className="accent-sky-500"
+            checked={pendingOnly}
+            onChange={(e) => setPendingOnly(e.target.checked)}
+          />
+          仅看待审批
+        </label>
         <button
-          onClick={() => setFilter("pending")}
-          className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-            filter === "pending"
-              ? "bg-amber-500 text-slate-950"
-              : "border border-slate-700 bg-slate-900 text-slate-300"
-          }`}
+          onClick={() => {
+            void loadApprovals();
+            void refreshGovernance();
+          }}
+          disabled={loading}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300"
         >
-          待处理审批 ({pendingCount})
-        </button>
-        <button
-          onClick={() => setFilter("all")}
-          className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-            filter === "all"
-              ? "bg-sky-500 text-white"
-              : "border border-slate-700 bg-slate-900 text-slate-300"
-          }`}
-        >
-          全部审批记录 ({approvals.length})
+          <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+          刷新
         </button>
       </div>
-
-      {/* Approval Cards */}
-      {visible.length === 0 ? (
+      {failed && (
+        <p className="text-xs text-rose-300" role="alert">
+          部分工单加载失败，请刷新后核对结果。
+        </p>
+      )}
+      {!visible.length && !visibleChanges.length ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-[#0f1629] py-16 text-center">
           <ShieldCheck className="mx-auto h-8 w-8 text-emerald-400" />
-          <p className="mt-3 text-sm font-medium text-white">当前没有待处理的生产审批单</p>
-          <p className="mt-1 text-xs text-slate-400">
-            去「应用总览」触发任意应用的 CI/CD 流水线，执行到生产审批卡点后会自动出现在这里。
+          <p className="mt-3 text-sm font-medium text-white">
+            {loading ? "正在加载工单…" : failed ? "暂时无法获取工单" : "当前筛选条件下暂无工单"}
           </p>
         </div>
       ) : (
         <div className="space-y-4">
+          {visibleChanges.map((c) => (
+            <ChangeRequestCard
+              key={`change-${c.id}`}
+              cr={c}
+              now={now}
+              cluster={clusters.find((k) => k.id === c.cluster_id)?.name}
+              onUpdated={(result) => {
+                setPendingOnly(false);
+                setChanges((items) => items.map((item) => (item.id === result.id ? result : item)));
+              }}
+            />
+          ))}
           {visible.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5 shadow-xl"
-            >
+            <div key={item.id} className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5 shadow-xl">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -174,8 +245,8 @@ export default function ApprovalsCenterPage() {
                         item.status === "pending"
                           ? "bg-amber-500/15 text-amber-300"
                           : item.status === "approved"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-rose-500/15 text-rose-300"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-rose-500/15 text-rose-300"
                       }`}
                     >
                       {item.status === "pending" ? (
@@ -188,8 +259,8 @@ export default function ApprovalsCenterPage() {
                       {item.status === "pending"
                         ? "等待审批"
                         : item.status === "approved"
-                        ? "已放行"
-                        : "已拒绝"}
+                          ? "已放行"
+                          : "已拒绝"}
                     </span>
                     <span className="text-base font-semibold text-white">{item.app_name}</span>
                     <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-sky-300">
@@ -197,9 +268,7 @@ export default function ApprovalsCenterPage() {
                     </span>
                     <span
                       className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
-                        item.tier === "P0"
-                          ? "bg-rose-500/15 text-rose-300"
-                          : "bg-slate-800 text-slate-300"
+                        item.tier === "P0" ? "bg-rose-500/15 text-rose-300" : "bg-slate-800 text-slate-300"
                       }`}
                     >
                       {item.tier}
@@ -238,9 +307,7 @@ export default function ApprovalsCenterPage() {
                     {item.policy.mode === "all" ? "多人会签 (AND)" : "任意一人或签 (OR)"}
                   </span>
                   {item.policy.forbid_self_approve && (
-                    <span className="rounded bg-rose-500/15 px-2 py-0.5 text-rose-300">
-                      强制禁止自审
-                    </span>
+                    <span className="rounded bg-rose-500/15 px-2 py-0.5 text-rose-300">强制禁止自审</span>
                   )}
                   <span className="text-slate-500">· 超时 {item.policy.timeout_hours || 24}h 自动失效</span>
                 </div>
@@ -253,36 +320,41 @@ export default function ApprovalsCenterPage() {
                       <span
                         key={ap}
                         className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                          done
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : "bg-slate-800 text-slate-300"
+                          done ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-800 text-slate-300"
                         }`}
                       >
-                        {ap} {done ? "✓ 已通过" : "· 待复核"}
+                        {ap} {done ? "· 已通过" : "· 待复核"}
                       </span>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Action Bar */}
-              {item.status === "pending" && (
+              {item.status === "pending" &&
+                item.policy.forbid_self_approve &&
+                currentUser &&
+                [currentUser.username, currentUser.display_name].includes(item.initiator) && (
+                  <p className="mt-3 text-xs text-slate-400">禁止发起人自审，等待其他审批人处理。</p>
+                )}
+              {item.status === "pending" && canSign(item) && (
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <input
                     value={comments[item.id] || ""}
-                    onChange={(e) =>
-                      setComments((prev) => ({ ...prev, [item.id]: e.target.value }))
-                    }
+                    onChange={(e) => setComments((prev) => ({ ...prev, [item.id]: e.target.value }))}
                     placeholder="填写审批意见（选填，例如：已核对压测报告与 YAML Diff）"
                     className="flex-1 min-w-56 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
                   />
                   <button
                     onClick={() => handleDecide(item, true)}
                     disabled={!!busyId || (item.approved_by || []).includes(currentUser?.display_name || "")}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-400 disabled:opacity-50"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    {(item.approved_by || []).includes(currentUser?.display_name || "") ? "已签署" : item.policy.mode === "all" ? "提交会签" : "审批通过"}
+                    {(item.approved_by || []).includes(currentUser?.display_name || "")
+                      ? "已签署"
+                      : item.policy.mode === "all"
+                        ? "提交会签"
+                        : "审批通过"}
                   </button>
                   <button
                     onClick={() => handleDecide(item, false)}

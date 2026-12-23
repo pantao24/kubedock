@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   Activity,
+  ArrowRight,
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
@@ -26,7 +27,6 @@ import {
   Search,
   Server,
   Shield,
-  SlidersHorizontal,
   Terminal,
   Trash2,
   Wifi,
@@ -35,7 +35,8 @@ import {
 } from "lucide-react";
 import ClusterGrantsTab from "@/components/ClusterGrantsTab";
 import ClusterPermissionScope from "@/components/ClusterPermissionScope";
-import { namespaceCapabilities } from "@/lib/clusterPermissions";
+import { ScaleButton, ScaleDialog } from "@/components/DeploymentScale";
+import { getActionDecision, hasGlobalPermission, canApplyKind } from "@/lib/clusterPermissions";
 import { apiFetch, rbacRequest } from "@/lib/api";
 import {
   API_BASE,
@@ -143,30 +144,39 @@ export default function ClusterDetailPage() {
     return <p className="p-5 text-xs text-slate-400">正在核对集群权限…</p>;
   }
   // Drop cached rows, drawers and streams when the actor or scope changes.
-  const scope = perms.all_namespaces ? "admin" : JSON.stringify(perms.namespaces);
+  const scope = JSON.stringify([perms.namespaces, perms.permissions]);
   return <ClusterConsole key={`${clusterId}:${username}:${scope}`} clusterId={clusterId} clusterPerms={perms} reloadPermissions={reload} />;
 }
-
-type WriteCapability = "can_apply_delete" | "can_edit_config";
 
 function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
   clusterId: string;
   clusterPerms: ClusterPermissionSummary;
   reloadPermissions: () => void;
 }) {
-  const { currentUser } = useGovernance();
+  const { refreshGovernance } = useGovernance();
   const isClusterAdmin = clusterPerms.is_cluster_admin;
-  const canManageGrants = isClusterAdmin || currentUser?.role === "platform_admin";
-  const getNsCaps = (ns: string) => namespaceCapabilities(clusterPerms, ns);
+  const canManageGrants = hasGlobalPermission(clusterPerms, "grant:manage");
+  const createNamespace = hasGlobalPermission(clusterPerms, "cluster:namespace_create");
+  const decision = (ns: string, code: string) => getActionDecision(clusterPerms, ns, code);
   const allowed = useMemo(() => {
-    const list = (key: WriteCapability) => Object.keys(clusterPerms.namespaces)
-      .filter(ns => namespaceCapabilities(clusterPerms, ns)[key]);
-    return { can_apply_delete: list("can_apply_delete"), can_edit_config: list("can_edit_config") };
+    const namespaces = Object.keys(clusterPerms.namespaces);
+    const list = (code: string) =>
+      namespaces.filter((ns) => getActionDecision(clusterPerms, ns, code).decision === "allow");
+    return {
+      yaml: namespaces.filter((ns) =>
+        ["deployment", "service", "ingress", "configmap", "secret", "pvc"].some((kind) =>
+          canApplyKind(clusterPerms, ns, kind),
+        ),
+      ),
+      configMap: list("resource:configmap_write"),
+      secret: list("resource:secret_rotate"),
+      pvc: list("resource:pvc_create"),
+    };
   }, [clusterPerms]);
-  const hasAnyNsCap = (key: WriteCapability) => allowed[key].length > 0;
-  const canApply = isClusterAdmin || hasAnyNsCap("can_apply_delete");
-  const canEditConfig = isClusterAdmin || hasAnyNsCap("can_edit_config");
-
+  const canApply = allowed.yaml.length > 0;
+  const canEditConfig = allowed.configMap.length > 0;
+  const canCreateSecret = allowed.secret.length > 0;
+  const canCreatePVC = allowed.pvc.length > 0;
   const [grantRefresh, setGrantRefresh] = useState(0);
   const [tab, setTab] = useState<TabId>("overview");
   const [workloadSubTab, setWorkloadSubTab] = useState<WorkloadSubTab>("all");
@@ -192,7 +202,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
 
   const [loading, setLoading] = useState<boolean>(true);
   const [tabLoading, setTabLoading] = useState<boolean>(false);
-  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string; approval?: boolean } | null>(null);
 
   // Create resource modals
   const [showApplyYAML, setShowApplyYAML] = useState(false);
@@ -206,11 +216,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
     target: InspectedTarget;
     tab: "overview" | "events" | "logs" | "terminal" | "yaml";
   } | null>(null);
-  const [scaleModal, setScaleModal] = useState<{
-    dep: ClusterDeploymentInfo;
-    replicas: number;
-    saving: boolean;
-  } | null>(null);
+  const [scaleModal, setScaleModal] = useState<ClusterDeploymentInfo | null>(null);
 
   const loadOverview = useCallback(
     async (silent = false) => {
@@ -353,30 +359,6 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
     setNotice({ kind: "ok", text: `节点 ${nodeName} 已${label}` });
     setInspected(null);
     await loadOverview(false);
-  };
-
-  const handleScaleSubmit = async () => {
-    if (!scaleModal || !getNsCaps(scaleModal.dep.namespace).can_workload_ops) return;
-    setScaleModal({ ...scaleModal, saving: true });
-    setNotice(null);
-    const { dep, replicas } = scaleModal;
-    const res = await apiFetch(
-      `${API_BASE}/clusters/${clusterId}/deployments/${encodeURIComponent(dep.namespace)}/${encodeURIComponent(dep.name)}/scale`,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ replicas }),
-      }
-    );
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setNotice({ kind: "err", text: data.error || "扩缩容失败" });
-      setScaleModal((prev) => (prev ? { ...prev, saving: false } : null));
-      return;
-    }
-    setScaleModal(null);
-    setNotice({ kind: "ok", text: `已将 ${dep.namespace}/${dep.name} 调整为 ${replicas} 副本` });
-    await loadTabData("workloads", selectedNs);
   };
 
   const handleRestartDeployment = async (dep: ClusterDeploymentInfo) => {
@@ -570,7 +552,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
               创建资源 (YAML)
             </button>
           )}
-          {isClusterAdmin && (
+          {hasGlobalPermission(clusterPerms, "cluster:test") && (
             <button
               type="button"
               onClick={handleProbe}
@@ -609,6 +591,11 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
               <AlertCircle className="h-4 w-4 shrink-0" />
             )}
             {notice.text}
+            {notice.approval && (
+              <Link href="/approvals" className="inline-flex items-center gap-1 font-semibold underline underline-offset-4">
+                前往审批中心查看 <ArrowRight size={14} />
+              </Link>
+            )}
           </span>
           <button type="button" onClick={() => setNotice(null)} className="opacity-70 hover:opacity-100">
             <X className="h-3.5 w-3.5" />
@@ -807,7 +794,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                             className="whitespace-nowrap px-4 py-3 text-right"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {isClusterAdmin ? (
+                            {hasGlobalPermission(clusterPerms, "cluster:node_cordon") ? (
                               <button
                                 type="button"
                                 onClick={() => handleToggleCordon(n.name, n.unschedulable)}
@@ -855,7 +842,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
                   />
                 </div>
-                {isClusterAdmin && (
+                {createNamespace && (
                   <button
                     type="button"
                     onClick={() => setShowCreateNS(true)}
@@ -1077,18 +1064,8 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                                       <FileCode2 className="h-3 w-3 shrink-0" />
                                       YAML
                                     </button>
-                                    {getNsCaps(d.namespace).can_workload_ops && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setScaleModal({ dep: d, replicas: d.desired_replicas, saving: false })
-                                          }
-                                          className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-sky-500/50 hover:text-sky-300"
-                                        >
-                                          <SlidersHorizontal className="h-3 w-3 shrink-0" />
-                                          扩缩容
-                                        </button>
+                                    <ScaleButton decision={decision(d.namespace, "resource:scale")} onClick={() => setScaleModal(d)} />
+                                    {decision(d.namespace, "resource:restart").decision === "allow" && (
                                         <button
                                           type="button"
                                           onClick={() => handleRestartDeployment(d)}
@@ -1097,7 +1074,6 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                                           <RotateCcw className="h-3 w-3 shrink-0" />
                                           滚动重启
                                         </button>
-                                      </>
                                     )}
                                   </div>
                                 </td>
@@ -1342,7 +1318,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <div className="inline-flex items-center gap-1.5">
-                                    {getNsCaps(p.namespace).can_logs && (
+                                    {decision(p.namespace, "resource:logs").decision === "allow" && (
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1354,7 +1330,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                                         日志
                                       </button>
                                     )}
-                                    {getNsCaps(p.namespace).can_exec && p.phase === "Running" && (
+                                    {decision(p.namespace, "resource:exec").decision === "allow" && p.phase === "Running" && (
                                         <button
                                           type="button"
                                           onClick={() =>
@@ -1376,7 +1352,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                                       <FileCode2 className="h-3 w-3 shrink-0" />
                                       YAML
                                     </button>
-                                    {getNsCaps(p.namespace).can_workload_ops && (
+                                    {decision(p.namespace, "resource:delete_pod").decision === "allow" && (
                                       <button
                                         type="button"
                                         onClick={() => handleDeletePod(p)}
@@ -1627,7 +1603,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                     <Lock className="h-3.5 w-3.5 text-emerald-400" />
                     Secret 默认安全脱敏，永不回显密文
                   </span>
-                  {(canEditConfig || canApply) && (
+                  {(canEditConfig || canCreateSecret) && (
                     <div className="flex flex-wrap items-center gap-2">
                       {canEditConfig && <button
                         type="button"
@@ -1637,7 +1613,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                         <Plus className="h-3.5 w-3.5" />
                         新建 ConfigMap
                       </button>}
-                      {canApply && <button
+                      {canCreateSecret && <button
                         type="button"
                         onClick={() => setShowCreateSecret(true)}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-400"
@@ -1856,7 +1832,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
                   />
                 </div>
-                {canApply && (
+                {canCreatePVC && (
                   <button
                     type="button"
                     onClick={() => setShowCreatePVC(true)}
@@ -2034,7 +2010,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
         clusterPerms={clusterPerms}
         onClose={() => setInspected(null)}
         onToggleCordon={handleToggleCordon}
-        onOpenScale={(dep) => setScaleModal({ dep, replicas: dep.desired_replicas, saving: false })}
+        onOpenScale={setScaleModal}
         onRestartDeployment={handleRestartDeployment}
         onDeletePod={handleDeletePod}
         onResourceMutated={handleResourceMutated}
@@ -2043,7 +2019,8 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
       {/* Production Create Resource Modals */}
       <ApplyYAMLModal
         open={showApplyYAML && canApply}
-        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_apply_delete}
+        allowedNamespaces={allowed.yaml}
+        clusterPerms={clusterPerms}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -2052,7 +2029,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
       />
       <ConfigMapFormModal
         open={showCreateCM && canEditConfig}
-        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_edit_config}
+        allowedNamespaces={allowed.configMap}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -2060,8 +2037,8 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
       <SecretFormModal
-        open={showCreateSecret && canApply}
-        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_apply_delete}
+        open={showCreateSecret && canCreateSecret}
+        allowedNamespaces={allowed.secret}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -2069,8 +2046,8 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
       <PVCFormModal
-        open={showCreatePVC && canApply}
-        allowedNamespaces={isClusterAdmin ? undefined : allowed.can_apply_delete}
+        open={showCreatePVC && canCreatePVC}
+        allowedNamespaces={allowed.pvc}
         clusterId={clusterId}
         namespaces={namespaces}
         selectedNs={selectedNs}
@@ -2078,64 +2055,34 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
       <NamespaceFormModal
-        open={showCreateNS && isClusterAdmin}
+        open={showCreateNS && createNamespace}
         clusterId={clusterId}
         onClose={() => setShowCreateNS(false)}
         onSuccess={(msg) => void handleResourceMutated(msg, false)}
       />
 
-      {/* Scale Deployment Modal */}
-      {scaleModal && getNsCaps(scaleModal.dep.namespace).can_workload_ops && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#0d1425] p-5 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">调整 Deployment 副本数</h3>
-              <button
-                type="button"
-                onClick={() => setScaleModal(null)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="mt-1 font-mono text-xs text-slate-400">
-              {scaleModal.dep.namespace}/{scaleModal.dep.name}（当前期望 {scaleModal.dep.desired_replicas} · 就绪 {scaleModal.dep.ready_replicas}）
-            </p>
-            <div className="mt-4">
-              <label className="mb-1.5 block text-xs text-slate-300">目标副本数（0 ~ 100）</label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={scaleModal.replicas}
-                onChange={(e) =>
-                  setScaleModal({
-                    ...scaleModal,
-                    replicas: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
-                  })
-                }
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm text-white"
-              />
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setScaleModal(null)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={scaleModal.saving}
-                onClick={handleScaleSubmit}
-                className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
-              >
-                {scaleModal.saving ? "应用中..." : "确认扩缩容"}
-              </button>
-            </div>
-          </div>
-        </div>
+      {scaleModal && (
+        <ScaleDialog
+          clusterId={clusterId}
+          dep={scaleModal}
+          decision={decision(scaleModal.namespace, "resource:scale")}
+          onClose={() => setScaleModal(null)}
+          onSuccess={(replicas, request) => {
+            setScaleModal(null);
+            setInspected(null);
+            if (request) {
+              setNotice({ kind: "ok", text: `已提交扩缩容审批单 #${request.id}，`, approval: true });
+              void refreshGovernance();
+            } else {
+              setNotice({
+                kind: "ok",
+                text: `已将 ${scaleModal.namespace}/${scaleModal.name} 调整为 ${replicas} 副本`,
+              });
+              void loadTabData("workloads", selectedNs);
+            }
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
       )}
     </div>
   );

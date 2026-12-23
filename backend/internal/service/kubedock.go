@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -77,37 +78,37 @@ type EnvResourceSpec struct {
 }
 
 type CreateAppRequest struct {
-	Code            string                    `json:"code"`
-	Name            string                    `json:"name"`
-	ProjectCode     string                    `json:"project_code"`
-	PrimaryTeamID   string                    `json:"primary_team_id"`
-	CollabTeamIDs   []string                  `json:"collab_team_ids"`
-	PrimaryOwner    string                    `json:"primary_owner"`
-	BackupOwner     string                    `json:"backup_owner"`
-	Tier            string                    `json:"tier"`
-	Owners          []string                  `json:"owners"`
-	RepoURL         string                    `json:"repo_url"`
-	DefaultBranch   string                    `json:"default_branch"`
-	ImageRepository string                    `json:"image_repository"`
-	RegistryType    string                    `json:"registry_type"`
-	Dockerfile      template.DockerfileConfig `json:"dockerfile"`
-	PipelinePreset  string                    `json:"pipeline_preset"` // "standard" or "fast"
-	PipelineSteps   []dag.StepDef             `json:"pipeline_steps"`
-	EnabledEnvs     []string                  `json:"enabled_envs"` // SRE standard env codes e.g. ["dev","qa","prod"]
+	Code            string                     `json:"code"`
+	Name            string                     `json:"name"`
+	ProjectCode     string                     `json:"project_code"`
+	PrimaryTeamID   string                     `json:"primary_team_id"`
+	CollabTeamIDs   []string                   `json:"collab_team_ids"`
+	PrimaryOwner    string                     `json:"primary_owner"`
+	BackupOwner     string                     `json:"backup_owner"`
+	Tier            string                     `json:"tier"`
+	Owners          []string                   `json:"owners"`
+	RepoURL         string                     `json:"repo_url"`
+	DefaultBranch   string                     `json:"default_branch"`
+	ImageRepository string                     `json:"image_repository"`
+	RegistryType    string                     `json:"registry_type"`
+	Dockerfile      template.DockerfileConfig  `json:"dockerfile"`
+	PipelinePreset  string                     `json:"pipeline_preset"` // "standard" or "fast"
+	PipelineSteps   []dag.StepDef              `json:"pipeline_steps"`
+	EnabledEnvs     []string                   `json:"enabled_envs"` // SRE standard env codes e.g. ["dev","qa","prod"]
 	EnvConfigs      map[string]EnvResourceSpec `json:"env_configs,omitempty"`
-	DevStrategy     cd.Strategy               `json:"dev_strategy"`
-	ProdStrategy    cd.Strategy               `json:"prod_strategy"`
-	DevReplicas     int32                     `json:"dev_replicas"`
-	ProdReplicas    int32                     `json:"prod_replicas"`
-	ContainerPort   int32                     `json:"container_port"`
-	HealthPath      string                    `json:"health_path"`
-	CPURequest      string                    `json:"cpu_request"`
-	CPULimit        string                    `json:"cpu_limit"`
-	MemoryRequest   string                    `json:"memory_request"`
-	MemoryLimit     string                    `json:"memory_limit"`
-	EnableIngress   bool                      `json:"enable_ingress"`
-	IngressHost     string                    `json:"ingress_host"`
-	IngressTLS      bool                      `json:"ingress_tls"`
+	DevStrategy     cd.Strategy                `json:"dev_strategy"`
+	ProdStrategy    cd.Strategy                `json:"prod_strategy"`
+	DevReplicas     int32                      `json:"dev_replicas"`
+	ProdReplicas    int32                      `json:"prod_replicas"`
+	ContainerPort   int32                      `json:"container_port"`
+	HealthPath      string                     `json:"health_path"`
+	CPURequest      string                     `json:"cpu_request"`
+	CPULimit        string                     `json:"cpu_limit"`
+	MemoryRequest   string                     `json:"memory_request"`
+	MemoryLimit     string                     `json:"memory_limit"`
+	EnableIngress   bool                       `json:"enable_ingress"`
+	IngressHost     string                     `json:"ingress_host"`
+	IngressTLS      bool                       `json:"ingress_tls"`
 }
 
 type UpdateEnvConfigRequest struct {
@@ -193,6 +194,10 @@ type ReleaseRecord struct {
 }
 
 type PipelineRun struct {
+	plan          []dag.StepDef
+	image         string
+	bindings      map[string][32]byte
+	signers       map[string][]int64
 	ID            int64           `json:"id"`
 	RunNumber     int             `json:"run_number"`
 	AppCode       string          `json:"app_code"`
@@ -212,6 +217,10 @@ type PipelineRun struct {
 }
 
 type KubeDockService struct {
+	policies     []ApprovalPolicyRule
+	lastPolicyID int64
+	changes      db.ChangeStore
+
 	auth              authState
 	secretKey         [32]byte
 	deliveryKeys      []deliveryKey
@@ -229,6 +238,7 @@ type KubeDockService struct {
 	notifySecrets     map[int64]string
 	store             db.Store
 	pendingSnapshot   []byte
+	snapshotWriter    sync.Mutex
 	savingSnapshot    bool
 	activeLanes       map[string]bool
 	postgresDSNMasked string
@@ -301,6 +311,9 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 	svc.seedTeamsData()
 	svc.seedGovernanceData()
 	svc.roles = builtinRoles()
+	svc.policies = defaultPolicies()
+	svc.lastPolicyID = 4
+	svc.changes = db.NewMemoryChangeStore()
 	svc.seedEnvCatalogAndSwimlanes()
 	svc.seedDemoData()
 	svc.seedPlatformResources()
@@ -920,7 +933,7 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 	}
 	member, ok := s.activeMemberLocked(actor)
 	canCreate := s.hasPermissionLocked(actor, PermAppCreate) && inProject(member, projectCode)
-	if !ok || (member.Role != RolePlatformAdmin && !canCreate) {
+	if !ok || !canCreate {
 		return nil, errors.New("权限不足，不能在该项目创建应用")
 	}
 	projectName := projectCode
@@ -1224,14 +1237,32 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
 
-	_, role := s.resolveActorLocked(actor)
-	if !s.canWriteAppLocked(actor, appCode) || (envCode == "prod" && role == RoleDeveloper) {
-		return nil, errors.New("权限不足，无法修改该应用环境")
-	}
 	namespace, cluster := strings.TrimSpace(req.Namespace), strings.TrimSpace(req.Cluster)
 	changesScope := (namespace != "" && namespace != env.Namespace) || (cluster != "" && cluster != env.Cluster)
-	if role != RolePlatformAdmin && (changesScope || req.RequireApprove != env.RequireApprove) {
-		return nil, errors.New("权限不足，仅平台管理员可以更改集群、命名空间和审批要求")
+	if changesScope && !s.hasPermissionLocked(actor, "cluster:namespace_create") || req.RequireApprove != env.RequireApprove && !s.hasPermissionLocked(actor, "approval_policy:manage") {
+		return nil, errors.New("权限不足：不能调整环境绑定或审批要求")
+	}
+	if reflect.DeepEqual(req.Manifest, cd.ManifestConfig{}) {
+		req.Manifest = env.Manifest
+	}
+	old, next := env.Manifest, req.Manifest
+	changes := map[string]bool{
+		"resource:scale":              req.Replicas > 0 && req.Replicas != env.Replicas,
+		"resource:edit_compute":       old.CPURequest != next.CPURequest || old.CPULimit != next.CPULimit || old.MemoryRequest != next.MemoryRequest || old.MemoryLimit != next.MemoryLimit,
+		"resource:edit_env":           !slices.Equal(old.EnvVars, next.EnvVars),
+		"resource:ingress_write":      old.EnableIngress != next.EnableIngress || old.IngressHost != next.IngressHost || old.IngressTLS != next.IngressTLS,
+		"resource:edit_workload_spec": old.Port != next.Port || old.HealthPath != next.HealthPath || old.CanaryWeight != next.CanaryWeight || req.Strategy != "" && req.Strategy != env.Strategy,
+	}
+	authorized := false
+	for code, changed := range changes {
+		allowed := s.appDecisionLocked(actor, appCode, envCode, code).Decision == Allow
+		if changed && !allowed {
+			return nil, fmt.Errorf("权限不足：无法修改 %s", code)
+		}
+		authorized = authorized || allowed
+	}
+	if !authorized {
+		return nil, errors.New("权限不足：不能修改该应用环境")
 	}
 	if s.activeEnv[appCode+":"+envCode] {
 		return nil, errors.New("环境正在操作，暂时不能修改配置")
@@ -1583,7 +1614,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 	initiator, actorRole := s.resolveActorLocked(actorRaw)
 	if verifiedWebhook {
 		initiator, actorRole = "webhook", RoleDeveloper
-	} else if !s.canWriteAppLocked(actorRaw, appCode) {
+	} else if !s.canWriteAppLocked(actorRaw, appCode) || !s.hasPermissionLocked(actorRaw, PermPipelineRun) {
 		s.recordAuditLocked(initiator, actorRole, "trigger_run", "app/"+appCode, "blocked", "无权触发此应用的流水线")
 		s.mu.Unlock()
 		return nil, errors.New("权限不足，无法触发该应用的流水线")
@@ -1712,7 +1743,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 		s.mu.Unlock()
 		return nil, errors.New("不能发布 Mock 演练镜像")
 	}
-	run := &PipelineRun{
+	run := &PipelineRun{plan: stepsSnapshot, image: fullImage, bindings: map[string][32]byte{}, signers: map[string][]int64{},
 		ID:            runID,
 		RunNumber:     runNum,
 		AppCode:       app.Code,
@@ -1847,11 +1878,11 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			}
 			lockKey := fmt.Sprintf("%s:%s", app.Code, envCode)
 			s.mu.Lock()
-			if !verifiedWebhook && !s.canWriteAppLocked(actorRaw, appCode) {
+			if !verifiedWebhook && (!s.canWriteAppLocked(actorRaw, appCode) || !s.hasPermissionLocked(actorRaw, PermPipelineRun)) {
 				s.mu.Unlock()
 				return errors.New("发起人已失去应用发布权限")
 			}
-			if s.activeEnv[lockKey] {
+			if s.busyLocked(s.envKeysLocked(lockKey)) {
 				s.mu.Unlock()
 				return fmt.Errorf("environment %s already has an active deployment", envCode)
 			}
@@ -1863,7 +1894,17 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			strategy := env.Strategy
 			if envCode == "prod" {
 				strategy = prodStrategy
-				if err := s.checkProductionStepLocked(app, env.RequireApprove, run.engine.Snapshot()); err != nil {
+				require := env.RequireApprove
+				if !verifiedWebhook {
+					member, _ := s.activeMemberLocked(actorRaw)
+					role := s.roleLocked(string(member.Role))
+					if role == nil || role.ProdRules["release:deploy"] == Deny {
+						s.mu.Unlock()
+						return errors.New("权限不足：角色禁止生产发布")
+					}
+					require = require || role.ProdRules["release:deploy"] != Allow
+				}
+				if err := s.checkProductionStepLocked(app, run, step, require); err != nil {
 					s.recordAuditLocked(initiator, actorRole, "deploy_prod", "app/"+appCode+"/prod", "blocked", err.Error())
 					s.mu.Unlock()
 					return err
@@ -1882,7 +1923,11 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					return errors.New("Kaniko 制品尚未验证，不能部署")
 				}
 			}
-			s.activeEnv[lockKey] = true
+			unlockWrite := s.claimLocked(s.envKeysLocked(lockKey))
+			if unlockWrite == nil {
+				s.mu.Unlock()
+				return fmt.Errorf("目标正在变更或无法取得写锁")
+			}
 			relID := s.nextRelID
 			s.nextRelID++
 			spec := cd.DeploySpec{
@@ -1902,7 +1947,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			s.mu.Unlock()
 			defer func() {
 				s.mu.Lock()
-				delete(s.activeEnv, lockKey)
+				unlockWrite()
 				s.mu.Unlock()
 			}()
 
@@ -2019,21 +2064,6 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 	return initialSnap, nil
 }
 
-func (s *KubeDockService) checkProductionStepLocked(app *AppSummary, requireApproval bool, steps []dag.StepState) error {
-	if s.freeze.Enabled {
-		return fmt.Errorf("全局生产封网生效中（%s）：禁止生产发布", s.freeze.Reason)
-	}
-	if warning := s.computeOrphanWarningLocked(app); warning != "" {
-		return fmt.Errorf("孤儿服务拦截：%s", warning)
-	}
-	if requireApproval && !slices.ContainsFunc(steps, func(st dag.StepState) bool {
-		return st.Type == dag.StepTypeApproval && st.Status == dag.StatusSucceeded
-	}) {
-		return errors.New("生产环境需要审批，本次运行尚无已通过的审批步骤")
-	}
-	return nil
-}
-
 func (s *KubeDockService) ApproveStep(runID int64, stepKey string, approved bool, comment string, actor ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2046,7 +2076,7 @@ func (s *KubeDockService) ApproveStep(runID int64, stepKey string, approved bool
 		actorRaw = actor[0]
 	}
 	name, role := s.resolveActorLocked(actorRaw)
-	policy := s.apps[run.AppCode].ApprovalPolicy
+	policy := s.releasePolicyLocked(s.apps[run.AppCode], run.Initiator)
 	if err := s.validateApprovalGuardrailsLocked(name, role, run.AppCode, run.Initiator, policy, approved); err != nil {
 		return err
 	}
@@ -2062,6 +2092,13 @@ func (s *KubeDockService) ApproveStep(runID int64, stepKey string, approved bool
 		if slices.Contains(votes, name) {
 			return nil
 		}
+		binding := s.releaseBindingLocked(run, stepKey)
+		if v, exists := run.bindings[stepKey]; exists && v != binding {
+			return errors.New("审批目标或制品发生变化，请重新运行")
+		}
+		run.bindings[stepKey] = binding
+		signer, _ := s.activeMemberLocked(actorRaw)
+		run.signers[stepKey] = append(run.signers[stepKey], signer.ID)
 		votes = append(votes, name)
 		if policy.Mode == "all" && len(policy.Approvers) > 1 {
 			count := 0
@@ -2131,13 +2168,13 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 
 	actorName, actorRole := s.resolveActorLocked(actor)
 	resource := fmt.Sprintf("app/%s/%s", app.Code, env.Code)
-	if !s.canWriteAppLocked(actor, app.Code) || (env.Code == "prod" && actorRole == RoleDeveloper) {
+	if s.appDecisionLocked(actor, app.Code, env.Code, "release:rollback").Decision != Allow {
 		s.recordAuditLocked(actorName, actorRole, "rollback_release", resource, "blocked", "权限不足，无法回滚")
 		s.mu.Unlock()
 		return nil, errors.New("权限不足，无法回滚该环境")
 	}
 	lockKey := app.Code + ":" + env.Code
-	if s.activeEnv[lockKey] {
+	if s.busyLocked(s.envKeysLocked(lockKey)) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("环境 %s 正在发布，无法回滚", target.Environment)
 	}
@@ -2160,8 +2197,12 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 			mode = "mock"
 		}
 	}
-	s.activeEnv[lockKey] = true
-	defer func() { s.mu.Lock(); delete(s.activeEnv, lockKey); s.mu.Unlock() }()
+	unlockWrite := s.claimLocked(s.envKeysLocked(lockKey))
+	if unlockWrite == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("目标正在变更或无法取得写锁")
+	}
+	defer func() { s.mu.Lock(); unlockWrite(); s.mu.Unlock() }()
 	newRelID := s.nextRelID
 	s.nextRelID++
 	prevImage := env.CurrentImage

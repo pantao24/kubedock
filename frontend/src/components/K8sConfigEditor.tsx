@@ -73,21 +73,22 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   const currentEnv: EnvState | undefined =
     app.environments.find((e) => e.code === envCode) || app.environments[0];
 
-  const { currentUser } = useGovernance();
-  const admin = currentUser?.role === "platform_admin";
+  const { hasPermission } = useGovernance();
+  const canChangeCluster = hasPermission("cluster:namespace_create");
+  const canEditApproval = hasPermission("approval_policy:manage");
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
   useEffect(() => {
-    if (!admin) return;
+    if (!canChangeCluster) return;
     const controller = new AbortController();
     apiFetch(`${API_BASE}/clusters`, {signal: controller.signal})
       .then((r) => r.json()).then((data) => setClusters(data.clusters || [])).catch(() => {});
     return () => controller.abort();
-  }, [admin]);
+  }, [canChangeCluster]);
   const [cluster, setCluster] = useState("");
   const [namespace, setNamespace] = useState("");
   const [strategy, setStrategy] = useState<Strategy>("rolling");
   const [replicas, setReplicas] = useState<number>(2);
-  const [requireApprove, setRequireApprove] = useState<boolean>(false);
+  const [draftApproval, setRequireApprove] = useState(true);
   const [manifest, setManifest] = useState<ManifestConfig>({
     port: 8080,
     cpu_request: "250m",
@@ -121,7 +122,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
       loadedRevision.current = null;
       return;
     }
-    const revision = JSON.stringify([app.code, currentEnv.code, currentEnv.live_yaml]);
+    const revision = JSON.stringify([app.code, currentEnv.code, currentEnv.require_approve, currentEnv.live_yaml]);
     if (loadedRevision.current === revision) return;
     loadedRevision.current = revision;
     setCluster(currentEnv.cluster);
@@ -136,6 +137,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   }, [app.code, currentEnv]);
 
   // Real-time YAML & Diff preview via Go backend
+  const requireApprove = canEditApproval ? draftApproval : currentEnv?.require_approve ?? true;
   const previewEnv = currentEnv?.code;
   useEffect(() => {
     if (!previewEnv) return;
@@ -318,12 +320,17 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
               2. 基础副本、端口与健康检查
             </div>
             <label className="block text-xs text-slate-300">
-              目标集群（仅平台管理员可修改）
-              <select value={cluster} disabled={!admin} onChange={(e) => setCluster(e.target.value)}
+              目标集群（需命名空间管理权限）
+              <select value={cluster} disabled={!canChangeCluster} onChange={(e) => setCluster(e.target.value)}
                 className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2">
                 {!clusters.some((c) => c.name === cluster) && <option value={cluster}>{cluster}</option>}
                 {clusters.map((c) => <option key={c.id} value={c.name}>{c.name} · {c.status === "connected" ? "已连通" : "未确认连接"}</option>)}
               </select>
+            </label>
+            <label className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" className="accent-sky-500" checked={requireApprove} disabled={!canEditApproval} onChange={(e) => setRequireApprove(e.target.checked)} />
+              发布前需要审批
+              <span className="text-[11px] text-slate-400">{canEditApproval ? "全局强制审批策略仍然生效" : "仅审批策略管理员可更改"}</span>
             </label>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="sm:col-span-2">

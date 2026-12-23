@@ -123,24 +123,35 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 	_, path, _ := strings.Cut(pattern, "/api/v1/")
 	resource, _, _ := strings.Cut(path, "/")
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	if m.Role == service.RolePlatformAdmin && resource != "clusters" && resource != "roles" && resource != "rbac" {
-		return true
-	}
+	has := func(c string) bool { return s.svc.HasPermission(m.Username, c) }
 	switch resource {
+	case "approval-policies":
+		return has("approval_policy:manage")
+	case "change-requests":
+		return true
+	case "governance":
+		return read || path == "governance/freeze" && has("freeze:manage")
+	case "environments":
+		return read || has("env_catalog:manage")
+	case "teams", "projects":
+		return read || has("org_team:manage")
 	case "clusters":
 		switch {
 		case strings.HasPrefix(path, "clusters/{id}/grants"):
-			return s.svc.HasPermission(m.Username, service.PermClusterAdmin) || s.svc.HasPermission(m.Username, service.PermOrgManage)
-		case path == "clusters" && !read, path == "clusters/{id}", path == "clusters/{id}/test":
-			return s.svc.HasPermission(m.Username, service.PermClusterAdmin)
+			return has("grant:manage")
+		case path == "clusters":
+			return read || has("cluster:add")
+		case path == "clusters/{id}":
+			return has("cluster:delete")
+		case path == "clusters/{id}/test":
+			return has("cluster:test")
 		default:
-			// Console handlers pass the authenticated username to the namespace policy.
-			return path == "clusters" && read || strings.HasPrefix(path, "clusters/{id}/")
+			return strings.HasPrefix(path, "clusters/{id}/")
 		}
 	case "roles", "rbac":
-		return read || s.svc.HasPermission(m.Username, service.PermOrgManage)
+		return read || has("role:define")
 	case "registries", "git-credentials", "notifications":
-		return s.svc.DemoAuthEnabled() && read && !strings.Contains(path, "/")
+		return has(map[string]string{"registries": "registry:manage", "git-credentials": "git_webhook:manage", "notifications": "notify:manage"}[resource]) || s.svc.DemoAuthEnabled() && read && !strings.Contains(path, "/")
 	case "audit-logs":
 		return m.ProjectScope == "*" && s.svc.HasPermission(m.Username, service.PermAuditRead)
 	case "apps":
@@ -149,19 +160,41 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 			return read && s.svc.HasPermission(m.Username, service.PermAppRead) || !read && s.svc.HasPermission(m.Username, service.PermAppCreate)
 		}
 		if strings.HasSuffix(path, "/ownership") {
-			return m.Role == service.RoleAppOwner
+			return has("app:edit_meta")
 		} // Service checks ownership or orphan claim.
-		if !read && (strings.HasSuffix(path, "/strategy") || strings.HasSuffix(path, "/pipeline") || strings.HasSuffix(path, "/dockerfile")) && m.Role != service.RoleAppOwner {
+		if !read && (strings.HasSuffix(path, "/strategy") || strings.HasSuffix(path, "/pipeline") || strings.HasSuffix(path, "/dockerfile")) && !has("pipeline:edit") {
 			return false
 		}
-		return s.svc.CanAccessApp(m, code, !read && !strings.HasSuffix(path, "/preview-yaml"))
+		if !s.svc.CanAccessApp(m, code, false) {
+			return false
+		}
+		if strings.HasSuffix(path, "/runs") {
+			return has("pipeline:run")
+		}
+		if strings.HasSuffix(path, "/logs") {
+			tier := "nonprod"
+			if r.PathValue("envCode") == "prod" {
+				tier = "prod"
+			}
+			return s.svc.EvaluateAction("resource:logs", tier, "", m.Username).Decision == service.Allow
+		}
+		if strings.HasSuffix(path, "/rotate-secret") {
+			return has("git_webhook:manage") || has("pipeline:edit")
+		}
+		if strings.HasSuffix(path, "/sync") || strings.HasSuffix(path, "/adopt") || strings.HasSuffix(path, "/deploy-live") || strings.HasSuffix(path, "/config") {
+			return true
+		}
+		return read || strings.HasSuffix(path, "/preview-yaml") || s.svc.CanAccessApp(m, code, true)
 	case "runs":
 		if r.PathValue("id") == "" {
 			return read
 		}
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		run, err := s.svc.GetRun(id)
-		return err == nil && s.svc.CanAccessApp(m, run.AppCode, !read && !strings.HasSuffix(path, "/approve"))
+		if !read && strings.HasSuffix(path, "/approve") {
+			return err == nil && has("release:approve")
+		}
+		return err == nil && s.svc.CanAccessApp(m, run.AppCode, false) && (read || has("pipeline:run"))
 	case "releases":
 		if !read {
 			return strings.HasSuffix(path, "/rollback")
@@ -173,16 +206,19 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 		rel, err := s.svc.GetRelease(id)
 		return err == nil && s.svc.CanAccessApp(m, rel.AppCode, false)
 	case "swimlanes":
-		return read || m.Role == service.RoleAppOwner || m.Role == service.RoleDeveloper
+		return read || has("swimlane:manage")
 	case "templates", "pipelines":
 		return true // Stateless render / validation.
 	case "approvals":
-		return read || m.Role == service.RoleAppOwner
+		return read || has("release:approve")
 	case "members":
-		if !read && (path == "members" || path == "members/{id}/role") {
-			return s.svc.HasPermission(m.Username, service.PermOrgManage)
+		if path == "members/{id}/role" {
+			return has("role:assign")
 		}
-		return read || path == "members/handover" && m.Role == service.RoleAppOwner
+		if path == "members/handover" {
+			return has("org_team:manage") || has("app:edit_meta")
+		}
+		return read || has("member:manage")
 	default:
 		return read
 	}

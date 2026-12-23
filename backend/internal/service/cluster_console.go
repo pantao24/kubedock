@@ -81,10 +81,10 @@ func (s *KubeDockService) boundEnvCodesLocked(clusterName string) []string {
 
 // consoleRead authorizes explicit targets before contacting Kubernetes. Collection
 // reads with no target are narrowed by the returned visibility map.
-func (s *KubeDockService) consoleRead(id int64, ns, actor, operation string, collection bool) (*ClusterPermissionSummary, error) {
+func (s *KubeDockService) consoleRead(id int64, ns, actor, operation string, collection bool, deployment ...string) (*ClusterPermissionSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, err := s.resolveClusterPermissionsLocked(id, actor)
+	p, err := s.resolveClusterPermissionsLocked(id, actor, ns)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +92,9 @@ func (s *KubeDockService) consoleRead(id int64, ns, actor, operation string, col
 		err = errors.New("权限不足：需要有效的在职成员及角色")
 	} else if !collection || (strings.TrimSpace(ns) != "" && strings.TrimSpace(ns) != "all") {
 		err = p.authorize(ns, "read")
+		if !collection && p.Namespaces[ns].shared && (len(deployment) == 0 || p.Namespaces[ns].deployments[deployment[0]] == "") {
+			err = errors.New("权限不足：共享空间未验证资源归属")
+		}
 	}
 	name, role := s.resolveActorLocked(actor)
 	target := fmt.Sprintf("cluster/%d/%s", id, ns)
@@ -138,7 +141,9 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 		return resp, nil
 	}
 	resp.Live = true
-	ov.NamespaceUsage = slices.DeleteFunc(ov.NamespaceUsage, func(v cd.NamespaceUsage) bool { return !perms.canRead(v.Namespace) })
+	ov.NamespaceUsage = slices.DeleteFunc(ov.NamespaceUsage, func(v cd.NamespaceUsage) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
 	resp.Overview = ov
 	resp.Nodes = nodes
 
@@ -193,7 +198,7 @@ func (s *KubeDockService) SetClusterNodeCordoned(ctx context.Context, id int64, 
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, "", "cluster_admin", actor)
+	authErr := s.authorizeClusterActionLocked(id, "", "cluster:node_cordon", actor)
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_node_cordon", fmt.Sprintf("cluster/%d/node/%s", id, nodeName), "blocked", authErr.Error())
 		s.mu.Unlock()
@@ -250,7 +255,7 @@ func (s *KubeDockService) CreateClusterNamespaceWithLabels(ctx context.Context, 
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, name, "cluster_admin", actor)
+	authErr := s.authorizeClusterActionLocked(id, name, "cluster:namespace_create", actor)
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_create_namespace", fmt.Sprintf("cluster/%d/ns/%s", id, name), "blocked", authErr.Error())
 		s.mu.Unlock()
@@ -300,8 +305,12 @@ func (s *KubeDockService) ListClusterWorkloads(ctx context.Context, id int64, na
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	deps, pods, err := d.ListClusterWorkloads(qctx, namespace)
-	deps = slices.DeleteFunc(deps, func(v cd.ClusterDeploymentInfo) bool { return !perms.canRead(v.Namespace) })
-	pods = slices.DeleteFunc(pods, func(v cd.ClusterPodInfo) bool { return !perms.canRead(v.Namespace) })
+	deps = slices.DeleteFunc(deps, func(v cd.ClusterDeploymentInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared && (perms.Namespaces[v.Namespace].deployments[v.Name] == "" || perms.Namespaces[v.Namespace].deployments[v.Name] != v.Labels["app"] || !v.ManagedByKubeDock)
+	})
+	pods = slices.DeleteFunc(pods, func(v cd.ClusterPodInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
 	return deps, pods, err
 }
 
@@ -323,12 +332,24 @@ func (s *KubeDockService) ListClusterWorkloadsBundle(ctx context.Context, id int
 	if err != nil {
 		return nil, err
 	}
-	b.Deployments = slices.DeleteFunc(b.Deployments, func(v cd.ClusterDeploymentInfo) bool { return !perms.canRead(v.Namespace) })
-	b.StatefulSets = slices.DeleteFunc(b.StatefulSets, func(v cd.ClusterStatefulSetInfo) bool { return !perms.canRead(v.Namespace) })
-	b.DaemonSets = slices.DeleteFunc(b.DaemonSets, func(v cd.ClusterDaemonSetInfo) bool { return !perms.canRead(v.Namespace) })
-	b.Jobs = slices.DeleteFunc(b.Jobs, func(v cd.ClusterJobInfo) bool { return !perms.canRead(v.Namespace) })
-	b.CronJobs = slices.DeleteFunc(b.CronJobs, func(v cd.ClusterCronJobInfo) bool { return !perms.canRead(v.Namespace) })
-	b.Pods = slices.DeleteFunc(b.Pods, func(v cd.ClusterPodInfo) bool { return !perms.canRead(v.Namespace) })
+	b.Deployments = slices.DeleteFunc(b.Deployments, func(v cd.ClusterDeploymentInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared && (perms.Namespaces[v.Namespace].deployments[v.Name] == "" || perms.Namespaces[v.Namespace].deployments[v.Name] != v.Labels["app"] || !v.ManagedByKubeDock)
+	})
+	b.StatefulSets = slices.DeleteFunc(b.StatefulSets, func(v cd.ClusterStatefulSetInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.DaemonSets = slices.DeleteFunc(b.DaemonSets, func(v cd.ClusterDaemonSetInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.Jobs = slices.DeleteFunc(b.Jobs, func(v cd.ClusterJobInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.CronJobs = slices.DeleteFunc(b.CronJobs, func(v cd.ClusterCronJobInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.Pods = slices.DeleteFunc(b.Pods, func(v cd.ClusterPodInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
 	return b, nil
 }
 
@@ -337,12 +358,26 @@ func (s *KubeDockService) ScaleClusterDeployment(ctx context.Context, id int64, 
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "workload_ops", actor)
+	authErr := s.evaluateTargetLocked(id, namespace, "resource:scale", actor, name).direct()
+	a, env, unique := s.bindingLocked(cfg.Name, namespace, name)
+	keys := scaleKeys(cfg.Name, namespace, name, a, env)
+	if authErr == nil && (!unique || s.busyLocked(keys)) {
+		authErr = errors.New("部署目标冲突或已有操作正在执行")
+	}
+	if authErr == nil && s.freeze.Enabled && (cfg.Environment == "prod" || strings.HasPrefix(namespace, "prod-") || env != nil && env.Code == "prod") {
+		authErr = errors.New("生产封网中")
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_scale_deployment", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", authErr.Error())
 		s.mu.Unlock()
 		return nil, authErr
 	}
+	release := s.claimLocked(keys)
+	if release == nil {
+		s.mu.Unlock()
+		return nil, errors.New("目标正在变更或无法取得写锁")
+	}
+	defer func() { s.mu.Lock(); release(); s.mu.Unlock() }()
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -350,13 +385,23 @@ func (s *KubeDockService) ScaleClusterDeployment(ctx context.Context, id int64, 
 
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	dep, err := d.ScaleDeployment(qctx, namespace, name, replicas, actor)
+	base, err := d.ReadScaleBase(qctx, namespace, name)
+	var dep *cd.ClusterDeploymentInfo
+	if err == nil && a != nil && (!base.Managed || base.App != a.Code) {
+		err = errors.New("权限不足：无法验证部署归属")
+	}
+	if err == nil {
+		dep, err = d.ScaleIfUnchanged(qctx, namespace, name, base, replicas, actor, "", 0)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_scale_deployment", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, namespace, name), "blocked", "扩缩容失败")
 		return nil, err
 	}
+	a, env, _ = s.bindingLocked(cfg.Name, namespace, name)
+	syncScale(a, env, replicas)
+	s.persistAsyncLocked()
 	s.recordAuditLocked(actorName, actorRole, "cluster_scale_deployment", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, namespace, name), "allowed", fmt.Sprintf("调整副本数为 %d", replicas))
 	return dep, nil
 }
@@ -366,7 +411,19 @@ func (s *KubeDockService) RestartClusterDeployment(ctx context.Context, id int64
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "workload_ops", actor)
+	authErr := s.evaluateTargetLocked(id, namespace, "resource:restart", actor, name).direct()
+	var expected string
+	if authErr == nil {
+		perms, _ := s.resolveClusterPermissionsLocked(id, actor, namespace)
+		expected = perms.Namespaces[namespace].deployments[name]
+	}
+	if authErr == nil {
+		var release func()
+		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, "deployment", name)
+		if release != nil {
+			defer release()
+		}
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_restart_deployment", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", authErr.Error())
 		s.mu.Unlock()
@@ -379,7 +436,7 @@ func (s *KubeDockService) RestartClusterDeployment(ctx context.Context, id int64
 
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	err = d.RestartDeployment(qctx, namespace, name, actor)
+	err = d.RestartDeployment(qctx, namespace, name, actor, expected)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
@@ -392,7 +449,7 @@ func (s *KubeDockService) RestartClusterDeployment(ctx context.Context, id int64
 
 // GetClusterDeploymentYAML fetches live YAML of a Deployment.
 func (s *KubeDockService) GetClusterDeploymentYAML(ctx context.Context, id int64, namespace, name, actor string) (string, error) {
-	_, err := s.consoleRead(id, namespace, actor, "get_cluster_deployment_yaml", false)
+	perms, err := s.consoleRead(id, namespace, actor, "get_cluster_deployment_yaml", false, name)
 	if err != nil {
 		return "", err
 	}
@@ -404,7 +461,7 @@ func (s *KubeDockService) GetClusterDeploymentYAML(ctx context.Context, id int64
 	}
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return d.GetDeploymentYAML(qctx, namespace, name)
+	return d.GetDeploymentYAML(qctx, namespace, name, perms.Namespaces[namespace].deployments[name])
 }
 
 // GetClusterPodYAML fetches live YAML of a Pod.
@@ -457,7 +514,14 @@ func (s *KubeDockService) DeleteClusterPod(ctx context.Context, id int64, namesp
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "workload_ops", actor)
+	authErr := s.authorizeClusterActionLocked(id, namespace, "resource:delete_pod", actor)
+	if authErr == nil {
+		var release func()
+		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, "pod", podName)
+		if release != nil {
+			defer release()
+		}
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_delete_pod", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, podName), "blocked", authErr.Error())
 		s.mu.Unlock()
@@ -499,11 +563,21 @@ func (s *KubeDockService) ListClusterNetworkConfig(ctx context.Context, id int64
 	if err != nil {
 		return nil, err
 	}
-	b.Services = slices.DeleteFunc(b.Services, func(v cd.ClusterServiceInfo) bool { return !perms.canRead(v.Namespace) })
-	b.Ingresses = slices.DeleteFunc(b.Ingresses, func(v cd.ClusterIngressInfo) bool { return !perms.canRead(v.Namespace) })
-	b.ConfigMaps = slices.DeleteFunc(b.ConfigMaps, func(v cd.ClusterConfigMapInfo) bool { return !perms.canRead(v.Namespace) })
-	b.Secrets = slices.DeleteFunc(b.Secrets, func(v cd.ClusterSecretInfo) bool { return !perms.canRead(v.Namespace) })
-	b.PVCs = slices.DeleteFunc(b.PVCs, func(v cd.ClusterPVCInfo) bool { return !perms.canRead(v.Namespace) })
+	b.Services = slices.DeleteFunc(b.Services, func(v cd.ClusterServiceInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.Ingresses = slices.DeleteFunc(b.Ingresses, func(v cd.ClusterIngressInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.ConfigMaps = slices.DeleteFunc(b.ConfigMaps, func(v cd.ClusterConfigMapInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.Secrets = slices.DeleteFunc(b.Secrets, func(v cd.ClusterSecretInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
+	b.PVCs = slices.DeleteFunc(b.PVCs, func(v cd.ClusterPVCInfo) bool {
+		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
+	})
 	return b, nil
 }
 
@@ -527,7 +601,7 @@ func (s *KubeDockService) ListClusterEventsFiltered(ctx context.Context, id int6
 	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	return d.ListVisibleEvents(qctx, namespace, objectKind, objectName, limit, func(ev cd.ClusterEventInfo) bool {
-		return perms.AllNamespaces || ev.Namespace != "" && !strings.EqualFold(ev.ObjectKind, "Node") && perms.canRead(ev.Namespace)
+		return perms.AllNamespaces || ev.Namespace != "" && !strings.EqualFold(ev.ObjectKind, "Node") && perms.canRead(ev.Namespace) && !perms.Namespaces[ev.Namespace].shared
 	})
 }
 
@@ -564,17 +638,48 @@ func (s *KubeDockService) ApplyClusterYAML(ctx context.Context, id int64, rawYAM
 		return nil, parseErr
 	}
 	kind, ns, name := manifest.Target()
-	action := "apply_delete"
+	action := "cluster:yaml_apply"
 	if kind == "Namespace" {
-		action = "cluster_admin"
+		action = "cluster:namespace_create"
 		ns = name
 	}
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
 	authErr := s.authorizeClusterActionLocked(id, ns, action, actor)
+	if authErr == nil && kind == "Namespace" && !s.hasPermissionLocked(actor, "cluster:yaml_apply") {
+		authErr = errors.New("权限不足：缺少下发清单权限")
+	}
+	if authErr == nil && kind == "Deployment" {
+		a, env, unique := s.bindingLocked(cfg.Name, ns, name)
+		ec := "dev"
+		if env != nil {
+			ec = env.Code
+		}
+		if !unique || a != nil && s.appDecisionLocked(actor, a.Code, ec, "release:deploy").Decision != Allow {
+			authErr = errors.New("权限不足：托管工作负载需要发布权限或审批")
+		}
+	}
+	if authErr == nil && kind != "Namespace" {
+		required := map[string][]string{"ConfigMap": {"resource:configmap_write"}, "Secret": {"resource:secret_rotate"}, "PersistentVolumeClaim": {"resource:pvc_create"}, "Service": {"resource:service_write"}, "Ingress": {"resource:ingress_write"}, "Deployment": {"resource:edit_workload_spec", "resource:edit_compute", "resource:edit_env", "resource:scale", "resource:pvc_mount", "resource:restart"}}[kind]
+		if len(required) == 0 {
+			authErr = errors.New("权限不足：未授权的资源类型")
+		}
+		for _, c := range required {
+			if authErr = s.authorizeClusterActionLocked(id, ns, c, actor); authErr != nil {
+				break
+			}
+		}
+	}
 	if cd.IsProtectedService(kind, ns, name) {
 		authErr = errors.New("权限不足：禁止修改或删除 default/kubernetes 服务")
+	}
+	if authErr == nil {
+		var release func()
+		release, authErr = s.claimConsoleLocked(cfg.Name, ns, kind, name)
+		if release != nil {
+			defer release()
+		}
 	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_apply_yaml", fmt.Sprintf("cluster/%d", id), "blocked", authErr.Error())
@@ -606,7 +711,14 @@ func (s *KubeDockService) UpsertClusterConfigMap(ctx context.Context, id int64, 
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "edit_config", actor)
+	authErr := s.authorizeClusterActionLocked(id, namespace, "resource:configmap_write", actor)
+	if authErr == nil {
+		var release func()
+		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, "configmap", name)
+		if release != nil {
+			defer release()
+		}
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_upsert_configmap", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", authErr.Error())
 		s.mu.Unlock()
@@ -636,7 +748,14 @@ func (s *KubeDockService) UpsertClusterSecret(ctx context.Context, id int64, nam
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "apply_delete", actor)
+	authErr := s.authorizeClusterActionLocked(id, namespace, "resource:secret_rotate", actor)
+	if authErr == nil {
+		var release func()
+		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, "secret", name)
+		if release != nil {
+			defer release()
+		}
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_upsert_secret", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", authErr.Error())
 		s.mu.Unlock()
@@ -666,7 +785,14 @@ func (s *KubeDockService) CreateClusterPVC(ctx context.Context, id int64, namesp
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "apply_delete", actor)
+	authErr := s.authorizeClusterActionLocked(id, namespace, "resource:pvc_create", actor)
+	if authErr == nil {
+		var release func()
+		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, "persistentvolumeclaim", name)
+		if release != nil {
+			defer release()
+		}
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_create_pvc", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, name), "blocked", authErr.Error())
 		s.mu.Unlock()
@@ -696,9 +822,20 @@ func (s *KubeDockService) DeleteClusterResource(ctx context.Context, id int64, k
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "apply_delete", actor)
+	action := "resource:delete"
+	if cd.NormalizeResourceKind(kind) == "Pod" {
+		action = "resource:delete_pod"
+	}
+	authErr := s.authorizeClusterActionLocked(id, namespace, action, actor)
 	if cd.IsProtectedService(kind, namespace, name) {
 		authErr = errors.New("权限不足：禁止修改或删除 default/kubernetes 服务")
+	}
+	if authErr == nil {
+		var release func()
+		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, kind, name)
+		if release != nil {
+			defer release()
+		}
 	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_delete_resource", fmt.Sprintf("cluster/%d/%s/%s/%s", id, kind, namespace, name), "blocked", authErr.Error())

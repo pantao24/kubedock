@@ -26,7 +26,7 @@ import { useGovernance } from "@/components/UserContext";
 
 export default function ClustersPage() {
   const { currentUser, demoAuthEnabled, hasPermission } = useGovernance();
-  const isAdmin = hasPermission("cluster:admin");
+  const canAdd = hasPermission("cluster:add");
 
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
   const [envCatalog, setEnvCatalog] = useState<EnvironmentTemplate[]>([]);
@@ -153,7 +153,7 @@ export default function ClustersPage() {
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             刷新状态
           </button>
-          {isAdmin ? (
+          {canAdd ? (
             <button
               type="button"
               onClick={() => setShowForm((v) => !v)}
@@ -166,20 +166,20 @@ export default function ClustersPage() {
             <button
               type="button"
               disabled
-              title="接入新集群需要集群管理权限"
+              title="需要集群接入权限"
               className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/60 px-3.5 py-1.5 text-xs font-medium text-slate-500"
             >
               <Plus className="h-3.5 w-3.5" />
-              接入 K8s 集群（需管理员）
+              接入 K8s 集群（未授权）
             </button>
           )}
         </div>
       </div>
 
-      {!isAdmin && currentUser && (
+      {!canAdd && currentUser && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
           <span>
-            进入集群可查看已授权的命名空间和可用操作。接入集群、测试连通性和管理节点需要集群管理权限。
+            进入集群可查看已授权的命名空间和可用操作。接入集群、测试连通性和管理节点分别授权。
           </span>
         </div>
       )}
@@ -264,7 +264,7 @@ export default function ClustersPage() {
       )}
 
       {/* Add Cluster Form */}
-      {isAdmin && showForm && (
+      {canAdd && showForm && (
         <form
           onSubmit={handleCreate}
           className="grid gap-4 rounded-xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"
@@ -433,7 +433,7 @@ export default function ClustersPage() {
                     进入集群控制台
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
-                  {isAdmin && (
+                  {hasPermission("cluster:test") && (
                     <button
                       type="button"
                       disabled={testingId === c.id}
@@ -445,7 +445,7 @@ export default function ClustersPage() {
                     </button>
                   )}
                 </div>
-                {isAdmin && (
+                {hasPermission("cluster:delete") && (
                   <button
                     type="button"
                     onClick={() => handleDelete(c)}

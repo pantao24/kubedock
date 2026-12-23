@@ -41,6 +41,9 @@ type LiveDeployResult struct {
 }
 
 type persistedSnapshot struct {
+	RBACVersion      int                     `json:"rbac_version"`
+	Policies         []ApprovalPolicyRule    `json:"approval_policies"`
+	LastPolicyID     int64                   `json:"last_policy_id"`
 	Roles            []RoleDefinition        `json:"roles"`
 	ClusterGrants    []ClusterNamespaceGrant `json:"cluster_grants"`
 	LastGrantID      int64                   `json:"last_grant_id"`
@@ -102,6 +105,20 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		}
 		secrets := snapshotSecrets{Webhooks: map[string]string{}, Registries: map[int64]string{}, Notifications: map[int64]string{}}
 		migrate := len(snap.WebhookSecrets) > 0
+		if snap.RBACVersion > 2 {
+			return errors.New("不支持更高版本的授权快照")
+		}
+		if snap.RBACVersion < 2 {
+			if len(snap.Roles) == 0 {
+				snap.Roles = builtinRoles()
+			} else {
+				migrateRoles(snap.Roles)
+			}
+			snap.RBACVersion = 2
+			snap.Policies = defaultPolicies()
+			snap.LastPolicyID = 4
+			migrate = true
+		}
 		if snap.EncryptedSecrets != "" {
 			secrets, err = s.openSecrets(snap.EncryptedSecrets)
 			if err != nil {
@@ -171,6 +188,7 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.store = store
+		s.changes = store
 		s.postgresDSNMasked = maskedDSN
 		s.apps = snap.Apps
 		s.webhookSecrets, s.registrySecrets, s.notifySecrets = secrets.Webhooks, secrets.Registries, secrets.Notifications
@@ -193,6 +211,16 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		}
 		s.members = snap.Members
 		s.roles = snap.Roles
+		for i := range s.roles {
+			s.roles[i].project()
+		}
+		if snap.Policies != nil {
+			s.policies = snap.Policies
+			s.lastPolicyID = snap.LastPolicyID
+			for _, p := range s.policies {
+				s.lastPolicyID = max(s.lastPolicyID, p.ID)
+			}
+		}
 		if len(s.roles) == 0 {
 			s.roles = builtinRoles()
 		}
@@ -338,6 +366,7 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 	}
 	s.mu.Lock()
 	s.store = store
+	s.changes = store
 	s.postgresDSNMasked = maskedDSN
 	s.mu.Unlock()
 	for _, rel := range releasesCopy {
@@ -400,7 +429,7 @@ func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
 		return nil, err
 	}
 	snap := persistedSnapshot{
-		Roles:             s.roles,
+		Roles: s.roles, RBACVersion: 2, Policies: s.policies, LastPolicyID: s.lastPolicyID,
 		ClusterGrants:     s.clusterGrants,
 		LastGrantID:       s.lastGrantID,
 		Apps:              s.apps,
@@ -466,10 +495,12 @@ func (s *KubeDockService) saveSnapshots(store db.Store) {
 			return
 		}
 		s.pendingSnapshot = nil
+		s.snapshotWriter.Lock()
 		s.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := store.SaveState(ctx, controlPlaneStateKey, data)
+		s.snapshotWriter.Unlock()
 		cancel()
 		if err != nil {
 			log.Printf("[postgres] save state warning: %v", err)
@@ -625,7 +656,7 @@ func (s *KubeDockService) BrowseRegistryTags(ctx context.Context, id int64, repo
 func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode, image, actor string, strategyOverride cd.Strategy) (*LiveDeployResult, error) {
 	s.mu.Lock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if !s.canWriteAppLocked(actor, appCode) {
+	if s.appDecisionLocked(actor, appCode, envCode, "release:deploy").Decision != Allow {
 		s.recordAuditLocked(actorName, actorRole, "deploy_live", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", "无权执行该应用发布")
 		s.mu.Unlock()
 		return nil, errors.New("权限不足：不能执行该应用的环境发布")
@@ -662,7 +693,7 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
 	lockKey := fmt.Sprintf("%s:%s", app.Code, env.Code)
-	if s.activeEnv[lockKey] {
+	if s.busyLocked(s.envKeysLocked(lockKey)) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("环境 %s 当前已有进行中的发布任务，请稍候", envCode)
 	}
@@ -671,14 +702,18 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.activeEnv[lockKey] = true
+	unlockWrite := s.claimLocked(s.envKeysLocked(lockKey))
+	if unlockWrite == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("目标正在变更或无法取得写锁")
+	}
 
 	targetImage := strings.TrimSpace(image)
 	if targetImage == "" {
 		targetImage = env.CurrentImage
 	}
 	if s.mockImageLocked(appCode, targetImage) {
-		delete(s.activeEnv, lockKey)
+		unlockWrite()
 		s.mu.Unlock()
 		return nil, errors.New("不能发布 Mock 演练镜像")
 	}
@@ -687,7 +722,7 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		strat = env.Strategy
 	}
 	if !isValidStrategy(strat) {
-		delete(s.activeEnv, lockKey)
+		unlockWrite()
 		s.mu.Unlock()
 		return nil, fmt.Errorf("不支持的发布策略: %s", strat)
 	}
@@ -712,7 +747,7 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 
 	defer func() {
 		s.mu.Lock()
-		delete(s.activeEnv, lockKey)
+		unlockWrite()
 		s.mu.Unlock()
 	}()
 

@@ -39,7 +39,7 @@ func main() {
 	if dsn == "" && os.Getenv("KUBEDOCK_DISABLE_DB") != "1" {
 		dsn = defaultDevPostgresDSN
 	}
-	if dsn != "" {
+	if dsn != "" && os.Getenv("KUBEDOCK_DISABLE_DB") != "1" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		store, err := db.NewPostgresStore(ctx, dsn)
 		if err != nil {
@@ -89,6 +89,11 @@ func main() {
 		}
 	}
 
+	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+	if err := svc.ReconcileExecutingChanges(ctx); err != nil {
+		log.Print("[changes] unfinished requests require reconciliation")
+	}
+	stop()
 	srv := handler.NewServer(svc, hub)
 	st := svc.RuntimeStatus()
 	log.Printf("KubeDock backend listening on http://localhost%s (mode=%s, postgres=%v, k8s=%v, oci=%v)",

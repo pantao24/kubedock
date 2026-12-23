@@ -1,5 +1,6 @@
 "use client";
 
+import ApprovalPoliciesPanel from "@/components/ApprovalPoliciesPanel";
 import RolesGovernancePanel from "@/components/RolesGovernancePanel";
 import { apiFetch, rbacRequest } from "@/lib/api";
 
@@ -17,6 +18,7 @@ import {
   FolderKanban,
   GitFork,
   GitMerge,
+  ClipboardCheck,
   KeyRound,
   Lightbulb,
   Lock,
@@ -45,6 +47,7 @@ const TABS = [
   { id: "teams", label: "部门与团队", icon: Building2 },
   { id: "projects", label: "项目与业务线", icon: FolderKanban },
   { id: "members", label: "成员与交接 (RBAC)", icon: Users },
+  { id: "approval-policies", label: "审批策略", icon: ClipboardCheck },
   { id: "roles", label: "角色与权限", icon: KeyRound },
   { id: "audit", label: "孤儿巡检与封网审计", icon: FileSearch },
 ];
@@ -59,7 +62,13 @@ export default function GovernanceSectionPage() {
   const params = useParams<{ section: string }>();
   const section = params?.section || "teams";
   const { currentUser, roles, hasPermission, refreshRoles, freeze, actorHeaders, refreshGovernance } = useGovernance();
-  const manageRoles = hasPermission("org:manage");
+  const assignRoles = hasPermission("role:assign");
+  const manageMembers = hasPermission("member:manage");
+  const createMembers = manageMembers && assignRoles;
+  // HandoverMemberApps additionally restricts app owners to their own applications.
+  const handoverAny = currentUser?.role === "platform_admin";
+  const canHandover = (handoverAny || currentUser?.role === "app_owner") &&
+    (hasPermission("org_team:manage") || hasPermission("app:edit_meta"));
   const [changingRole, setChangingRole] = useState<number | null>(null);
 
   const [teams, setTeams] = useState<Team[]>([]);
@@ -177,7 +186,7 @@ export default function GovernanceSectionPage() {
   }, []);
 
   useEffect(() => {
-    if (section !== "roles") void loadData();
+    if (section !== "roles" && section !== "approval-policies") void loadData();
     if (section === "members") {
       void refreshRoles().catch(() => setFeedback({type: "err", text: "无法加载角色列表，请刷新重试。"}));
     }
@@ -430,7 +439,7 @@ export default function GovernanceSectionPage() {
   };
 
   const changeMemberRole = async (member: TeamMember, roleCode: string) => {
-    if (changingRole !== null || member.role === roleCode) return;
+    if (!assignRoles || changingRole !== null || member.role === roleCode) return;
     setChangingRole(member.id);
     setFeedback(null);
     try {
@@ -620,8 +629,9 @@ export default function GovernanceSectionPage() {
           )}
           {section === "members" && (
             <>
-              <button
+              {canHandover && <button
                 onClick={() => {
+                  if (!handoverAny) setHandoverFrom(currentUser?.display_name ?? "");
                   setShowHandoverForm((v) => !v);
                   setShowForm(false);
                 }}
@@ -629,8 +639,8 @@ export default function GovernanceSectionPage() {
               >
                 <ArrowRightLeft className="h-4 w-4" />
                 离职 / 转组一键交接
-              </button>
-              {manageRoles && <button disabled={!roles.length}
+              </button>}
+              {createMembers && <button disabled={!roles.length}
                 onClick={() => {
                   setShowForm((v) => !v);
                   setShowHandoverForm(false);
@@ -1319,6 +1329,7 @@ export default function GovernanceSectionPage() {
         </div>
       )}
 
+      {section === "approval-policies" && <ApprovalPoliciesPanel />}
       {section === "roles" && <RolesGovernancePanel />}
 
       {/* ==================== TAB 3: MEMBERS, STATUS & HANDOVER ==================== */}
@@ -1329,7 +1340,7 @@ export default function GovernanceSectionPage() {
           </Link>
 
           {/* One-Click Batch Handover Form */}
-          {showHandoverForm && (
+          {canHandover && showHandoverForm && (
             <form
               onSubmit={handleHandover}
               className="space-y-4 rounded-2xl border border-amber-500/40 bg-[#0f1629] p-5"
@@ -1348,6 +1359,7 @@ export default function GovernanceSectionPage() {
                   <label className="mb-1 block text-xs text-slate-300">交出人（离职 / 转组同事）</label>
                   <select
                     value={handoverFrom}
+                    disabled={!handoverAny}
                     onChange={(e) => setHandoverFrom(e.target.value)}
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
                   >
@@ -1394,7 +1406,7 @@ export default function GovernanceSectionPage() {
           )}
 
           {/* Add Member Form */}
-          {manageRoles && showForm && (
+          {createMembers && showForm && (
             <form
               onSubmit={handleAddMember}
               className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-3"
@@ -1519,11 +1531,11 @@ export default function GovernanceSectionPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {manageRoles && st === "active" && roles.length ? (
+                      {assignRoles && st === "active" && roles.length ? (
                         <select
                           aria-label={`修改${m.display_name}的角色`}
                           value={m.role}
-                          disabled={changingRole !== null}
+                          disabled={changingRole !== null || (m.id === currentUser?.id && currentUser.role !== "platform_admin")}
                           onChange={(e) => void changeMemberRole(m, e.target.value)}
                           className={`max-w-52 rounded-lg border px-2 py-1 text-xs font-medium disabled:opacity-60 ${getRoleMeta(m.role, roles).color}`}
                         >
@@ -1537,7 +1549,7 @@ export default function GovernanceSectionPage() {
                         </span>
                       )}
 
-                      {currentUser?.role === "platform_admin" && <>
+                      {manageMembers && <>
                       {st === "active" ? (
                         <>
                           <button
@@ -1557,7 +1569,7 @@ export default function GovernanceSectionPage() {
                         </>
                       ) : (
                         <>
-                          <button
+                          {canHandover && handoverAny && <button
                             onClick={() => {
                               setHandoverFrom(m.display_name);
                               setShowHandoverForm(true);
@@ -1566,7 +1578,7 @@ export default function GovernanceSectionPage() {
                           >
                             <ArrowRightLeft className="h-3 w-3" />
                             一键交接名下服务
-                          </button>
+                          </button>}
                           <button
                             onClick={() => handleSetMemberStatus(m, "active")}
                             className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"

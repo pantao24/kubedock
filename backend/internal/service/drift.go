@@ -69,14 +69,14 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
-	blocked := s.driftGuardLocked(app, envCode, actor, role)
+	blocked := s.driftGuardLocked(app, envCode, actor, "cluster:drift_sync")
 	if blocked != "" {
 		s.recordAuditLocked(name, role, "sync_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", blocked)
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%s", blocked)
 	}
 	key := appCode + ":" + envCode
-	if s.activeEnv[key] {
+	if s.busyLocked(s.envKeysLocked(key)) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %s already has an active operation", envCode)
 	}
@@ -89,7 +89,11 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		s.mu.Unlock()
 		return nil, fmt.Errorf("禁止将 Mock 演练镜像同步到真实集群")
 	}
-	s.activeEnv[key] = true
+	unlockWrite := s.claimLocked(s.envKeysLocked(key))
+	if unlockWrite == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("目标正在变更或无法取得写锁")
+	}
 	spec := cd.DeploySpec{AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, PreviousImage: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
 	deployer := s.cdDeployer
 	live := d != nil
@@ -97,7 +101,7 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		deployer = d
 	}
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.activeEnv, key); s.mu.Unlock() }()
+	defer func() { s.mu.Lock(); unlockWrite(); s.mu.Unlock() }()
 	if spec.Strategy == cd.StrategyBlueGreen && spec.ActiveColor != "" {
 		if spec.ActiveColor == "green" {
 			spec.ActiveColor = "blue"
@@ -137,13 +141,13 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
-	if reason := s.driftGuardLocked(app, envCode, actor, role); reason != "" {
+	if reason := s.driftGuardLocked(app, envCode, actor, "cluster:drift_adopt"); reason != "" {
 		s.recordAuditLocked(name, role, "adopt_live_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "blocked", reason)
 		s.mu.Unlock()
 		return nil, fmt.Errorf("%s", reason)
 	}
 	key := appCode + ":" + envCode
-	if s.activeEnv[key] {
+	if s.busyLocked(s.envKeysLocked(key)) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("environment %s already has an active operation", envCode)
 	}
@@ -152,18 +156,22 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.activeEnv[key] = true
+	unlockWrite := s.claimLocked(s.envKeysLocked(key))
+	if unlockWrite == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("目标正在变更或无法取得写锁")
+	}
 	spec := cd.DeploySpec{AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
 
 	if d == nil {
 		s.recordAuditLocked(name, role, "adopt_live_drift", fmt.Sprintf("app/%s/%s", appCode, envCode), "allowed", "模拟模式下无实时集群状态，未修改平台配置")
-		delete(s.activeEnv, key)
+		unlockWrite()
 		s.mu.Unlock()
 		report, e := s.GetEnvDriftReport(ctx, appCode, envCode)
 		return &SyncDriftResult{Report: report, Logs: []cd.LogEntry{}, LiveMode: false, SyncedAt: time.Now()}, e
 	}
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.activeEnv, key); s.mu.Unlock() }()
+	defer func() { s.mu.Lock(); unlockWrite(); s.mu.Unlock() }()
 	live, e := d.CaptureLiveEnvState(ctx, spec)
 	if e != nil {
 		return nil, e
@@ -207,13 +215,11 @@ func (s *KubeDockService) AdoptLiveToEnv(ctx context.Context, appCode, envCode, 
 	return &SyncDriftResult{Report: report, Logs: []cd.LogEntry{}, LiveMode: true, SyncedAt: time.Now()}, nil
 }
 
-func (s *KubeDockService) driftGuardLocked(app *AppSummary, envCode, actor string, role Role) string {
+func (s *KubeDockService) driftGuardLocked(app *AppSummary, envCode, actor, action string) string {
 	appCode := app.Code
 	blocked := ""
-	if !s.canWriteAppLocked(actor, appCode) {
+	if s.appDecisionLocked(actor, appCode, envCode, action).Decision != Allow {
 		blocked = "当前用户无权修改环境配置"
-	} else if envCode == "prod" && role == RoleDeveloper {
-		blocked = "Developer 无权同步生产环境"
 	} else if envCode == "prod" && s.freeze.Enabled {
 		blocked = "全局生产封网生效中：禁止同步或吸收线上配置"
 	} else if envCode == "prod" && s.computeOrphanWarningLocked(app) != "" {

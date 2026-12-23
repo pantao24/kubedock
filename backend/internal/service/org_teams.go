@@ -183,7 +183,7 @@ func (s *KubeDockService) CreateTeam(actor, id, department, name, lead, desc str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "org_team:manage") {
 		s.recordAuditLocked(actorName, actorRole, "create_team", "team/"+id, "blocked", "仅平台管理员可新建团队")
 		return nil, errors.New("权限不足：仅平台管理员（Platform Admin）可新建小组")
 	}
@@ -212,7 +212,7 @@ func (s *KubeDockService) UpdateTeam(actor, id, department, name, lead, desc str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "org_team:manage") {
 		s.recordAuditLocked(actorName, actorRole, "update_team", "team/"+id, "blocked", "仅平台管理员可修改团队信息")
 		return nil, errors.New("权限不足：仅平台管理员可更名或调整部门归属")
 	}
@@ -256,7 +256,7 @@ func (s *KubeDockService) MergeTeams(actor, sourceTeamID, targetTeamID string) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "org_team:manage") {
 		s.recordAuditLocked(actorName, actorRole, "merge_teams", sourceTeamID+"->"+targetTeamID, "blocked", "仅平台管理员可执行小组合并")
 		return 0, 0, errors.New("权限不足：仅平台管理员（Platform Admin）可执行小组合并")
 	}
@@ -366,7 +366,7 @@ func (s *KubeDockService) SplitTeam(actor string, req SplitTeamRequest) (*SplitT
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "org_team:manage") {
 		s.recordAuditLocked(actorName, actorRole, "split_team", req.SourceTeamID+"->"+newID, "blocked", "仅平台管理员可执行小组拆分")
 		return nil, errors.New("权限不足：仅平台管理员（Platform Admin）可执行小组拆分")
 	}
@@ -513,7 +513,7 @@ func (s *KubeDockService) SetMemberStatus(actor string, memberID int64, status s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "member:manage") {
 		s.recordAuditLocked(actorName, actorRole, "member_status", fmt.Sprintf("member/%d", memberID), "blocked", "仅平台管理员可变更成员在职/离职状态")
 		return nil, errors.New("权限不足：仅平台管理员可变更成员在职状态")
 	}
@@ -601,7 +601,7 @@ func (s *KubeDockService) UpdateAppOwnership(actor, appCode, primaryTeamID strin
 			}
 		}
 	}
-	if !ok || !(ownsApp(m, app) || canClaim) {
+	if !ok || !s.hasPermissionLocked(actor, "app:edit_meta") || !(ownsApp(m, app) || canClaim) {
 		return nil, errors.New("权限不足：仅当前应用负责人、平台管理员或认领孤儿服务的原团队负责人可修改归属")
 	}
 	if strings.TrimSpace(primaryTeamID) != "" {

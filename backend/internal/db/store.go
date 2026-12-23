@@ -50,6 +50,7 @@ type ReleaseSnapshotRow struct {
 // Store defines the persistence contract for KubeDock control-plane state,
 // audit logs, and release snapshots.
 type Store interface {
+	ChangeStore
 	Migrate(ctx context.Context) error
 	Ping(ctx context.Context) error
 	SaveState(ctx context.Context, key string, data []byte) error
@@ -172,6 +173,13 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		return fmt.Errorf("apply migration %s: %w", governanceStateMigrationPath, err)
 	}
 
+	ddl, err := migrationsFS.ReadFile("migrations/000002_change_requests.up.sql")
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, string(ddl)); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration %s: %w", governanceStateMigrationPath, err)
 	}

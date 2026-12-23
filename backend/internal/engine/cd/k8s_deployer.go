@@ -885,7 +885,12 @@ func (d *K8sDeployer) applyDeployment(ctx context.Context, desired *appsv1.Deplo
 
 	updated := existing.DeepCopy()
 	updated.Labels = desired.Labels
-	updated.Annotations = desired.Annotations
+	if updated.Annotations == nil {
+		updated.Annotations = map[string]string{}
+	}
+	for k, v := range desired.Annotations {
+		updated.Annotations[k] = v
+	}
 	updated.Spec.Replicas = desired.Spec.Replicas
 	updated.Spec.Strategy = desired.Spec.Strategy
 	updated.Spec.Template = desired.Spec.Template

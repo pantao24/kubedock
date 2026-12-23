@@ -253,7 +253,7 @@ func (s *KubeDockService) AddEnvironmentTemplate(actor string, tpl EnvironmentTe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "env_catalog:manage") {
 		s.recordAuditLocked(actorName, actorRole, "add_env_catalog", "env-catalog/"+code, "blocked", "越权拦截：仅运维/平台管理员可维护全局标准环境目录")
 		return nil, errors.New("权限不足：仅平台管理员（SRE / Platform Admin）可新增全局标准环境")
 	}
@@ -276,7 +276,7 @@ func (s *KubeDockService) DeleteEnvironmentTemplate(actor, code string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actorName, actorRole := s.resolveActorLocked(actor)
-	if actorRole != RolePlatformAdmin {
+	if !s.hasPermissionLocked(actor, "env_catalog:manage") {
 		s.recordAuditLocked(actorName, actorRole, "delete_env_catalog", "env-catalog/"+code, "blocked", "越权拦截：仅平台管理员可移除全局环境")
 		return errors.New("权限不足：仅平台管理员可删除全局标准环境")
 	}

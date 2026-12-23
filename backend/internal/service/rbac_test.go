@@ -21,11 +21,11 @@ func TestRBACRolesAndSnapshots(t *testing.T) {
 	s := newTestService()
 	const admin = "zhangwei"
 	roles := s.ListRoles()
-	if len(roles) != 4 || len(PermissionCatalog()) != 23 {
+	if len(roles) != 4 || len(PermissionCatalog()) != 48 {
 		t.Fatal(roles)
 	}
 	for i, r := range roles {
-		if !r.IsBuiltin || len(r.Permissions) != []int{23, 18, 10, 3}[i] || s.DeleteRole(r.Code, admin) == nil {
+		if !r.IsBuiltin || len(r.Permissions) != []int{48, 29, 12, 3}[i] || s.DeleteRole(r.Code, admin) == nil {
 			t.Fatal(r)
 		}
 	}
@@ -44,7 +44,9 @@ func TestRBACRolesAndSnapshots(t *testing.T) {
 	if _, err := s.CreateRole(req, admin); err == nil {
 		t.Fatal("accepted unknown code")
 	}
-	req.Permissions = []string{PermNSRead}
+	req.Permissions = nil
+	req.Rules = map[string]ActionState{"resource:read": Allow}
+	req.ProdRules = map[string]ActionState{}
 	if _, err := s.CreateRole(req, "limin"); !IsPermissionDeniedErr(err) {
 		t.Fatal(err)
 	}
@@ -57,7 +59,7 @@ func TestRBACRolesAndSnapshots(t *testing.T) {
 	if err != nil || s.HasPermission(m.Username, PermClusterAdmin) {
 		t.Fatal(err)
 	}
-	if _, err = s.UpdateRole(req.Code, UpdateRoleRequest{Permissions: []string{PermNSRead, PermNonprodLogs}}, admin); err != nil || !s.HasPermission(m.Username, PermNonprodLogs) {
+	if _, err = s.UpdateRole(req.Code, UpdateRoleRequest{Rules: map[string]ActionState{"resource:read": Allow, "resource:logs": Allow}, ProdRules: map[string]ActionState{}}, admin); err != nil || !s.HasPermission(m.Username, "resource:logs") {
 		t.Fatal(err)
 	}
 	if s.CanAccessApp(*m, "order-api", false) {
@@ -141,7 +143,7 @@ func TestRBACScopeAndTier(t *testing.T) {
 		allow             bool
 	}{
 		{"zhangwei", "any", "read", true}, {"zhangwei", "any", "unknown", false}, {"zhangwei", "", "cluster_admin", true},
-		{"limin", "dev-trade", "apply_delete", true}, {"limin", "live", "workload_ops", true}, {"limin", "live", "exec", false},
+		{"limin", "dev-trade", "apply_delete", true}, {"limin", "live", "workload_ops", false}, {"limin", "live", "exec", false},
 		{"xiaoming", "hidden", "read", false}, {"unknown", "dev-trade", "read", false}, {"xiaoming", "dev-trade", "cluster_admin", false},
 		{"chenhao", "dev-trade", "exec", true}, {"auditor", "dev-trade", "read", false},
 	} {
@@ -281,7 +283,7 @@ func TestClusterRBACFilteringAndApply(t *testing.T) {
 func TestRBACCustomOrgManagerAndGrantLifecycle(t *testing.T) {
 	s := newTestService()
 	const admin = "zhangwei"
-	_, err := s.CreateRole(CreateRoleRequest{Code: "org_manager", Name: "组织管理员", Permissions: []string{PermOrgManage}}, admin)
+	_, err := s.CreateRole(CreateRoleRequest{Code: "org_manager", Name: "组织管理员", Rules: map[string]ActionState{"grant:manage": Allow, "member:manage": Allow, "role:assign": Allow, "app:read": Allow, "resource:read": Allow, "audit:read": Allow}, ProdRules: map[string]ActionState{"resource:read": Allow}}, admin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +298,10 @@ func TestRBACCustomOrgManagerAndGrantLifecycle(t *testing.T) {
 		t.Fatal("org manager is a cluster admin")
 	}
 	req := CreateClusterGrantRequest{ClusterID: 2, Namespace: "lab", SubjectType: "member", SubjectID: m.Username, RoleCode: "developer"}
-	if _, err = s.CreateClusterGrant(req, "xiaoming"); err != nil {
+	if _, err = s.CreateClusterGrant(req, "xiaoming"); !IsPermissionDeniedErr(err) {
+		t.Fatal("超权限转授", err)
+	}
+	if _, err = s.CreateClusterGrant(req, admin); err != nil {
 		t.Fatal(err)
 	}
 	p, err := s.ResolveClusterPermissions(2, m.Username)

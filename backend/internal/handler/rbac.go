@@ -9,6 +9,10 @@ import (
 )
 
 func (s *Server) registerRBAC() {
+	for _, pattern := range []string{"GET /api/v1/approval-policies", "POST /api/v1/approval-policies", "PUT /api/v1/approval-policies/{id}", "DELETE /api/v1/approval-policies/{id}", "GET /api/v1/change-requests", "POST /api/v1/change-requests", "POST /api/v1/change-requests/{id}/decide", "POST /api/v1/change-requests/{id}/retry"} {
+		s.route(pattern, s.handleChangeAPI)
+	}
+
 	s.route("GET /api/v1/rbac/catalog", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"permissions": service.PermissionCatalog()})
 	})
@@ -100,7 +104,7 @@ func (s *Server) clusterPermissions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.svc.ResolveClusterPermissions(id, principal(r).Username)
+	p, err := s.svc.ResolveClusterPermissionsContext(r.Context(), id, principal(r).Username)
 	if err != nil {
 		writeClusterErr(w, err)
 		return
@@ -148,4 +152,69 @@ func (s *Server) revokeClusterGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleChangeAPI(w http.ResponseWriter, r *http.Request) {
+	actor := principal(r).Username
+	var id int64
+	var ok bool
+	if r.PathValue("id") != "" {
+		if id, ok = rbacID(w, r, "id"); !ok {
+			return
+		}
+	}
+	var result any
+	var err error
+	status := http.StatusOK
+	switch r.Pattern {
+	case "GET /api/v1/approval-policies":
+		items, e := s.svc.ListApprovalPolicies(actor)
+		err = e
+		result = map[string]any{"policies": items}
+	case "POST /api/v1/approval-policies", "PUT /api/v1/approval-policies/{id}":
+		var p service.ApprovalPolicyRule
+		if !readRBACBody(w, r, &p) {
+			return
+		}
+		if id == 0 {
+			status = 201
+			result, err = s.svc.CreateApprovalPolicy(p, actor)
+		} else {
+			result, err = s.svc.UpdateApprovalPolicy(id, p, actor)
+		}
+	case "DELETE /api/v1/approval-policies/{id}":
+		err = s.svc.DeleteApprovalPolicy(id, actor)
+		status = 204
+	case "GET /api/v1/change-requests":
+		items, e := s.svc.ListChangeRequests(r.Context(), r.URL.Query().Get("status"), actor)
+		err = e
+		result = map[string]any{"change_requests": items}
+	case "POST /api/v1/change-requests":
+		var q service.CreateChangeRequest
+		if !readRBACBody(w, r, &q) {
+			return
+		}
+		status = 201
+		result, err = s.svc.CreateChangeRequest(r.Context(), q, actor)
+	case "POST /api/v1/change-requests/{id}/decide":
+		var q service.ChangeDecision
+		if !readRBACBody(w, r, &q) {
+			return
+		}
+		result, err = s.svc.DecideChangeRequest(r.Context(), id, q, actor)
+	case "POST /api/v1/change-requests/{id}/retry":
+		result, err = s.svc.RetryChangeRequest(r.Context(), id, actor)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		writeClusterErr(w, err)
+		return
+	}
+	if status == 204 {
+		w.WriteHeader(status)
+		return
+	}
+	writeJSON(w, status, result)
 }

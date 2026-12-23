@@ -103,6 +103,12 @@ func TestClusterVerificationAndEncryptedRestore(t *testing.T) {
 
 func TestRemoteClusterIsolationAndAdoptZero(t *testing.T) {
 	s := newTestService()
+	// Isolate cluster selection from the default mandatory production approval.
+	for i := range s.policies {
+		if s.policies[i].Action == "release:deploy" {
+			s.policies[i].MinDecision = Allow
+		}
+	}
 	local := fake.NewSimpleClientset()
 	s.AttachK8sDeployer(cd.NewK8sDeployerFromClient(local, 0, true), "test", 0)
 	if _, err := s.DeployLiveToK8s(t.Context(), "order-api", "prod", "app:v2", "zhangwei", ""); err == nil || !strings.Contains(err.Error(), "未连接") {

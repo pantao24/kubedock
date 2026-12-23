@@ -296,23 +296,111 @@ export const STRATEGY_META: Record<Strategy, { name: string; short: string; desc
 
 export type Role = string;
 
-export interface PermissionItem {
-  code: string;
-  group: "apps" | "cluster_nonprod" | "cluster_prod" | "governance";
+export type ActionState = "allow" | "approve" | "deny";
+export type ActionCode = string; // GET /rbac/catalog 返回的 code
+export type Rules = Partial<Record<ActionCode, ActionState>>;
+export type PermissionItem = {
+  code: ActionCode;
+  group: "apps" | "resources" | "cluster_ops" | "governance";
   group_label: string;
   label: string;
   description: string;
-}
-
-export interface RoleDefinition {
+  supports_approve: boolean;
+};
+export type RoleInput = {
   code: string;
   name: string;
   description: string;
+  rules: Rules;
+  prod_rules: Rules;
+};
+export type RoleDefinition = RoleInput & {
   permissions: string[];
+  all_namespaces: boolean;
   is_builtin: boolean;
   created_at: string;
   updated_at: string;
-}
+};
+export type PolicyDecision = {
+  decision: ActionState;
+  reason: string;
+  policy_id: number; // 0 表示无匹配策略
+  policy_name: string;
+  expires_at: string | null;
+};
+export type NamespaceCapabilities = {
+  namespace: string;
+  env_tier: "prod" | "nonprod" | "system";
+  sources: string[];
+  actions: Record<string, PolicyDecision>;
+  can_read: boolean;
+  can_logs: boolean;
+  can_exec: boolean;
+  can_edit_config: boolean;
+  can_workload_ops: boolean;
+  can_apply_delete: boolean;
+  expires_at: string | null;
+};
+export type ClusterPermissionSummary = {
+  cluster_id: number;
+  cluster_name: string;
+  actor: string;
+  role_code: string;
+  role_name: string;
+  permissions: string[];
+  is_cluster_admin: boolean;
+  all_namespaces: boolean;
+  namespaces: Record<string, NamespaceCapabilities>;
+};
+export type PolicyInput = {
+  code: string;
+  name: string;
+  description: string;
+  action: "resource:scale" | "release:deploy";
+  env_tier: "prod" | "nonprod" | "all";
+  app_tier: "P0" | "P1" | "P2" | "all";
+  min_decision: "allow" | "approve";
+  mode: "any" | "all";
+  approver_sources: ("primary_owner" | "backup_owner" | "team_lead" | "platform_admin")[];
+  explicit_approvers: string[]; // 在职成员 username
+  forbid_self_approve: boolean;
+  timeout_hours: number;
+  block_during_freeze: boolean;
+  notify_enabled: boolean;
+  enabled: boolean;
+};
+export type ApprovalPolicyRule = PolicyInput & { id: number; updated_at: string };
+export type ScaleInput = {
+  kind: "prod_scale";
+  cluster_id: number;
+  namespace: string;
+  resource_kind: "Deployment";
+  resource_name: string;
+  app_code?: string;
+  target_replicas: number;
+  reason: string;
+};
+export type VoteInput = { decision: "approve" | "reject"; comment: string };
+export type ChangeVote = VoteInput & { voter_id: number; username: string; created_at: string };
+export type ChangeStatus =
+  "pending" | "executing" | "rejected" | "blocked_freeze" | "stale" | "succeeded" | "failed";
+export type ChangeRequest = Required<ScaleInput> & {
+  id: number;
+  status: ChangeStatus;
+  message: string;
+  requester_id: number;
+  requester: string;
+  env_code: string;
+  base: { uid: string; resource_version: string; replicas: number; app: string; managed: boolean };
+  base_replicas: number;
+  desired_replicas: number;
+  policy: ApprovalPolicyRule;
+  candidate_ids: number[];
+  votes: ChangeVote[];
+  created_at: string;
+  expires_at: string;
+  updated_at: string;
+};
 
 export interface ClusterNamespaceGrant {
   id: number;
@@ -328,31 +416,6 @@ export interface ClusterNamespaceGrant {
   expires_at: string | null;
   created_at: string;
   expired: boolean;
-}
-
-export interface NamespaceCapabilities {
-  namespace: string;
-  env_tier: "nonprod" | "prod" | "system";
-  sources: ("admin" | "team" | "owner" | "project" | "grant")[];
-  can_read: boolean;
-  can_logs: boolean;
-  can_exec: boolean;
-  can_edit_config: boolean;
-  can_workload_ops: boolean;
-  can_apply_delete: boolean;
-  expires_at: string | null;
-}
-
-export interface ClusterPermissionSummary {
-  cluster_id: number;
-  cluster_name: string;
-  actor: string;
-  role_code: string;
-  role_name: string;
-  permissions: string[];
-  is_cluster_admin: boolean;
-  all_namespaces: boolean;
-  namespaces: Record<string, NamespaceCapabilities>;
 }
 
 export interface Project {

@@ -153,7 +153,7 @@ func (s *KubeDockService) resolveActorLocked(actor string) (string, Role) {
 }
 
 func ownsApp(m TeamMember, app *AppSummary) bool {
-	return m.Role == RolePlatformAdmin || (app != nil && m.Role == RoleAppOwner &&
+	return m.ProjectScope == "*" || (app != nil &&
 		(m.DisplayName == app.PrimaryOwner || m.DisplayName == app.BackupOwner || slices.Contains(app.Owners, m.DisplayName)))
 }
 
@@ -164,7 +164,7 @@ func inProject(m TeamMember, code string) bool {
 func (s *KubeDockService) canWriteAppLocked(actor, code string) bool {
 	m, ok := s.activeMemberLocked(actor)
 	app := s.apps[code]
-	return ok && app != nil && (ownsApp(m, app) || m.Role == RoleDeveloper && inProject(m, app.ProjectCode))
+	return ok && app != nil && (ownsApp(m, app) || inProject(m, app.ProjectCode)) && (s.hasPermissionLocked(actor, "pipeline:run") || s.hasPermissionLocked(actor, "app:edit_meta") || s.hasPermissionLocked(actor, "resource:edit_compute") || s.hasPermissionLocked(actor, "pipeline:edit"))
 }
 
 func (s *KubeDockService) CanAccessApp(m TeamMember, code string, write bool) bool {
@@ -183,7 +183,7 @@ func (s *KubeDockService) CanAccessApp(m TeamMember, code string, write bool) bo
 	if ownsApp(m, app) || inProject(m, app.ProjectCode) {
 		return true
 	}
-	if m.Role != RoleAppOwner {
+	if !s.hasPermissionLocked(m.Username, PermReleaseApprove) {
 		return false
 	}
 	if slices.Contains(app.ApprovalPolicy.Approvers, m.DisplayName) {

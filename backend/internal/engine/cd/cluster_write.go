@@ -46,6 +46,8 @@ func isProtectedSystemNamespace(ns string) bool {
 	}
 }
 
+// NormalizeResourceKind canonicalizes aliases before authorization and locking.
+func NormalizeResourceKind(kind string) string { return normalizeResourceKind(kind) }
 func normalizeResourceKind(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "deployment", "deployments":

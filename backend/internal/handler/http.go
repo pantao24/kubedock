@@ -1293,7 +1293,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	members := s.svc.ListMembers()
-	if !s.svc.DemoAuthEnabled() && principal(r).Role != service.RolePlatformAdmin {
+	if !s.svc.DemoAuthEnabled() && !s.svc.HasPermission(principal(r).Username, "member:manage") {
 		for i := range members {
 			members[i].Email = ""
 			members[i].OwnedApps = nil

@@ -273,3 +273,65 @@ func TestPostgresStoreIntegration(t *testing.T) {
 		t.Fatalf("unexpected release_snapshots row: status=%q active_color=%q", gotStatus, gotColor)
 	}
 }
+
+func TestPostgresChangeRequestTransactions(t *testing.T) {
+	dsn := os.Getenv("KUBEDOCK_TEST_DSN")
+	if dsn == "" {
+		dsn = defaultTestDSN
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 8*time.Second)
+	defer stop()
+	store, err := NewPostgresStore(ctx, dsn)
+	if err != nil {
+		t.Skip("postgres not available")
+	}
+	defer store.Close()
+	if err = store.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.CreateChange(ctx, []byte(`{"status":"pending"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.pool.Exec(ctx, "DELETE FROM change_requests WHERE id=$1", id)
+	vote := func(status string) error {
+		return store.MutateChange(ctx, id, 1, []byte(`{"decision":"approve"}`), func(raw []byte) (string, []byte, error) {
+			return status, []byte(fmt.Sprintf(`{"status":%q}`, status)), nil
+		})
+	}
+	if err = vote("executing"); err != nil {
+		t.Fatal(err)
+	}
+	if err = vote("rejected"); err == nil {
+		t.Fatal("duplicate vote committed")
+	}
+	rows, err := store.ListChanges(ctx, "executing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.ID == id && strings.Contains(string(row.Data), "executing") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("duplicate changed state")
+	}
+	keys := []string{fmt.Sprintf("change-test:%d", id)}
+	unlock, err := store.TryWriteLocks(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, e := store.TryWriteLocks(keys); e == nil {
+		release()
+		unlock()
+		t.Fatal("concurrent write lock")
+	}
+	unlock()
+	release, e := store.TryWriteLocks(keys)
+	if e != nil {
+		t.Fatal(e)
+	}
+	release()
+}

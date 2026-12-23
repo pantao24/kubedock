@@ -79,7 +79,7 @@ func (s *KubeDockService) RotateAppWebhookSecret(code, actor string) (string, er
 		return "", fmt.Errorf("app not found")
 	}
 	m, ok := s.activeMemberLocked(actor)
-	if !ok || !ownsApp(m, s.apps[code]) {
+	if !ok || !(s.hasPermissionLocked(actor, "git_webhook:manage") || s.hasPermissionLocked(actor, "pipeline:edit")) || !ownsApp(m, s.apps[code]) {
 		return "", fmt.Errorf("权限不足，仅平台管理员或应用负责人可以轮换密钥")
 	}
 	b := make([]byte, 32)

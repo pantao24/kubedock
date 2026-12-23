@@ -18,6 +18,7 @@ import {
   Moon,
   ShieldCheck,
   FolderKanban,
+  ClipboardCheck,
   KeyRound,
   Users,
   FileSearch,
@@ -48,6 +49,7 @@ const GOVERNANCE_NAV = [
   { href: "/governance/teams", label: "部门与团队", icon: Building2 },
   { href: "/governance/projects", label: "项目与业务线", icon: FolderKanban },
   { href: "/governance/members", label: "成员与交接", icon: Users },
+  { href: "/governance/approval-policies", label: "审批策略", icon: ClipboardCheck },
   { href: "/governance/roles", label: "角色与权限", icon: KeyRound },
   { href: "/governance/audit", label: "孤儿巡检与审计", icon: FileSearch },
 ];
@@ -105,6 +107,7 @@ function resolveBreadcrumbs(pathname: string): { section: string; page: string; 
       projects: "项目与业务线",
       members: "成员与交接",
       roles: "角色与权限",
+      "approval-policies": "审批策略",
       audit: "孤儿巡检与审计",
     };
     const key = pathname.slice("/governance/".length);

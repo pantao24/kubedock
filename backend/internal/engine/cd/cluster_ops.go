@@ -864,13 +864,16 @@ func (d *K8sDeployer) ScaleDeployment(ctx context.Context, namespace, name strin
 }
 
 // RestartDeployment triggers a rolling restart by stamping a restartedAt annotation on the Pod template.
-func (d *K8sDeployer) RestartDeployment(ctx context.Context, namespace, name string, operator string) error {
+func (d *K8sDeployer) RestartDeployment(ctx context.Context, namespace, name string, operator string, expectedApp ...string) error {
 	if d == nil || d.client == nil {
 		return errors.New("kubernetes client is not initialized")
 	}
 	dep, err := d.client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("get deployment %s/%s: %w", namespace, name, err)
+	}
+	if len(expectedApp) > 0 && expectedApp[0] != "" && (dep.Labels[labelManagedBy] != labelManagedByValue || dep.Labels["app"] != expectedApp[0]) {
+		return errors.New("权限不足：部署归属不匹配")
 	}
 	cp := dep.DeepCopy()
 	stampOperatorAnnotations(&cp.ObjectMeta, operator)
@@ -885,13 +888,16 @@ func (d *K8sDeployer) RestartDeployment(ctx context.Context, namespace, name str
 }
 
 // GetDeploymentYAML returns clean YAML for a Deployment (managedFields stripped).
-func (d *K8sDeployer) GetDeploymentYAML(ctx context.Context, namespace, name string) (string, error) {
+func (d *K8sDeployer) GetDeploymentYAML(ctx context.Context, namespace, name string, expectedApp ...string) (string, error) {
 	if d == nil || d.client == nil {
 		return "", errors.New("kubernetes client is not initialized")
 	}
 	dep, err := d.client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("get deployment %s/%s: %w", namespace, name, err)
+	}
+	if len(expectedApp) > 0 && expectedApp[0] != "" && (dep.Labels[labelManagedBy] != labelManagedByValue || dep.Labels["app"] != expectedApp[0]) {
+		return "", errors.New("权限不足：部署归属不匹配")
 	}
 	cp := dep.DeepCopy()
 	cp.ManagedFields = nil

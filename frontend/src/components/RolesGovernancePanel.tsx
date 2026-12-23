@@ -3,24 +3,59 @@
 import { useCallback, useEffect, useState } from "react";
 import { Box, Copy, KeyRound, Layers, Lock, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { rbacRequest } from "@/lib/api";
-import { getRoleMeta, type PermissionItem, type RoleDefinition } from "@/lib/types";
+import {
+  getRoleMeta,
+  type ActionState,
+  type Rules,
+  type RoleInput,
+  type PermissionItem,
+  type RoleDefinition,
+} from "@/lib/types";
 import { useGovernance } from "./UserContext";
 import { fieldClass, primaryClass, RbacDialog, secondaryClass } from "./RbacDialog";
 
 const groups = [
-  { id: "apps", name: "应用与交付", icon: Box, tone: "text-sky-300 bg-sky-500/10" },
-  { id: "cluster_nonprod", name: "集群非生产空间", icon: Layers, tone: "text-emerald-300 bg-emerald-500/10" },
-  { id: "cluster_prod", name: "集群生产空间", icon: Lock, tone: "text-amber-300 bg-amber-500/10" },
-  { id: "governance", name: "集群与平台治理", icon: ShieldCheck, tone: "text-indigo-300 bg-indigo-500/10" },
+  { id: "apps", name: "应用交付", icon: Box, tone: "text-sky-300 bg-sky-500/10" },
+  { id: "resources", name: "资源操作", icon: Layers, tone: "text-emerald-300 bg-emerald-500/10" },
+  { id: "cluster_ops", name: "集群运维", icon: Lock, tone: "text-amber-300 bg-amber-500/10" },
+  { id: "governance", name: "平台治理", icon: ShieldCheck, tone: "text-indigo-300 bg-indigo-500/10" },
 ] as const;
 
-type RoleInput = Pick<RoleDefinition, "code" | "name" | "description" | "permissions">;
+const states = {
+  allow: { label: "允许", style: "text-emerald-300 border-emerald-500/30 bg-emerald-500/10" },
+  approve: { label: "需审批", style: "text-amber-300 border-amber-500/30 bg-amber-500/10" },
+  deny: { label: "显式禁止", style: "text-rose-300 border-rose-500/30 bg-rose-500/10" },
+};
+function supportsProd(code: string) {
+  return (
+    code.startsWith("resource:") ||
+    [
+      "release:deploy",
+      "release:rollback",
+      "cluster:yaml_apply",
+      "cluster:drift_sync",
+      "cluster:drift_adopt",
+    ].includes(code)
+  );
+}
+function Counts({ title, rules }: { title: string; rules: Rules }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+      <span className="w-24 text-slate-400">{title}</span>
+      {(Object.keys(states) as ActionState[]).map((key) => (
+        <span key={key} className={`rounded-md border px-2 py-1 tabular-nums ${states[key].style}`}>
+          {states[key].label} {Object.values(rules).filter((v) => v === key).length}
+        </span>
+      ))}
+    </div>
+  );
+}
 type EditMode = "create" | "edit" | "view";
-const blank: RoleInput = { name: "", code: "", description: "", permissions: [] };
+const blank: RoleInput = { name: "", code: "", description: "", rules: {}, prod_rules: {} };
 
 export default function RolesGovernancePanel() {
-  const { roles, refreshRoles, hasPermission } = useGovernance();
-  const manage = hasPermission("org:manage");
+  const { currentUser, roles, refreshRoles, hasPermission } = useGovernance();
+  const manage = hasPermission("role:define");
   const [catalog, setCatalog] = useState<PermissionItem[]>([]);
   const [mode, setMode] = useState<EditMode | null>(null);
   const [draft, setDraft] = useState<RoleInput>(blank);
@@ -54,18 +89,43 @@ export default function RolesGovernancePanel() {
             code: next === "create" ? "" : role.code,
             name: next === "create" ? role.name + " 副本" : role.name,
             description: role.description,
-            permissions: role.permissions,
+            rules: { ...role.rules },
+            prod_rules: { ...role.prod_rules },
           }
         : blank,
     );
   }
-  function toggle(codes: string[], checked: boolean) {
-    setDraft((prev) => ({
-      ...prev,
-      permissions: checked
-        ? [...new Set([...prev.permissions, ...codes])]
-        : prev.permissions.filter((code) => !codes.includes(code)),
-    }));
+  function selector(item: PermissionItem, field: "rules" | "prod_rules") {
+    const value = draft[field][item.code];
+    return (
+      <select
+        aria-label={item.label + (field === "rules" ? " 非生产或全局" : " 生产环境")}
+        disabled={readOnly || saving}
+        value={value ?? ""}
+        className={`w-full rounded-lg border px-2 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-sky-500/50 ${value ? states[value].style : "border-slate-700 bg-slate-900 text-slate-400"}`}
+        onChange={(e) => {
+          const next = { ...draft[field] };
+          if (e.target.value) next[item.code] = e.target.value as ActionState;
+          else delete next[item.code];
+          setDraft({ ...draft, [field]: next });
+        }}
+      >
+        <option className="bg-slate-900 text-white" value="">
+          未授予（默认拒绝）
+        </option>
+        <option className="bg-slate-900 text-white" value="allow">
+          直接允许
+        </option>
+        {item.supports_approve && (
+          <option className="bg-slate-900 text-white" value="approve">
+            需审批
+          </option>
+        )}
+        <option className="bg-slate-900 text-white" value="deny">
+          显式禁止
+        </option>
+      </select>
+    );
   }
   async function save() {
     if (readOnly || !mode) return;
@@ -86,7 +146,7 @@ export default function RolesGovernancePanel() {
         { ...draft, name: draft.name.trim(), description: draft.description.trim() },
       );
       setMode(null);
-      setNotice(`已保存「${role.name}」，共 ${role.permissions.length} 项权限。`);
+      setNotice(`已保存「${role.name}」。`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存角色失败。");
@@ -158,7 +218,7 @@ export default function RolesGovernancePanel() {
         {!!catalog.length &&
           roles.map((role) => {
             const meta = getRoleMeta(role.code, roles);
-            const view = !manage || role.code === "platform_admin";
+            const view = !manage || role.code === "platform_admin" || currentUser?.role === role.code;
             return (
               <article
                 key={role.code}
@@ -178,40 +238,15 @@ export default function RolesGovernancePanel() {
                       </span>
                     </div>
                     <code className="break-all text-[11px] text-slate-400">{role.code}</code>
+                    {role.all_namespaces && <span className="ml-2 text-[11px] text-sky-300">全部命名空间</span>}
                   </div>
-                  <span className="shrink-0 text-xs tabular-nums text-slate-400">
-                    <strong className="text-base text-white">{role.permissions.length}</strong> /{" "}
-                    {catalog.length} 项
-                  </span>
                 </div>
                 <p className="my-3 break-words text-xs leading-5 text-slate-400">
                   {role.description || "暂无角色说明"}
                 </p>
                 <div className="mb-4 flex-1 space-y-2.5">
-                  {groups.map(({ id, name, tone }) => {
-                    const selected = catalog.filter(
-                      (p) => p.group === id && role.permissions.includes(p.code),
-                    );
-                    return (
-                      selected.length > 0 && (
-                        <div key={id} className="flex flex-wrap gap-1.5">
-                          <span className="w-24 py-1 text-[11px] text-slate-400">{name}</span>
-                          <div className="flex min-w-40 flex-1 flex-wrap gap-1">
-                            {selected.map((p) => (
-                              <span
-                                key={p.code}
-                                title={p.description}
-                                className={`rounded-md px-2 py-1 text-[11px] ${tone}`}
-                              >
-                                {p.label}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )
-                    );
-                  })}
-                  {!role.permissions.length && <p className="text-xs text-slate-400">尚未分配权限</p>}
+                  <Counts title="非生产 / 全局" rules={role.rules} />
+                  <Counts title="生产环境" rules={role.prod_rules} />
                 </div>
                 <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
                   <button
@@ -227,7 +262,7 @@ export default function RolesGovernancePanel() {
                       复制为模板
                     </button>
                   )}
-                  {manage && !role.is_builtin && (
+                  {!view && !role.is_builtin && (
                     <button
                       disabled={saving}
                       className="ml-auto inline-flex items-center gap-1 rounded-lg p-2 text-xs text-rose-300 hover:bg-rose-500/10"
@@ -290,64 +325,62 @@ export default function RolesGovernancePanel() {
               />
             </label>
           </div>
-          <div className="flex flex-wrap justify-between gap-1">
-            <strong>
-              已选 {draft.permissions.length} / {catalog.length} 项权限
-            </strong>
-            {draft.code === "platform_admin" && mode === "view" && (
-              <span className="text-amber-300">
-                平台管理员必须保留全部 {catalog.length} 项权限，无法取消。
-              </span>
+          <div className="rounded-xl border border-sky-500/20 bg-sky-500/10 px-4 py-3 leading-5 text-sky-200">
+            {draft.code === "platform_admin" && readOnly
+              ? "平台管理员必须保留全部 48 项权限，仍须遵守强制审批策略。"
+              : "生产规则独立生效。未授予时可通过临时授权补充权限，显式禁止会阻止临时授权。"}
+            {manage && readOnly && draft.code === currentUser?.role && draft.code !== "platform_admin" && (
+              <p>无法修改自己当前使用的角色，请由其他角色管理员处理。</p>
             )}
+            <p className="text-slate-400">
+              当前仅支持生产扩缩容和生产发布审批。非生产操作设置为需审批时将被阻止。
+            </p>
           </div>
-          <div className="grid items-start gap-3 md:grid-cols-2">
-            {groups.map(({ id, name, icon: Icon, tone }) => {
-              const items = catalog.filter((p) => p.group === id);
-              const all = items.every((p) => draft.permissions.includes(p.code));
-              return (
-                <section key={id} className="rounded-xl border border-slate-800 bg-[#0f1629] p-3">
-                  <div className="mb-2 flex items-center gap-2">
-                    <Icon size={20} className={`rounded p-0.5 ${tone}`} />
-                    <h3 className="font-semibold text-white">{name}</h3>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        className="ml-auto text-sky-300"
-                        onClick={() =>
-                          toggle(
-                            items.map((p) => p.code),
-                            !all,
-                          )
-                        }
-                      >
-                        {all ? "取消全选" : "全选"}
-                      </button>
-                    )}
-                  </div>
-                  {items.map((p) => (
-                    <label
-                      key={p.code}
-                      className="flex items-start gap-2.5 rounded-lg px-2 py-1.5 hover:bg-slate-800/50"
-                    >
-                      <input
-                        type="checkbox"
-                        className="mt-0.5 accent-sky-500"
-                        checked={draft.permissions.includes(p.code)}
-                        disabled={readOnly}
-                        onChange={(e) => toggle([p.code], e.target.checked)}
-                      />
-                      <span>
-                        <span className="font-medium text-slate-200">{p.label}</span>
-                        <span className="mt-0.5 block text-[11px] leading-4 text-slate-400">
-                          {p.description}
-                        </span>
-                      </span>
-                    </label>
-                  ))}
-                </section>
-              );
-            })}
-          </div>
+          {groups.map(({ id, name, icon: Icon, tone }) => {
+            const items = catalog.filter((item) => item.group === id);
+            const tiered = items.some((p) => supportsProd(p.code));
+            return (
+              <section key={id} className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+                <h3 className="flex items-center gap-2 border-b border-slate-800 px-4 py-3 font-semibold text-white">
+                  <Icon size={22} className={`rounded p-1 ${tone}`} />
+                  {name}
+                  <span className="text-slate-400">{items.length}</span>
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[570px] text-left">
+                    <thead className="bg-slate-900/50 text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2">操作与范围</th>
+                        <th className="w-44 px-2 py-2">非生产 / 全局</th>
+                        {tiered && <th className="w-44 px-2 py-2">生产环境</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {items.map((item) => (
+                        <tr key={item.code} className="hover:bg-slate-800/30">
+                          <td className="px-4 py-2">
+                            <span className="font-semibold text-white">{item.label}</span>{" "}
+                            <code className="text-[10px] text-slate-400">{item.code}</code>
+                            <p className="mt-1 text-[11px] text-slate-400">{item.description}</p>
+                          </td>
+                          <td className="p-2">{selector(item, "rules")}</td>
+                          {tiered && (
+                            <td className="p-2">
+                              {supportsProd(item.code) ? (
+                                selector(item, "prod_rules")
+                              ) : (
+                                <span className="block text-center text-[11px] text-slate-400">全局生效</span>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            );
+          })}
         </RbacDialog>
       )}
     </section>

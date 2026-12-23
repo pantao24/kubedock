@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,82 +40,89 @@ const (
 )
 
 type PermissionDefinition struct {
-	Code        string `json:"code"`
-	Group       string `json:"group"`
-	GroupLabel  string `json:"group_label"`
-	Label       string `json:"label"`
-	Description string `json:"description"`
+	Code            string `json:"code"`
+	Group           string `json:"group"`
+	GroupLabel      string `json:"group_label"`
+	Label           string `json:"label"`
+	Description     string `json:"description"`
+	SupportsApprove bool   `json:"supports_approve"`
 }
 
 func PermissionCatalog() []PermissionDefinition {
-	const apps, nonprod, prod, governance = "应用与交付", "非生产集群", "生产集群", "集群与平台治理"
 	return []PermissionDefinition{
-		{PermAppRead, "apps", apps, "查看应用", "查看应用、流水线与发布记录"},
-		{PermAppCreate, "apps", apps, "创建应用", "在项目内创建应用"},
-		{PermAppEditNonprod, "apps", apps, "编辑非生产环境", "修改应用的非生产环境配置"},
-		{PermAppEditProd, "apps", apps, "编辑生产环境", "修改应用的生产环境配置"},
-		{PermPipelineRun, "apps", apps, "运行流水线", "触发应用流水线"},
-		{PermReleaseApprove, "apps", apps, "审批发布", "批准或拒绝待审批的发布"},
-		{PermReleaseRollback, "apps", apps, "回滚发布", "回滚到历史版本"},
-		{PermSwimlaneManage, "apps", apps, "管理泳道", "创建、变更和清理泳道"},
-		{PermDriftSync, "apps", apps, "同步配置漂移", "同步应用配置与集群实际状态"},
-		{PermNSRead, "cluster_nonprod", nonprod, "查看命名空间", "查看授权范围内的资源、事件与脱敏信息"},
-		{PermNonprodLogs, "cluster_nonprod", nonprod, "查看日志", "查看非生产容器历史与实时日志"},
-		{PermNonprodExec, "cluster_nonprod", nonprod, "进入终端", "连接非生产容器终端"},
-		{PermNonprodEditConfig, "cluster_nonprod", nonprod, "编辑配置", "创建和修改非生产 ConfigMap"},
-		{PermNonprodWorkloadOps, "cluster_nonprod", nonprod, "操作工作负载", "扩缩容、重启部署和删除非生产 Pod"},
-		{PermNonprodApplyDelete, "cluster_nonprod", nonprod, "下发与删除资源", "下发非生产 YAML、管理密钥和存储卷、删除资源"},
-		{PermProdLogs, "cluster_prod", prod, "查看生产日志", "查看生产容器历史与实时日志"},
-		{PermProdWorkloadOps, "cluster_prod", prod, "操作生产工作负载", "扩缩容、重启部署和删除生产 Pod"},
-		{PermProdExec, "cluster_prod", prod, "进入生产终端", "连接生产容器终端"},
-		{PermProdApplyDelete, "cluster_prod", prod, "下发与删除生产资源", "下发生产 YAML、管理配置、密钥和存储卷、删除资源"},
-		{PermClusterAdmin, "governance", governance, "管理集群", "管理集群接入、节点、命名空间与资源授权"},
-		{PermOrgManage, "governance", governance, "管理组织", "管理成员角色与命名空间授权"},
-		{PermSettingsManage, "governance", governance, "管理平台设置", "维护平台集成与系统设置"},
-		{PermAuditRead, "governance", governance, "查看审计日志", "查看平台操作与权限拦截记录"},
+		{"app:read", "apps", "应用与交付", "查看应用", "读取应用与交付记录", false},
+		{"app:create", "apps", "应用与交付", "创建应用", "在项目内创建服务", false},
+		{"app:edit_meta", "apps", "应用与交付", "编辑应用", "修改应用信息和归属", false},
+		{"pipeline:edit", "apps", "应用与交付", "编辑流水线", "更新构建脚本与发布流程", false},
+		{"pipeline:run", "apps", "应用与交付", "运行流水线", "触发或取消流水线", false},
+		{"release:deploy", "apps", "应用与交付", "执行发布", "部署指定制品", true},
+		{"release:approve", "apps", "应用与交付", "审批发布", "签署或驳回发布步骤", false},
+		{"release:rollback", "apps", "应用与交付", "发布回滚", "恢复历史版本", false},
+		{"swimlane:manage", "apps", "应用与交付", "管理泳道", "创建、更新或清理泳道", false},
+		{"resource:read", "resources", "资源操作", "读取资源", "查看资源、事件与脱敏配置", false},
+		{"resource:logs", "resources", "资源操作", "查看日志", "读取容器历史和实时日志", false},
+		{"resource:exec", "resources", "资源操作", "容器终端", "连接容器交互终端", false},
+		{"resource:scale", "resources", "资源操作", "扩缩容", "调整工作负载副本数", true},
+		{"resource:restart", "resources", "资源操作", "滚动重启", "重启工作负载", false},
+		{"resource:delete_pod", "resources", "资源操作", "删除容器组", "删除指定容器组以触发重建", false},
+		{"resource:edit_compute", "resources", "资源操作", "资源配额", "修改计算资源请求和上限", false},
+		{"resource:edit_env", "resources", "资源操作", "环境变量", "修改容器环境变量", false},
+		{"resource:edit_workload_spec", "resources", "资源操作", "工作负载规格", "修改其他部署规格", false},
+		{"resource:configmap_write", "resources", "资源操作", "写入配置", "创建和更新配置映射", false},
+		{"resource:secret_rotate", "resources", "资源操作", "轮换密钥", "创建或更新密钥", false},
+		{"resource:pvc_create", "resources", "资源操作", "创建存储卷", "创建持久卷声明", false},
+		{"resource:pvc_mount", "resources", "资源操作", "挂载存储卷", "将卷挂载到工作负载", false},
+		{"resource:service_write", "resources", "资源操作", "写入服务", "配置服务和端口", false},
+		{"resource:ingress_write", "resources", "资源操作", "写入入口", "配置入口路由", false},
+		{"resource:delete", "resources", "资源操作", "删除资源", "删除容器组以外的资源", false},
+		{"cluster:add", "cluster_ops", "集群运维", "接入集群", "注册集群连接", false},
+		{"cluster:test", "cluster_ops", "集群运维", "测试集群", "验证集群连通性", false},
+		{"cluster:delete", "cluster_ops", "集群运维", "移除集群", "删除集群连接", false},
+		{"cluster:namespace_create", "cluster_ops", "集群运维", "创建命名空间", "新增业务命名空间", false},
+		{"cluster:quota_manage", "cluster_ops", "集群运维", "管理配额", "配置命名空间配额", false},
+		{"cluster:node_cordon", "cluster_ops", "集群运维", "节点调度", "禁止或恢复节点调度", false},
+		{"cluster:yaml_apply", "cluster_ops", "集群运维", "下发清单", "应用经授权的资源清单", false},
+		{"cluster:drift_sync", "cluster_ops", "集群运维", "同步期望态", "下发平台配置到集群", false},
+		{"cluster:drift_adopt", "cluster_ops", "集群运维", "接纳线上配置", "将线上设置同步回平台", false},
+		{"env_catalog:manage", "governance", "平台治理", "环境目录", "维护标准环境", false},
+		{"registry:manage", "governance", "平台治理", "镜像仓库", "维护仓库连接与凭据", false},
+		{"git_webhook:manage", "governance", "平台治理", "代码集成", "管理代码凭据和回调", false},
+		{"notify:manage", "governance", "平台治理", "通知渠道", "管理和测试通知渠道", false},
+		{"freeze:manage", "governance", "平台治理", "生产封网", "开启或解除封网", false},
+		{"sso:manage", "governance", "平台治理", "身份集成", "管理单点登录配置", false},
+		{"org_team:manage", "governance", "平台治理", "组织团队", "管理项目、团队与交接", false},
+		{"member:manage", "governance", "平台治理", "成员管理", "管理成员生命周期", false},
+		{"role:define", "governance", "平台治理", "角色定义", "维护角色规则", false},
+		{"role:assign", "governance", "平台治理", "分配角色", "调整成员角色", false},
+		{"grant:manage", "governance", "平台治理", "临时授权", "管理命名空间授权", false},
+		{"approval_policy:manage", "governance", "平台治理", "审批策略", "维护审批流程与约束", false},
+		{"change:approve", "governance", "平台治理", "变更审批", "签署或驳回变更工单", false},
+		{"audit:read", "governance", "平台治理", "审计记录", "查询操作审计日志", false},
 	}
 }
 
 type RoleDefinition struct {
-	Code        string    `json:"code"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Permissions []string  `json:"permissions"`
-	IsBuiltin   bool      `json:"is_builtin"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	Code          string                 `json:"code"`
+	Name          string                 `json:"name"`
+	Description   string                 `json:"description"`
+	Rules         map[string]ActionState `json:"rules"`
+	ProdRules     map[string]ActionState `json:"prod_rules"`
+	Permissions   []string               `json:"permissions"`
+	AllNamespaces bool                   `json:"all_namespaces"`
+	IsBuiltin     bool                   `json:"is_builtin"`
+	CreatedAt     time.Time              `json:"created_at"`
+	UpdatedAt     time.Time              `json:"updated_at"`
 }
 
 type CreateRoleRequest struct {
-	Code        string   `json:"code"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Permissions []string `json:"permissions"`
+	Code        string                 `json:"code"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Rules       map[string]ActionState `json:"rules"`
+	ProdRules   map[string]ActionState `json:"prod_rules"`
+	Permissions []string               `json:"permissions"`
 }
 type UpdateRoleRequest = CreateRoleRequest
-
-func builtinRoles() []RoleDefinition {
-	now := time.Now()
-	role := func(code Role, name, desc string, perms ...string) RoleDefinition {
-		return RoleDefinition{string(code), name, desc, perms, true, now, now}
-	}
-	var all []string
-	for _, p := range PermissionCatalog() {
-		all = append(all, p.Code)
-	}
-	return []RoleDefinition{
-		role(RolePlatformAdmin, "平台管理员", "管理整个平台与所有集群", all...),
-		role(RoleAppOwner, "应用负责人", "管理应用交付和授权范围内的工作负载",
-			PermAppRead, PermAppCreate, PermAppEditNonprod, PermAppEditProd, PermPipelineRun,
-			PermReleaseApprove, PermReleaseRollback, PermSwimlaneManage, PermDriftSync,
-			PermNSRead, PermNonprodLogs, PermNonprodExec, PermNonprodEditConfig,
-			PermNonprodWorkloadOps, PermNonprodApplyDelete, PermProdLogs, PermProdWorkloadOps, PermAuditRead),
-		role(RoleDeveloper, "开发人员", "开发调试与非生产环境运维",
-			PermAppRead, PermAppEditNonprod, PermPipelineRun, PermSwimlaneManage,
-			PermNSRead, PermNonprodLogs, PermNonprodExec, PermNonprodEditConfig, PermNonprodWorkloadOps, PermProdLogs),
-		role(RoleViewer, "观察员", "只读查看应用、命名空间与审计日志", PermAppRead, PermNSRead, PermAuditRead),
-	}
-}
 
 func (s *KubeDockService) roleLocked(code string) *RoleDefinition {
 	for i := range s.roles {
@@ -130,7 +139,13 @@ func (s *KubeDockService) hasPermissionLocked(actor, permission string) bool {
 		return false
 	}
 	r := s.roleLocked(string(m.Role))
-	return r != nil && slices.Contains(r.Permissions, permission)
+	if r == nil {
+		return false
+	}
+	if permission == PermClusterAdmin {
+		return r.AllNamespaces
+	}
+	return r.Rules[permission] == Allow
 }
 
 func (s *KubeDockService) HasPermission(actor, permission string) bool {
@@ -140,6 +155,8 @@ func (s *KubeDockService) HasPermission(actor, permission string) bool {
 }
 
 func (r RoleDefinition) clone() RoleDefinition {
+	r.Rules = maps.Clone(r.Rules)
+	r.ProdRules = maps.Clone(r.ProdRules)
 	r.Permissions = slices.Clone(r.Permissions)
 	return r
 }
@@ -156,29 +173,19 @@ func (s *KubeDockService) ListRoles() []RoleDefinition {
 
 var roleSlug = regexp.MustCompile("^[a-z][a-z0-9_-]{1,31}$")
 
-func validatePermissions(codes []string) ([]string, error) {
-	catalog := PermissionCatalog()
-	out := []string{}
-	for _, p := range catalog {
-		if slices.Contains(codes, p.Code) {
-			out = append(out, p.Code)
-		}
-	}
-	for _, code := range codes {
-		if !slices.Contains(out, code) {
-			return nil, fmt.Errorf("未知权限代码 %q", code)
-		}
-	}
-	return out, nil
-}
-
 // Keep the permission check, state change and audit in one critical section.
 func (s *KubeDockService) changeRBAC(actor, action, target string, grant bool, change func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name, role := s.resolveActorLocked(actor)
 	var err error
-	if s.hasPermissionLocked(actor, PermOrgManage) || grant && s.hasPermissionLocked(actor, PermClusterAdmin) {
+	perm := "role:define"
+	if grant {
+		perm = "grant:manage"
+	} else if action == "update_member_role" {
+		perm = "role:assign"
+	}
+	if s.hasPermissionLocked(actor, perm) {
 		err = change()
 	} else {
 		err = errors.New("权限不足：无权管理此授权")
@@ -201,12 +208,11 @@ func (s *KubeDockService) CreateRole(req CreateRoleRequest, actor string) (*Role
 		if s.roleLocked(req.Code) != nil {
 			return errors.New("角色代码已存在")
 		}
-		perms, err := validatePermissions(req.Permissions)
-		if err != nil {
+		now := time.Now()
+		r := RoleDefinition{Code: req.Code, Name: strings.TrimSpace(req.Name), Description: req.Description, CreatedAt: now, UpdatedAt: now}
+		if err := s.setRulesLocked(actor, &r, req); err != nil {
 			return err
 		}
-		now := time.Now()
-		r := RoleDefinition{req.Code, strings.TrimSpace(req.Name), req.Description, perms, false, now, now}
 		s.roles = append(s.roles, r.clone())
 		result = &r
 		return nil
@@ -224,15 +230,11 @@ func (s *KubeDockService) UpdateRole(code string, req UpdateRoleRequest, actor s
 		if req.Code != "" && req.Code != code {
 			return errors.New("角色代码不可修改")
 		}
-		if req.Permissions != nil {
-			perms, err := validatePermissions(req.Permissions)
-			if err != nil {
-				return err
-			}
-			if code == string(RolePlatformAdmin) && len(perms) != len(PermissionCatalog()) {
-				return errors.New("平台管理员必须保留全部权限")
-			}
-			r.Permissions = perms
+		if code == "platform_admin" {
+			return errors.New("平台管理员不可修改")
+		}
+		if err := s.setRulesLocked(actor, r, req); err != nil {
+			return err
 		}
 		if name := strings.TrimSpace(req.Name); name != "" {
 			r.Name = name
@@ -291,6 +293,12 @@ func (s *KubeDockService) UpdateMemberRole(memberID int64, roleCode, actor strin
 		for i, m := range s.members {
 			if m.ID != memberID {
 				continue
+			}
+			if admin, _ := s.activeMemberLocked(actor); admin.Role != RolePlatformAdmin && (m.Role == RolePlatformAdmin || admin.ProjectScope != "*" && admin.ProjectScope != m.ProjectScope) {
+				return errors.New("权限不足：不能跨范围分配角色")
+			}
+			if err := s.delegateLocked(actor, s.roleLocked(roleCode), m.Username); err != nil {
+				return err
 			}
 			if Role(roleCode) != RolePlatformAdmin && s.lastAdminLocked(m) {
 				return errors.New("必须保留至少一名在职平台管理员")
@@ -371,6 +379,16 @@ func (s *KubeDockService) CreateClusterGrant(req CreateClusterGrantRequest, acto
 		if s.roleLocked(req.RoleCode) == nil {
 			return errors.New("角色不存在")
 		}
+		if err := s.delegateLocked(actor, s.roleLocked(req.RoleCode), req.SubjectID); err != nil {
+			return err
+		}
+		m, _ := s.activeMemberLocked(actor)
+		if m.Role != RolePlatformAdmin {
+			p, e := s.resolveClusterPermissionsLocked(req.ClusterID, actor)
+			if e != nil || (!p.AllNamespaces && (!p.Namespaces[req.Namespace].CanRead || p.Namespaces[req.Namespace].shared || p.Namespaces[req.Namespace].ExpiresAt != nil)) || req.SubjectType == "team" && req.SubjectID == m.TeamID {
+				return errors.New("权限不足：禁止超范围或向自身授权")
+			}
+		}
 		subject := ""
 		switch req.SubjectType {
 		case "member":
@@ -435,6 +453,11 @@ func (s *KubeDockService) revokeClusterGrant(clusterID, grantID int64, actor str
 }
 
 type NamespaceCapabilities struct {
+	Actions     map[string]PolicyDecision `json:"actions"`
+	shared      bool
+	deployments map[string]string
+	states      map[string]ActionState
+
 	Namespace      string     `json:"namespace"`
 	EnvTier        string     `json:"env_tier"`
 	Sources        []string   `json:"sources"`
@@ -465,7 +488,32 @@ func (s *KubeDockService) ResolveClusterPermissions(clusterID int64, actor strin
 	return s.resolveClusterPermissionsLocked(clusterID, actor)
 }
 
-func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor string) (*ClusterPermissionSummary, error) {
+// ResolveClusterPermissionsContext enriches admin cluster permission summaries with live
+// Kubernetes namespaces so newly created or unmanaged namespaces receive server decisions.
+func (s *KubeDockService) ResolveClusterPermissionsContext(ctx context.Context, clusterID int64, actor string) (*ClusterPermissionSummary, error) {
+	s.mu.RLock()
+	p, err := s.resolveClusterPermissionsLocked(clusterID, actor)
+	_, d, _ := s.clusterByIDLocked(clusterID)
+	s.mu.RUnlock()
+	if err != nil || p == nil || !p.AllNamespaces || d == nil {
+		return p, err
+	}
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	liveNS, listErr := d.ListNamespaces(qctx)
+	if listErr != nil || len(liveNS) == 0 {
+		return p, nil
+	}
+	targets := make([]string, 0, len(liveNS))
+	for _, ns := range liveNS {
+		targets = append(targets, ns.Name)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.resolveClusterPermissionsLocked(clusterID, actor, targets...)
+}
+
+func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor string, targets ...string) (*ClusterPermissionSummary, error) {
 	c, _, err := s.clusterByIDLocked(clusterID)
 	if c.ID == 0 {
 		return nil, err
@@ -481,14 +529,19 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 		return p, nil
 	}
 	p.Actor, p.RoleCode, p.RoleName, p.Permissions = m.Username, r.Code, r.Name, slices.Clone(r.Permissions)
-	p.IsClusterAdmin = slices.Contains(r.Permissions, PermClusterAdmin)
+	p.IsClusterAdmin = r.AllNamespaces
 	p.AllNamespaces = p.IsClusterAdmin
 	prod := map[string]bool{}
+	bindings := map[string]map[string]*AppSummary{}
 	projects := map[string]bool{}
 	for _, app := range s.apps {
 		for _, env := range app.Environments {
 			if env.Cluster == c.Name {
 				projects[app.ProjectCode] = true
+				if bindings[env.Namespace] == nil {
+					bindings[env.Namespace] = map[string]*AppSummary{}
+				}
+				bindings[env.Namespace][app.Code] = app
 				if env.Code == "prod" {
 					prod[env.Namespace] = true
 				}
@@ -497,7 +550,7 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 	}
 	// Resolve the tier across all bindings before merging any rights. A shared
 	// production binding must always outweigh a non-production one.
-	merge := func(ns, source string, permissions []string, expiry *time.Time) {
+	merge := func(ns, source string, role *RoleDefinition, expiry *time.Time) {
 		if ns == "" || isSystemNamespace(ns) && !p.IsClusterAdmin {
 			return
 		}
@@ -512,32 +565,86 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 		if expiry != nil && (cap.ExpiresAt == nil || expiry.Before(*cap.ExpiresAt)) {
 			cap.ExpiresAt = cloneTime(expiry)
 		}
-		has := func(code string) bool { return p.IsClusterAdmin || slices.Contains(permissions, code) }
-		cap.CanRead = cap.CanRead || has(PermNSRead)
-		switch {
-		case isSystemNamespace(ns):
-			cap.EnvTier = "system"
-			cap.CanLogs = p.IsClusterAdmin
-		case c.Environment == "prod" || strings.HasPrefix(ns, "prod-") || prod[ns]:
-			cap.EnvTier = "prod"
-			cap.CanLogs = cap.CanLogs || has(PermProdLogs)
-			cap.CanExec = cap.CanExec || has(PermProdExec)
-			cap.CanWorkloadOps = cap.CanWorkloadOps || has(PermProdWorkloadOps)
-			cap.CanApplyDelete = cap.CanApplyDelete || has(PermProdApplyDelete)
-			cap.CanEditConfig = cap.CanApplyDelete
-		default:
-			cap.EnvTier = "nonprod"
-			cap.CanLogs = cap.CanLogs || has(PermNonprodLogs)
-			cap.CanExec = cap.CanExec || has(PermNonprodExec)
-			cap.CanWorkloadOps = cap.CanWorkloadOps || has(PermNonprodWorkloadOps)
-			cap.CanApplyDelete = cap.CanApplyDelete || has(PermNonprodApplyDelete)
-			cap.CanEditConfig = cap.CanEditConfig || has(PermNonprodEditConfig)
+		tier := "nonprod"
+		if isSystemNamespace(ns) {
+			tier = "system"
+		} else if c.Environment == "prod" || strings.HasPrefix(ns, "prod-") || prod[ns] {
+			tier = "prod"
+		}
+		cap.EnvTier = tier
+		if cap.states == nil {
+			cap.states = map[string]ActionState{}
+			cap.Actions = map[string]PolicyDecision{}
+		}
+		for _, item := range PermissionCatalog() {
+			code := item.Code
+			if item.Group != "resources" && code != "cluster:yaml_apply" {
+				continue
+			}
+			v := role.state(code, tier)
+			if r.state(code, tier) == Deny {
+				v = Deny
+			}
+			until := cap.Actions[code].ExpiresAt
+			if v != "" && strict(cap.states[code], v) == v {
+				if cap.states[code] != v || expiry == nil || until != nil && expiry.After(*until) {
+					until = expiry
+				}
+			}
+			cap.states[code] = strict(cap.states[code], v)
+			if tier == "system" && code != "resource:read" && code != "resource:logs" {
+				cap.states[code] = Deny
+			}
+			at := ""
+			for _, a := range bindings[ns] {
+				if at == "" || a.Tier < at {
+					at = a.Tier
+				}
+			}
+			d := s.decideLocked(cap.states[code], code, tier, at, until)
+			for _, a := range bindings[ns] {
+				if other := s.decideLocked(cap.states[code], code, tier, a.Tier, until); other.Decision != d.Decision && strict(d.Decision, other.Decision) == other.Decision {
+					d = other
+				}
+			}
+			cap.Actions[code] = d
+		}
+		ok := func(c string) bool { return cap.Actions[c].Decision == Allow }
+		cap.CanRead = ok("resource:read")
+		cap.CanExec = ok("resource:exec")
+		cap.CanLogs = ok("resource:logs")
+		cap.CanEditConfig = ok("resource:configmap_write")
+		cap.CanWorkloadOps = ok("resource:scale") && ok("resource:restart") && ok("resource:delete_pod")
+		cap.CanApplyDelete = cap.CanEditConfig && ok("resource:delete_pod") && ok("cluster:yaml_apply") && ok("resource:delete") && ok("resource:secret_rotate") && ok("resource:pvc_create") && ok("resource:service_write") && ok("resource:ingress_write") && ok("resource:edit_workload_spec")
+		if len(bindings[ns]) > 1 && !p.AllNamespaces {
+			cap.shared = true
+			cap.deployments = map[string]string{}
+			for _, a := range bindings[ns] {
+				if scopedApp(m, a) {
+					for _, e := range a.Environments {
+						if e.Cluster == c.Name && e.Namespace == ns {
+							n := workload(a, &e)
+							if _, exists := cap.deployments[n]; exists {
+								cap.deployments[n] = ""
+							} else {
+								cap.deployments[n] = a.Code
+							}
+						}
+					}
+				}
+			}
 		}
 		p.Namespaces[ns] = cap
 	}
 	if p.IsClusterAdmin {
+		for _, ns := range targets {
+			merge(ns, "admin", r, nil)
+		}
+		for ns := range bindings {
+			merge(ns, "admin", r, nil)
+		}
 		for _, ns := range []string{"default", "kube-system", "kube-public", "kube-node-lease"} {
-			merge(ns, "admin", nil, nil)
+			merge(ns, "admin", r, nil)
 		}
 	}
 	for _, app := range s.apps {
@@ -548,10 +655,10 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 				continue
 			}
 			if team || p.IsClusterAdmin {
-				merge(env.Namespace, "team", r.Permissions, nil)
+				merge(env.Namespace, "team", r, nil)
 			}
 			if owner(app.PrimaryOwner) || owner(app.BackupOwner) {
-				merge(env.Namespace, "owner", r.Permissions, nil)
+				merge(env.Namespace, "owner", r, nil)
 			}
 		}
 	}
@@ -563,7 +670,7 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 		for _, ns := range project.Namespaces {
 			prefix, _, found := strings.Cut(ns, "-")
 			if projects[project.Code] || found && slices.Contains(codes, prefix) {
-				merge(ns, "project", r.Permissions, nil)
+				merge(ns, "project", r, nil)
 			}
 		}
 	}
@@ -574,7 +681,7 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 		}
 		if (g.SubjectType == "member" && g.SubjectID == m.Username) || (g.SubjectType == "team" && m.TeamID != "" && g.SubjectID == m.TeamID) {
 			if gr := s.roleLocked(g.RoleCode); gr != nil {
-				merge(g.Namespace, "grant", gr.Permissions, g.ExpiresAt)
+				merge(g.Namespace, "grant", gr, g.ExpiresAt)
 			}
 		}
 	}
@@ -582,7 +689,10 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 }
 
 func (p *ClusterPermissionSummary) canRead(ns string) bool {
-	return p.AllNamespaces || p.Namespaces[ns].CanRead
+	if cap, ok := p.Namespaces[ns]; ok {
+		return cap.CanRead
+	}
+	return p.AllNamespaces && slices.Contains(p.Permissions, "resource:read")
 }
 
 func (p *ClusterPermissionSummary) authorize(ns, action string) error {
@@ -600,7 +710,7 @@ func (p *ClusterPermissionSummary) authorize(ns, action string) error {
 	allowed := false
 	switch action {
 	case "read":
-		allowed = cap.CanRead
+		allowed = p.canRead(ns)
 	case "logs":
 		allowed = cap.CanLogs
 	case "exec":
@@ -612,21 +722,30 @@ func (p *ClusterPermissionSummary) authorize(ns, action string) error {
 	case "apply_delete":
 		allowed = cap.CanApplyDelete
 	default:
+		allowed = cap.Actions[action].Decision == Allow
+	}
+	if isSystemNamespace(ns) && action != "read" && action != "logs" && action != "resource:read" && action != "resource:logs" {
 		return denied
 	}
-	if isSystemNamespace(ns) && action != "read" && action != "logs" {
-		return denied
-	}
-	if allowed || p.IsClusterAdmin {
+	if allowed {
 		return nil
 	}
 	return denied
 }
 
 func (s *KubeDockService) authorizeClusterActionLocked(clusterID int64, ns, action, actor string) error {
-	p, err := s.resolveClusterPermissionsLocked(clusterID, actor)
+	p, err := s.resolveClusterPermissionsLocked(clusterID, actor, ns)
 	if err != nil {
 		return err
+	}
+	if action == "cluster:node_cordon" || action == "cluster:namespace_create" {
+		if !isSystemNamespace(ns) && s.hasPermissionLocked(actor, action) {
+			return nil
+		}
+		return errors.New("权限不足：缺少集群操作权限")
+	}
+	if p.Namespaces[ns].shared {
+		return errors.New("权限不足：共享空间需要验证资源归属")
 	}
 	return p.authorize(ns, action)
 }

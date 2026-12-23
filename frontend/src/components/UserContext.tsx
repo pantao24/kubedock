@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { API_BASE, ApprovalItem, FreezeWindowState, RuntimeStatus, RoleDefinition, TeamMember } from "@/lib/types";
+import { API_BASE, ApprovalItem, ChangeRequest, FreezeWindowState, RuntimeStatus, RoleDefinition, TeamMember } from "@/lib/types";
 import { apiFetch, rbacRequest } from "@/lib/api";
 
 interface GovernanceContextValue {
@@ -127,17 +127,23 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
 
   const refreshGovernance = useCallback(async () => {
     try {
-      const [mRes, fRes, aRes, sRes] = await Promise.all(
-        ["members", "governance/freeze", "approvals", "system/status"].map(async (path) => {
-          const response = await apiFetch(`${API_BASE}/${path}`);
-          if (!response.ok) throw new Error();
-          return response.json();
-        })
+      const [mRes, fRes, aRes, sRes, cRes] = await Promise.all(
+        ["members", "governance/freeze", "approvals", "system/status", "change-requests?status=pending"].map(
+          async (path) => {
+            const response = await apiFetch(`${API_BASE}/${path}`);
+            if (!response.ok) throw new Error();
+            return response.json();
+          },
+        ),
       );
       setMembers(mRes.members || []);
       setFreeze(fRes);
       setRuntimeStatus(sRes);
-      setPendingApprovalCount((aRes.approvals || []).filter((a: ApprovalItem) => a.status === "pending").length);
+      setPendingApprovalCount(
+        (aRes.approvals || []).filter((a: ApprovalItem) => a.status === "pending").length +
+          (cRes.change_requests || []).filter((c: ChangeRequest) => Date.parse(c.expires_at) > Date.now())
+            .length,
+      );
     } catch {
       setFreeze(null);
       setRuntimeStatus(null);
@@ -190,7 +196,7 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
   const currentUser = members.find((member) => member.id === user.id) ?? user;
   const currentRole = roles.find((role) => role.code === currentUser.role);
   const hasPermission = (code: string) =>
-    currentUser.role === "platform_admin" || !!currentRole?.permissions.includes(code);
+    currentRole?.rules[code] === "allow";
 
   return (
     <GovernanceContext.Provider key={user.id} value={{
