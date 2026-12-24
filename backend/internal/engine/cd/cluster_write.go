@@ -473,6 +473,10 @@ func (d *K8sDeployer) ApplyResourceYAML(ctx context.Context, rawYAML, defaultNam
 }
 
 func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, operator string) (*ApplyYAMLResult, error) {
+	return d.ApplyManifestWithOptions(ctx, m, operator, false)
+}
+
+func (d *K8sDeployer) ApplyManifestWithOptions(ctx context.Context, m *ResourceManifest, operator string, dryRun bool) (*ApplyYAMLResult, error) {
 	if d == nil || d.client == nil || m == nil {
 		return nil, errors.New("missing client or manifest")
 	}
@@ -480,6 +484,12 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 	jsonBytes := m.data
 	if isProtectedSystemNamespace(ns) || IsProtectedService(kind, ns, name) {
 		return nil, errors.New("安全护栏：禁止修改系统资源")
+	}
+	var createOpts metav1.CreateOptions
+	var updateOpts metav1.UpdateOptions
+	if dryRun {
+		createOpts.DryRun = []string{metav1.DryRunAll}
+		updateOpts.DryRun = []string{metav1.DryRunAll}
 	}
 	switch kind {
 	case "Namespace":
@@ -493,7 +503,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().Namespaces().Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, err := d.client.CoreV1().Namespaces().Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+			if _, err := d.client.CoreV1().Namespaces().Create(ctx, &obj, createOpts); err != nil {
 				return nil, fmt.Errorf("创建 Namespace 失败：%w", err)
 			}
 			return &ApplyYAMLResult{Kind: kind, Name: obj.Name, Action: "created"}, nil
@@ -501,7 +511,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 			return nil, err
 		}
 		obj.ResourceVersion = existing.ResourceVersion
-		if _, err := d.client.CoreV1().Namespaces().Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+		if _, err := d.client.CoreV1().Namespaces().Update(ctx, &obj, updateOpts); err != nil {
 			return nil, fmt.Errorf("更新 Namespace 失败：%w", err)
 		}
 		return &ApplyYAMLResult{Kind: kind, Name: obj.Name, Action: "updated"}, nil
@@ -515,7 +525,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.AppsV1().Deployments(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, err := d.client.AppsV1().Deployments(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+			if _, err := d.client.AppsV1().Deployments(ns).Create(ctx, &obj, createOpts); err != nil {
 				return nil, fmt.Errorf("创建 Deployment 失败：%w", err)
 			}
 			return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "created"}, nil
@@ -523,7 +533,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 			return nil, err
 		}
 		obj.ResourceVersion = existing.ResourceVersion
-		if _, err := d.client.AppsV1().Deployments(ns).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+		if _, err := d.client.AppsV1().Deployments(ns).Update(ctx, &obj, updateOpts); err != nil {
 			return nil, fmt.Errorf("更新 Deployment 失败：%w", err)
 		}
 		return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "updated"}, nil
@@ -537,7 +547,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().Services(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, err := d.client.CoreV1().Services(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+			if _, err := d.client.CoreV1().Services(ns).Create(ctx, &obj, createOpts); err != nil {
 				return nil, fmt.Errorf("创建 Service 失败：%w", err)
 			}
 			return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "created"}, nil
@@ -548,7 +558,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		if obj.Spec.ClusterIP == "" {
 			obj.Spec.ClusterIP = existing.Spec.ClusterIP
 		}
-		if _, err := d.client.CoreV1().Services(ns).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+		if _, err := d.client.CoreV1().Services(ns).Update(ctx, &obj, updateOpts); err != nil {
 			return nil, fmt.Errorf("更新 Service 失败：%w", err)
 		}
 		return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "updated"}, nil
@@ -562,7 +572,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.NetworkingV1().Ingresses(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, err := d.client.NetworkingV1().Ingresses(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+			if _, err := d.client.NetworkingV1().Ingresses(ns).Create(ctx, &obj, createOpts); err != nil {
 				return nil, fmt.Errorf("创建 Ingress 失败：%w", err)
 			}
 			return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "created"}, nil
@@ -570,7 +580,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 			return nil, err
 		}
 		obj.ResourceVersion = existing.ResourceVersion
-		if _, err := d.client.NetworkingV1().Ingresses(ns).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+		if _, err := d.client.NetworkingV1().Ingresses(ns).Update(ctx, &obj, updateOpts); err != nil {
 			return nil, fmt.Errorf("更新 Ingress 失败：%w", err)
 		}
 		return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "updated"}, nil
@@ -584,7 +594,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().ConfigMaps(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, err := d.client.CoreV1().ConfigMaps(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+			if _, err := d.client.CoreV1().ConfigMaps(ns).Create(ctx, &obj, createOpts); err != nil {
 				return nil, fmt.Errorf("创建 ConfigMap 失败：%w", err)
 			}
 			return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "created"}, nil
@@ -592,7 +602,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 			return nil, err
 		}
 		obj.ResourceVersion = existing.ResourceVersion
-		if _, err := d.client.CoreV1().ConfigMaps(ns).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+		if _, err := d.client.CoreV1().ConfigMaps(ns).Update(ctx, &obj, updateOpts); err != nil {
 			return nil, fmt.Errorf("更新 ConfigMap 失败：%w", err)
 		}
 		return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "updated"}, nil
@@ -606,7 +616,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().Secrets(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, err := d.client.CoreV1().Secrets(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+			if _, err := d.client.CoreV1().Secrets(ns).Create(ctx, &obj, createOpts); err != nil {
 				return nil, fmt.Errorf("创建 Secret 失败：%w", err)
 			}
 			return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "created"}, nil
@@ -614,7 +624,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 			return nil, err
 		}
 		obj.ResourceVersion = existing.ResourceVersion
-		if _, err := d.client.CoreV1().Secrets(ns).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+		if _, err := d.client.CoreV1().Secrets(ns).Update(ctx, &obj, updateOpts); err != nil {
 			return nil, fmt.Errorf("更新 Secret 失败：%w", err)
 		}
 		return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "updated"}, nil
@@ -628,7 +638,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 		stampOperatorAnnotations(&obj.ObjectMeta, operator)
 		existing, err := d.client.CoreV1().PersistentVolumeClaims(ns).Get(ctx, obj.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			if _, err := d.client.CoreV1().PersistentVolumeClaims(ns).Create(ctx, &obj, metav1.CreateOptions{}); err != nil {
+			if _, err := d.client.CoreV1().PersistentVolumeClaims(ns).Create(ctx, &obj, createOpts); err != nil {
 				return nil, fmt.Errorf("创建 PVC 失败：%w", err)
 			}
 			return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "created"}, nil
@@ -636,7 +646,7 @@ func (d *K8sDeployer) ApplyManifest(ctx context.Context, m *ResourceManifest, op
 			return nil, err
 		}
 		obj.ResourceVersion = existing.ResourceVersion
-		if _, err := d.client.CoreV1().PersistentVolumeClaims(ns).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
+		if _, err := d.client.CoreV1().PersistentVolumeClaims(ns).Update(ctx, &obj, updateOpts); err != nil {
 			return nil, fmt.Errorf("更新 PVC 失败：%w", err)
 		}
 		return &ApplyYAMLResult{Kind: kind, Namespace: ns, Name: obj.Name, Action: "updated"}, nil

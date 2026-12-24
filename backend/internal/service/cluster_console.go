@@ -447,30 +447,10 @@ func (s *KubeDockService) GetClusterPodYAML(ctx context.Context, id int64, names
 
 // GetClusterPodLogs fetches container logs of any Pod in a cluster.
 func (s *KubeDockService) GetClusterPodLogs(ctx context.Context, id int64, namespace, podName, container string, tailLines int64, actor string) (string, error) {
-	s.mu.Lock()
-	actorName, actorRole := s.resolveActorLocked(actor)
-	_, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "logs", actor)
-	if authErr != nil {
-		s.recordAuditLocked(actorName, actorRole, "cluster_pod_logs", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, podName), "blocked", authErr.Error())
-		s.mu.Unlock()
-		return "", authErr
-	}
-	s.mu.Unlock()
-	if err != nil {
-		return "", err
-	}
-	qctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	logs, err := d.GetClusterPodLogs(qctx, namespace, podName, container, tailLines)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	status := "allowed"
-	if err != nil {
-		status = "blocked"
-	}
-	s.recordAuditLocked(actorName, actorRole, "cluster_pod_logs", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, podName), status, "读取容器日志")
-	return logs, err
+	return s.GetClusterPodLogsWithOptions(ctx, id, namespace, podName, cd.PodLogOptions{
+		Container: container,
+		TailLines: tailLines,
+	}, actor)
 }
 
 // DeleteClusterPod deletes a Pod in a cluster.
@@ -878,31 +858,13 @@ func isSystemNamespace(ns string) bool {
 
 // OpenClusterPodLogStream opens a real-time follow (or bounded) Pod log stream.
 func (s *KubeDockService) OpenClusterPodLogStream(ctx context.Context, id int64, namespace, podName, container string, tailLines int64, follow, previous, timestamps bool, actor string) (io.ReadCloser, error) {
-	s.mu.Lock()
-	actorName, actorRole := s.resolveActorLocked(actor)
-	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, namespace, "logs", actor)
-	if authErr != nil {
-		s.recordAuditLocked(actorName, actorRole, "cluster_pod_logs_stream", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, podName), "blocked", authErr.Error())
-		s.mu.Unlock()
-		return nil, authErr
-	}
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-
-	stream, err := d.StreamPodLogs(ctx, namespace, podName, container, tailLines, follow, previous, timestamps)
-	if err != nil {
-		s.mu.Lock()
-		s.recordAuditLocked(actorName, actorRole, "cluster_pod_logs_stream", fmt.Sprintf("cluster/%d/%s/%s", id, namespace, podName), "blocked", "开启容器日志流失败")
-		s.mu.Unlock()
-		return nil, err
-	}
-	s.mu.Lock()
-	s.recordAuditLocked(actorName, actorRole, "cluster_pod_logs_stream", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, namespace, podName), "allowed", fmt.Sprintf("开启容器日志流（container=%s, follow=%v, previous=%v）", container, follow, previous))
-	s.mu.Unlock()
-	return stream, nil
+	return s.OpenClusterPodLogStreamWithOptions(ctx, id, namespace, podName, cd.PodLogOptions{
+		Container:  container,
+		TailLines:  tailLines,
+		Follow:     follow,
+		Previous:   previous,
+		Timestamps: timestamps,
+	}, actor)
 }
 
 // IssueClusterPodExecTicket validates RBAC & system-namespace guardrails and issues a 30s single-use WebSocket ticket.
