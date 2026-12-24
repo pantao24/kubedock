@@ -83,9 +83,11 @@ type NodeInfo struct {
 	Name                   string            `json:"name"`
 	Status                 string            `json:"status"` // Ready / NotReady
 	Unschedulable          bool              `json:"unschedulable"`
-	Roles                  []string          `json:"roles"`
-	Labels                 map[string]string `json:"labels,omitempty"`
-	InternalIP             string            `json:"internal_ip"`
+	Roles                  []string               `json:"roles"`
+	Labels                 map[string]string      `json:"labels,omitempty"`
+	Taints                 []NodeTaintInfo        `json:"taints"`
+	Conditions             []NodeConditionSummary `json:"conditions"`
+	InternalIP             string                 `json:"internal_ip"`
 	KubeletVersion         string            `json:"kubelet_version"`
 	OSImage                string            `json:"os_image"`
 	ContainerRuntime       string            `json:"container_runtime"`
@@ -373,11 +375,25 @@ func podResourceRequestsAndLimits(pod corev1.Pod) (reqCPU, limCPU, reqMem, limMe
 
 func buildNodeInfo(node corev1.Node, podCount int, reqCPU, reqMem int64) NodeInfo {
 	status := "NotReady"
+	conditions := make([]NodeConditionSummary, 0, len(node.Status.Conditions))
 	for _, cond := range node.Status.Conditions {
 		if cond.Type == corev1.NodeReady && cond.Status == corev1.ConditionTrue {
 			status = "Ready"
-			break
 		}
+		conditions = append(conditions, NodeConditionSummary{
+			Type:    string(cond.Type),
+			Status:  string(cond.Status),
+			Reason:  cond.Reason,
+			Message: cond.Message,
+		})
+	}
+	taints := make([]NodeTaintInfo, 0, len(node.Spec.Taints))
+	for _, t := range node.Spec.Taints {
+		taints = append(taints, NodeTaintInfo{
+			Key:    t.Key,
+			Value:  t.Value,
+			Effect: string(t.Effect),
+		})
 	}
 	internalIP := ""
 	for _, addr := range node.Status.Addresses {
@@ -392,6 +408,8 @@ func buildNodeInfo(node corev1.Node, podCount int, reqCPU, reqMem int64) NodeInf
 		Unschedulable:          node.Spec.Unschedulable,
 		Roles:                  extractNodeRoles(node.Labels),
 		Labels:                 node.Labels,
+		Taints:                 taints,
+		Conditions:             conditions,
 		InternalIP:             internalIP,
 		KubeletVersion:         node.Status.NodeInfo.KubeletVersion,
 		OSImage:                node.Status.NodeInfo.OSImage,

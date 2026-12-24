@@ -106,29 +106,13 @@ func (q *TerminalSizeChannel) Close() {
 
 // StreamPodLogs opens a live (or bounded) Kubernetes Pod log stream for SSE forwarding.
 func (d *K8sDeployer) StreamPodLogs(ctx context.Context, namespace, podName, container string, tailLines int64, follow, previous, timestamps bool) (io.ReadCloser, error) {
-	ns := strings.TrimSpace(namespace)
-	pod := strings.TrimSpace(podName)
-	if ns == "" || pod == "" {
-		return nil, errors.New("命名空间和 Pod 名称不能为空")
-	}
-	if tailLines <= 0 {
-		tailLines = 200
-	}
-	if tailLines > 2000 {
-		tailLines = 2000
-	}
-	opts := &corev1.PodLogOptions{
-		Container:  strings.TrimSpace(container),
-		TailLines:  &tailLines,
+	return d.StreamPodLogsWithOptions(ctx, namespace, podName, PodLogOptions{
+		Container:  container,
+		TailLines:  tailLines,
 		Follow:     follow,
 		Previous:   previous,
 		Timestamps: timestamps,
-	}
-	stream, err := d.client.CoreV1().Pods(ns).GetLogs(pod, opts).Stream(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("打开容器日志流失败：%w", err)
-	}
-	return stream, nil
+	})
 }
 
 // ExecPod attaches an interactive TTY exec stream to a running Pod container via client-go SPDY.
