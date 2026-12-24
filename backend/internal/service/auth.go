@@ -131,6 +131,8 @@ func (s *KubeDockService) LoginWithStatus(username, password string) (TeamMember
 func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	if s.auth.demo && demoUsername != "" {
 		_, err := s.findLocalUserLocked(demoUsername)
 		if errors.Is(err, pgx.ErrNoRows) {

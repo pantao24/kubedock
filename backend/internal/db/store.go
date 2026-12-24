@@ -193,6 +193,16 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 			return fmt.Errorf("apply migration %s: %w", path, err)
 		}
 	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(564216006)"); err != nil {
+		return err
+	}
+	iamDDL, err := migrationsFS.ReadFile("migrations/000006_iam_unified.up.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, string(iamDDL)); err != nil {
+		return fmt.Errorf("apply IAM migration: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration %s: %w", governanceStateMigrationPath, err)
 	}

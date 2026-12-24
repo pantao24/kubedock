@@ -197,6 +197,7 @@ func (s *Server) routes() {
 	s.route("POST /api/v1/releases/{id}/rollback", s.handleRollbackRelease)
 	s.route("POST /api/v1/releases/{id}/canary/promote", s.handleCanaryControl(false))
 	s.route("POST /api/v1/releases/{id}/canary/abort", s.handleCanaryControl(true))
+	s.registerIAMRoutes(s.mux)
 }
 
 func (s *Server) handleListDockerfileTemplates(w http.ResponseWriter, r *http.Request) {
