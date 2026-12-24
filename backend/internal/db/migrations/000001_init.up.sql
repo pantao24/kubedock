@@ -1,3 +1,26 @@
+-- ============================================================================
+-- [HISTORICAL REFERENCE ONLY / 仅作历史参考 — NOT EXECUTED AT RUNTIME / 运行时未执行]
+--
+-- 中文说明：
+--   本文件为 KubeDock 早期（v0.1）设计的规范化关系表结构参考脚本。
+--   当前控制面后端 `PostgresStore.Migrate()`（见 backend/internal/db/store.go）
+--   **不会加载或执行本文件**，实际自动应用的迁移脚本为：
+--     - `000002_governance_and_state.up.sql`（kubedock_state / audit_logs / release_snapshots）
+--     - `000002_change_requests.up.sql`（change_requests）
+--   后续新增数据库表或变更结构，请基于现有 `000002_*` 架构新增增量迁移文件
+--   （如 `000003_*.up.sql`），并在 `PostgresStore.Migrate()` 中显式注册执行，
+--   请勿误以为本文件中的表已在生产数据库中自动创建。
+--
+-- English Note:
+--   This file is an early (v0.1) normalized relational schema reference draft.
+--   `PostgresStore.Migrate()` (see backend/internal/db/store.go) does **NOT**
+--   load or execute this file at runtime. Active migrations applied on startup:
+--     - `000002_governance_and_state.up.sql`
+--     - `000002_change_requests.up.sql`
+--   For future schema changes, add incremental migrations (e.g. `000003_*.up.sql`)
+--   and register them explicitly in `PostgresStore.Migrate()`.
+-- ============================================================================
+--
 -- KubeDock Initial PostgreSQL Schema (v0.1)
 
 CREATE TABLE users (
