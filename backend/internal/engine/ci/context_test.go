@@ -2,6 +2,7 @@ package ci
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +99,65 @@ func TestKanikoDemoOwnedConfigMapAndCleanup(t *testing.T) {
 	remaining, err := client.CoreV1().ConfigMaps("ci").List(ctx, metav1.ListOptions{})
 	if err != nil || len(remaining.Items) != 0 {
 		t.Fatal("leaked ConfigMap")
+	}
+}
+
+func TestPrivateGitJobSecretAndRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		name, repository, key, value string
+		auth                         GitAuth
+	}{
+		{"token", "https://git.example.org/team/project", "token", "private-token", GitAuth{Token: "private-token"}},
+		{"ssh", "git@git.example.org:team/project", "id", "private-ssh-key", GitAuth{SSHPrivateKey: "private-ssh-key", KnownHosts: "git.example.org ssh-ed25519 pinned"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset()
+			client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
+				job := action.(ktesting.CreateAction).GetObject().(*batchv1.Job)
+				job.UID = "git-job-uid"
+				job.Status.Succeeded = 1
+				return false, nil, nil
+			})
+			runner := NewK8sJobRunnerFromClient(client, "ci", time.Millisecond, true)
+			spec := StepSpec{RunID: 1, StepKey: "build", StepType: "kaniko_build", Image: "kaniko", Repository: tc.repository, Branch: "main", UseRealKaniko: true, GitAuth: tc.auth}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := runner.RunStep(ctx, spec, nil); err != nil {
+				t.Fatal(err)
+			}
+			jobs, err := client.BatchV1().Jobs("ci").List(ctx, metav1.ListOptions{})
+			if err != nil || len(jobs.Items) != 1 {
+				t.Fatal("expected one Job", err)
+			}
+			job := jobs.Items[0]
+			pod := job.Spec.Template.Spec
+			volume := pod.Volumes[1].Secret
+			if volume == nil || *volume.DefaultMode != 0600 || len(pod.Containers[0].VolumeMounts) != 1 ||
+				!pod.InitContainers[0].VolumeMounts[1].ReadOnly {
+				t.Fatal("credential mount is not isolated")
+			}
+			if strings.Contains(job.String(), tc.value) {
+				t.Fatal("Job contains a secret")
+			}
+			secret, err := client.CoreV1().Secrets("ci").Get(ctx, volume.SecretName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(secret.Data[tc.key]) != tc.value || len(secret.OwnerReferences) != 1 ||
+				secret.OwnerReferences[0].UID != job.UID || secret.OwnerReferences[0].Name != job.Name {
+				t.Fatal("incorrect Secret data or Job owner")
+			}
+			client.PrependReactor("create", "secrets", func(ktesting.Action) (bool, runtime.Object, error) {
+				return true, nil, fmt.Errorf("secret failure: %s", tc.value)
+			})
+			err = runner.RunStep(ctx, spec, func(entry LogEntry) {
+				if strings.Contains(entry.Message, tc.value) {
+					t.Error("log contains a secret")
+				}
+			})
+			if err == nil || strings.Contains(err.Error(), tc.value) || !strings.Contains(err.Error(), "***") {
+				t.Fatal("expected redacted secret creation error")
+			}
+		})
 	}
 }

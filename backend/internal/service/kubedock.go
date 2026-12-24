@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 	"regexp"
 	"slices"
@@ -41,6 +42,7 @@ type AppSummary struct {
 	Tier            string                    `json:"tier"` // P0 / P1 / P2
 	Owners          []string                  `json:"owners"`
 	ApprovalPolicy  ApprovalPolicy            `json:"approval_policy"`
+	GitCredentialID int64                     `json:"git_credential_id,omitempty"`
 	RepoURL         string                    `json:"repo_url"`
 	DefaultBranch   string                    `json:"default_branch"`
 	ImageRepository string                    `json:"image_repository"`
@@ -87,6 +89,7 @@ type CreateAppRequest struct {
 	BackupOwner     string                     `json:"backup_owner"`
 	Tier            string                     `json:"tier"`
 	Owners          []string                   `json:"owners"`
+	GitCredentialID int64                      `json:"git_credential_id,omitempty"`
 	RepoURL         string                     `json:"repo_url"`
 	DefaultBranch   string                     `json:"default_branch"`
 	ImageRepository string                     `json:"image_repository"`
@@ -194,6 +197,7 @@ type ReleaseRecord struct {
 }
 
 type PipelineRun struct {
+	Error         string `json:"error,omitempty"`
 	plan          []dag.StepDef
 	image         string
 	bindings      map[string][32]byte
@@ -254,6 +258,7 @@ type KubeDockService struct {
 	execTickets       map[string]ClusterExecTicket
 	registries        []RegistryConfig
 	gitCreds          []GitCredential
+	gitSecrets        map[int64]gitSecret
 	notifications     []NotificationChannel
 	projects          []Project
 	teams             []Team
@@ -1136,6 +1141,7 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 			TimeoutHours:      24,
 		},
 		RepoURL:         repoURL,
+		GitCredentialID: req.GitCredentialID,
 		DefaultBranch:   branch,
 		ImageRepository: imageRepo,
 		RegistryType:    registryType,
@@ -1652,6 +1658,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 	}
 	activeCIRunner := s.ciRunner
 	repository := app.RepoURL
+	var gitAuth ci.GitAuth
 	buildContext := "mock"
 	var localHost, pushHost, generated string
 	if mode != "mock" {
@@ -1698,7 +1705,15 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				return nil, err
 			}
 			buildContext = "git"
-			if ci.IsDemoRepository(repository) {
+			if app.GitCredentialID != 0 {
+				var err error
+				gitAuth, err = s.gitAuthLocked(app.GitCredentialID, repository)
+				if err != nil {
+					s.mu.Unlock()
+					return nil, err
+				}
+			}
+			if gitAuth.Empty() && ci.IsDemoRepository(repository) {
 				buildContext = "demo-context"
 			} else if app.Dockerfile.Mode == "template" {
 				rendered, err := template.RenderDockerfile(app.Dockerfile)
@@ -1764,8 +1779,18 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 		rec := LogRecord{
 			Seq:       seq,
 			Level:     level,
-			Message:   msg,
+			Message:   gitAuth.Redact(msg),
 			Timestamp: time.Now(),
+		}
+		if store := runtimeStore(s.store); store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := store.AppendStepLog(ctx, db.RuntimeLog{RunID: runID, StepKey: stepKey, Seq: seq, Level: level, Message: rec.Message, CreatedAt: rec.Timestamp})
+			cancel()
+			if err != nil {
+				s.mu.Unlock()
+				log.Printf("[postgres] persist log for run %d: %v", runID, err)
+				return
+			}
 		}
 		run.stepLogs[stepKey] = append(run.stepLogs[stepKey], rec)
 		s.mu.Unlock()
@@ -1792,6 +1817,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				Branch:        branch,
 				Commit:        commit,
 				Repository:    repository,
+				GitAuth:       gitAuth,
 				Dockerfile:    dockerfileDesc,
 				TargetTag:     fullImage,
 				UseRealKaniko: mode == "k8s_kaniko" && step.Type == dag.StepTypeKanikoBuild,
@@ -1831,6 +1857,9 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				appendLog(step.Key, entry.Level, entry.Message)
 			})
 			if err != nil {
+				if !gitAuth.Empty() && !errors.Is(err, context.Canceled) {
+					return errors.New(gitAuth.Redact(err.Error()))
+				}
 				return err
 			}
 			if step.Type == dag.StepTypeKanikoBuild {
@@ -1955,6 +1984,9 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				appendLog(step.Key, entry.Level, entry.Message)
 			})
 			if err != nil {
+				if !gitAuth.Empty() && !errors.Is(err, context.Canceled) {
+					return errors.New(gitAuth.Redact(err.Error()))
+				}
 				return err
 			}
 
@@ -2003,6 +2035,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 		} else if run.Status == "waiting_approval" && st.Status == dag.StatusSucceeded {
 			run.Status = "running"
 		}
+		s.recordRunLocked(run)
 		snap := s.cloneRunLocked(run)
 		s.mu.Unlock()
 
@@ -2031,6 +2064,10 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 
 	run.engine = eng
 	run.Steps = eng.Snapshot()
+	if err := s.saveRunLocked(run); err != nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("persist new pipeline run: %w", err)
+	}
 	s.runs[runID] = run
 	initialSnap := s.cloneRunLocked(run)
 	s.mu.Unlock()
@@ -2051,6 +2088,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 		default:
 			run.Status = "failed"
 		}
+		s.recordRunLocked(run)
 		finalSnap := s.cloneRunLocked(run)
 		s.mu.Unlock()
 
@@ -2080,7 +2118,7 @@ func (s *KubeDockService) ApproveStep(runID int64, stepKey string, approved bool
 	if err := s.validateApprovalGuardrailsLocked(name, role, run.AppCode, run.Initiator, policy, approved); err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(run.engine.Snapshot(), func(st dag.StepState) bool {
+	if run.engine == nil || !slices.ContainsFunc(run.engine.Snapshot(), func(st dag.StepState) bool {
 		return st.Key == stepKey && st.Type == dag.StepTypeApproval && st.Status == dag.StatusWaitingApproval
 	}) {
 		return fmt.Errorf("step %q is not waiting for approval", stepKey)
@@ -2135,6 +2173,9 @@ func (s *KubeDockService) CancelRun(runID int64) error {
 	s.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("run %d not found", runID)
+	}
+	if run.engine == nil {
+		return fmt.Errorf("run %d is no longer active", runID)
 	}
 	run.engine.Cancel()
 	return nil

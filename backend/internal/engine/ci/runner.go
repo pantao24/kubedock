@@ -9,6 +9,7 @@ import (
 )
 
 type StepSpec struct {
+	GitAuth            GitAuth `json:"-"`
 	RunID              int64
 	StepKey            string
 	StepName           string
@@ -105,7 +106,11 @@ func SanitizeRepository(raw string) string {
 	if err != nil || u.Host == "" {
 		return ""
 	}
-	u.User = nil
+	if u.Scheme == "ssh" {
+		u.User = url.User("git")
+	} else {
+		u.User = nil
+	}
 	u.RawQuery = ""
 	u.ForceQuery = false
 	u.Fragment = ""

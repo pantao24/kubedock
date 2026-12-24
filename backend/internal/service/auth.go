@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -22,7 +24,6 @@ type session struct {
 	expires  time.Time
 }
 
-// Sessions are process-local. Restarting invalidates every outstanding cookie.
 // Never derive a signing key from the predictable demo encryption fallback.
 type authState struct {
 	demo       bool
@@ -89,8 +90,19 @@ func (s *KubeDockService) Login(username, password string) (TeamMember, string, 
 		return TeamMember{}, "", false
 	}
 	id := rand.Text()
-	s.auth.sessions[id] = session{memberID: m.ID, expires: now.Add(SessionTTL)}
-	return m, s.auth.sign(id), true
+	cookie := s.auth.sign(id)
+	hash := sessionHash(cookie)
+	expires := now.Add(SessionTTL)
+	if store := runtimeStore(s.store); store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.SaveSession(ctx, hash, m.ID, m.Username, string(m.Role), expires); err != nil {
+			log.Printf("[postgres] persist login session: %v", err)
+			return TeamMember{}, "", false
+		}
+	}
+	s.auth.sessions[hash] = session{memberID: m.ID, expires: expires}
+	return m, cookie, true
 }
 
 func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember, bool) {
@@ -100,10 +112,18 @@ func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember,
 		m, ok := s.activeMemberLocked(demoUsername)
 		return m, ok && m.Username == demoUsername
 	}
-	id, _, ok := strings.Cut(cookie, ".")
-	v, found := s.auth.sessions[id]
-	if !ok || !found || !time.Now().Before(v.expires) || !hmac.Equal([]byte(cookie), []byte(s.auth.sign(id))) {
+	hash := sessionHash(cookie)
+	v, found := s.auth.sessions[hash]
+	if !found || !time.Now().Before(v.expires) {
 		return TeamMember{}, false
+	}
+	if store := runtimeStore(s.store); store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		active, err := store.SessionActive(ctx, hash)
+		if err != nil || !active {
+			return TeamMember{}, false
+		}
 	}
 	for _, m := range s.members {
 		if m.ID == v.memberID && m.Status == "active" {
@@ -113,19 +133,32 @@ func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember,
 	return TeamMember{}, false
 }
 
+func sessionHash(cookie string) string {
+	hash := sha256.Sum256([]byte(cookie))
+	return base64.RawURLEncoding.EncodeToString(hash[:])
+}
+
 func (s *KubeDockService) Logout(cookie string) {
-	id, _, ok := strings.Cut(cookie, ".")
-	if ok && hmac.Equal([]byte(cookie), []byte(s.auth.sign(id))) {
-		s.mu.Lock()
-		delete(s.auth.sessions, id)
-		s.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleteSessionLocked(sessionHash(cookie))
+}
+
+func (s *KubeDockService) deleteSessionLocked(hash string) {
+	delete(s.auth.sessions, hash)
+	if store := runtimeStore(s.store); store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.DeleteSession(ctx, hash); err != nil {
+			log.Printf("[postgres] revoke session: %v", err)
+		}
 	}
 }
 
 func (s *KubeDockService) revokeSessionsLocked(memberID int64) {
-	for id, v := range s.auth.sessions {
+	for hash, v := range s.auth.sessions {
 		if v.memberID == memberID {
-			delete(s.auth.sessions, id)
+			s.deleteSessionLocked(hash)
 		}
 	}
 }

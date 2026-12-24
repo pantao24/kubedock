@@ -3,9 +3,11 @@ package service
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/kubedock/kubedock/internal/engine/ci"
 	"github.com/kubedock/kubedock/internal/provider/registry"
 )
 
@@ -257,6 +259,13 @@ func (s *KubeDockService) ListGitCredentials() []GitCredential {
 }
 
 func (s *KubeDockService) AddGitCredential(name, provider, baseURL, username, token string) (*GitCredential, error) {
+	return s.AddGitCredentialWithSSH(name, provider, baseURL, username, token, "", "")
+}
+
+func (s *KubeDockService) AddGitCredentialWithSSH(name, provider, baseURL, username, token, privateKey, knownHosts string) (*GitCredential, error) {
+	if privateKey != "" && (token != "" || strings.TrimSpace(knownHosts) == "") {
+		return nil, errors.New("SSH 私钥需要配置 known_hosts，且不能同时提供 Token")
+	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("凭据名称不能为空")
 	}
@@ -268,11 +277,14 @@ func (s *KubeDockService) AddGitCredential(name, provider, baseURL, username, to
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.store != nil && (token != "" || privateKey != "") && len(os.Getenv("KUBEDOCK_SECRET_KEY")) < 32 {
+		return nil, errors.New("保存 Git 凭据需要至少 32 字节的 KUBEDOCK_SECRET_KEY")
+	}
 	item := GitCredential{
 		ID:          s.nextGitID,
 		Name:        strings.TrimSpace(name),
 		Provider:    provider,
-		BaseURL:     strings.TrimSpace(baseURL),
+		BaseURL:     ci.SanitizeRepository(baseURL),
 		Username:    strings.TrimSpace(username),
 		TokenMasked: maskSecret(token),
 		WebhookURL:  fmt.Sprintf("http://localhost:8080/api/v1/webhooks/%s", provider),
@@ -280,6 +292,16 @@ func (s *KubeDockService) AddGitCredential(name, provider, baseURL, username, to
 	}
 	s.nextGitID++
 	s.gitCreds = append(s.gitCreds, item)
+	if s.gitSecrets == nil {
+		s.gitSecrets = make(map[int64]gitSecret)
+	}
+	s.gitSecrets[item.ID] = gitSecret{Token: token, SSHPrivateKey: privateKey, KnownHosts: knownHosts}
+	if err := s.flushSnapshotLocked(); err != nil {
+		delete(s.gitSecrets, item.ID)
+		s.gitCreds = s.gitCreds[:len(s.gitCreds)-1]
+		s.nextGitID--
+		return nil, err
+	}
 	return &item, nil
 }
 
@@ -288,8 +310,17 @@ func (s *KubeDockService) DeleteGitCredential(id int64) error {
 	defer s.mu.Unlock()
 	for i, g := range s.gitCreds {
 		if g.ID == id {
-			s.gitCreds = append(s.gitCreds[:i], s.gitCreds[i+1:]...)
-			s.persistAsyncLocked()
+			previous := s.gitCreds
+			s.gitCreds = append(append([]GitCredential(nil), previous[:i]...), previous[i+1:]...)
+			secret := s.gitSecrets[id]
+			delete(s.gitSecrets, id)
+			if err := s.flushSnapshotLocked(); err != nil {
+				s.gitCreds = previous
+				if s.gitSecrets != nil {
+					s.gitSecrets[id] = secret
+				}
+				return err
+			}
 			return nil
 		}
 	}
