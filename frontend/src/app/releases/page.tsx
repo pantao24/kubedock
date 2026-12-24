@@ -1,8 +1,9 @@
 "use client";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
 
-import { apiFetch, rollbackRelease } from "@/lib/api";
+import { apiFetch, getRollbackImageDiff, rollbackRelease } from "@/lib/api";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useGovernance } from "@/components/UserContext";
@@ -12,6 +13,7 @@ import { ArrowLeft, ExternalLink, RotateCcw, X } from "lucide-react";
 import { API_BASE, AppSummary, ReleaseRecord, STRATEGY_META } from "@/lib/types";
 
 function ReleasesListContent() {
+  const confirm = useConfirm();
   const searchParams = useSearchParams();
   const router = useRouter();
   const { actorHeaders } = useGovernance();
@@ -50,10 +52,19 @@ function ReleasesListContent() {
   };
 
   const [rollbackError, setRollbackError] = useState("");
-  const handleRollback = async (id: number) => {
+  const handleRollback = async (release: ReleaseRecord) => {
+    const id = release.id;
+    if (loadingId !== null) return;
     setLoadingId(id);
     setRollbackError("");
     try {
+      const imageDiff = await getRollbackImageDiff(release);
+      if (!await confirm({
+        title: "回滚发布",
+        target: `${release.app_code} / ${release.environment} / #${release.id}`,
+        warning: "此操作将使用所选版本快照重新部署该环境，可能影响正在运行的服务。",
+        imageDiff,
+      })) return;
       await rollbackRelease(id, actorHeaders());
       await loadData().catch(() => setRollbackError("回滚已完成，发布列表刷新失败，请手动刷新。"));
     } catch (err) {
@@ -202,9 +213,9 @@ function ReleasesListContent() {
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Link>
                   <button
-                    onClick={() => handleRollback(rel.id)}
-                    disabled={loadingId !== null}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                    onClick={() => handleRollback(rel)}
+                    aria-disabled={loadingId !== null}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 aria-disabled:opacity-50"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     {loadingId === rel.id ? "回滚中..." : "一键回滚"}

@@ -1,6 +1,7 @@
 "use client";
+import { useToast } from "@/components/ui/ToastProvider";
 
-import { apiFetch } from "@/lib/api";
+import { apiFetch, responseError } from "@/lib/api";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -79,7 +80,8 @@ export default function PipelineEditor({ app, onSaved }: Props) {
   const [validation, setValidation] = useState<PipelineValidationResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [toast, setToast] = useState("");
+  const toast = useToast();
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     setSteps(
@@ -163,19 +165,20 @@ export default function PipelineEditor({ app, onSaved }: Props) {
   const handleSave = async () => {
     if (!validation?.valid) return;
     setSaving(true);
-    setToast("");
+    setSaveError("");
     try {
       const res = await apiFetch(`${API_BASE}/apps/${app.code}/pipeline`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ steps }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        onSaved(data);
-        setToast("流水线 DAG 已保存！切回「流水线运行 & DAG」点击运行即可体验你新编排的流水线。");
-        setTimeout(() => setToast(""), 3500);
-      }
+      if (!res.ok) throw await responseError(res, "保存失败");
+      onSaved(await res.json());
+      toast("success", "流水线 DAG 已保存！切回「流水线运行 & DAG」点击运行即可体验你新编排的流水线。");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "保存失败，请重试。";
+      setSaveError(message);
+      toast("error", message);
     } finally {
       setSaving(false);
     }
@@ -266,10 +269,8 @@ export default function PipelineEditor({ app, onSaved }: Props) {
         </div>
       </div>
 
-      {toast && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-          {toast}
-        </div>
+      {saveError && (
+        <p role="alert" className="kd-tone-error kd-tinted rounded-lg border p-3 text-sm">{saveError}</p>
       )}
 
       {/* Live DAG Topology Preview */}

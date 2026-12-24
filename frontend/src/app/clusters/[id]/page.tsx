@@ -1283,7 +1283,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                                     <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
                                       <div className="font-medium">中文诊断：{p.diagnosis}</div>
                                       {p.suggestion && (
-                                        <div className="mt-0.5 text-amber-300/80">{p.suggestion}</div>
+                                        <div className="mt-0.5 kd-tone-warning">{p.suggestion}</div>
                                       )}
                                     </div>
                                   )}

@@ -1,4 +1,5 @@
 "use client";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import { apiFetch } from "@/lib/api";
 
@@ -28,6 +29,7 @@ import {
 import { useGovernance } from "@/components/UserContext";
 
 export default function SwimlanesPage() {
+  const confirm = useConfirm();
   const { actorHeaders, runtimeStatus, refreshGovernance } = useGovernance();
 
   const [swimlanes, setSwimlanes] = useState<Swimlane[]>([]);
@@ -147,7 +149,8 @@ export default function SwimlanesPage() {
     }
   };
 
-  const handleDeleteLane = async (laneCode: string) => {
+  const handleDeleteLane = async (laneCode: string, target: string) => {
+    if (!await confirm({ title: "销毁泳道", target, warning: "此操作将销毁该泳道及其关联的环境。" })) return;
     setFeedback(null);
     const res = await apiFetch(`${API_BASE}/swimlanes/${encodeURIComponent(laneCode)}`, {
       method: "DELETE",
@@ -357,7 +360,7 @@ export default function SwimlanesPage() {
                     <p className="mt-1.5 text-xs text-slate-400">{activeLane.description}</p>
                   </div>
                   <button
-                    onClick={() => handleDeleteLane(activeLane.code)}
+                    onClick={() => handleDeleteLane(activeLane.code, activeLane.name)}
                     className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
                   >
                     <Trash2 className="h-3.5 w-3.5" />

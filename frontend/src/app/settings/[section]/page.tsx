@@ -1,4 +1,5 @@
 "use client";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import { apiFetch } from "@/lib/api";
 
@@ -15,7 +16,6 @@ import {
   Package,
   Plus,
   Send,
-  Server,
   ShieldCheck,
   Trash2,
   Wifi,
@@ -36,13 +36,13 @@ import { useGovernance } from "@/components/UserContext";
 
 const TABS = [
   { id: "environments", label: "标准环境目录 (SRE)", icon: Layers },
-  { id: "clusters", label: "K8s 集群管理", icon: Server },
   { id: "registries", label: "镜像仓库 (OCI V2)", icon: Package },
   { id: "git", label: "Git 凭据与 Webhook", icon: GitBranch },
   { id: "notifications", label: "消息通知渠道", icon: Bell },
 ];
 
 export default function SettingsSectionPage() {
+  const confirm = useConfirm();
   const params = useParams<{ section: string }>();
   const section = params?.section || "environments";
   const { actorHeaders, currentUser, demoAuthEnabled } = useGovernance();
@@ -76,12 +76,6 @@ export default function SettingsSectionPage() {
   const [browseTags, setBrowseTags] = useState<RegistryTagInfo[]>([]);
   const [browseLoading, setBrowseLoading] = useState(false);
   const [browseError, setBrowseError] = useState("");
-
-  // Add Cluster Form
-  const [cName, setCName] = useState("k8s-staging-cluster");
-  const [cEnv, setCEnv] = useState("staging");
-  const [cServer, setCServer] = useState("");
-  const [cKubeconfig, setCKubeconfig] = useState("");
 
   // Add Registry Form
   const [rName, setRName] = useState("阿里云 ACR 杭州仓");
@@ -156,7 +150,8 @@ export default function SettingsSectionPage() {
     }
   };
 
-  const handleDelete = async (url: string) => {
+  const handleDelete = async (url: string, target: string) => {
+    if (!await confirm({ title: "删除配置", target, warning: "此操作将删除所选配置，请确认没有服务依赖它。" })) return;
     setErrorBanner("");
     const res = await apiFetch(url, { method: "DELETE", headers: actorHeaders() });
     if (!res.ok) {
@@ -193,28 +188,6 @@ export default function SettingsSectionPage() {
       return;
     }
     setShowForm(false);
-    await loadAll();
-  };
-
-  const handleCreateCluster = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await apiFetch(`${API_BASE}/clusters`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: cName,
-        environment: cEnv,
-        api_server: cServer,
-        kubeconfig: cKubeconfig || (demoAuthEnabled ? "demo-kubeconfig-content" : ""),
-      }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setErrorBanner(data.error || "保存失败，请核对配置和权限。");
-      return;
-    }
-    setShowForm(false);
-    setCKubeconfig("");
     await loadAll();
   };
 
@@ -307,8 +280,6 @@ export default function SettingsSectionPage() {
           <Plus className="h-4 w-4" />
           {section === "environments"
             ? "新增标准环境"
-            : section === "clusters"
-            ? "接入 K8s 集群"
             : section === "registries"
             ? "添加镜像仓库"
             : section === "git"
@@ -531,7 +502,7 @@ export default function SettingsSectionPage() {
                     {!tpl.is_protected && (
                       <button
                         onClick={() =>
-                          handleDelete(`${API_BASE}/environments/catalog/${tpl.code}`)
+                          handleDelete(`${API_BASE}/environments/catalog/${tpl.code}`, tpl.name)
                         }
                         className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                         title="移除环境模板"
@@ -583,128 +554,6 @@ export default function SettingsSectionPage() {
                       支持研发特性泳道
                     </span>
                   )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* --- CLUSTERS --- */}
-      {section === "clusters" && (
-        <div className="space-y-4">
-          {showForm && (
-            <form
-              onSubmit={handleCreateCluster}
-              className="grid gap-4 rounded-2xl border border-sky-500/40 bg-[#0f1629] p-5 sm:grid-cols-2"
-            >
-              <div>
-                <label className="mb-1 block text-xs text-slate-300">集群名称</label>
-                <input
-                  value={cName}
-                  onChange={(e) => setCName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-slate-300">环境用途</label>
-                <select
-                  value={cEnv}
-                  onChange={(e) => setCEnv(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-                >
-                  <option value="dev">开发集群 (dev)</option>
-                  <option value="staging">预发集群 (staging)</option>
-                  <option value="prod">生产集群 (prod)</option>
-                </select>
-              </div>
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs text-slate-300">K8s API Server 地址</label>
-                <input
-                  placeholder="留空时读取 kubeconfig 当前上下文"
-                  value={cServer}
-                  onChange={(e) => setCServer(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs text-slate-300">
-                  Kubeconfig（AES-256 加密存储，保存后永远脱敏不回显明文）
-                </label>
-                <textarea
-                  rows={3}
-                  value={cKubeconfig}
-                  onChange={(e) => setCKubeconfig(e.target.value)}
-                  placeholder="粘贴 kubeconfig YAML，或在 Mock 模式下留空直接体验"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
-                />
-              </div>
-              <div className="flex justify-end gap-2 sm:col-span-2">
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950"
-                >
-                  保存并接入集群
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="grid gap-4 md:grid-cols-2">
-            {clusters.map((c) => (
-              <div
-                key={c.id}
-                className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-base font-semibold text-white">{c.name}</span>
-                      <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] uppercase text-sky-300">
-                        {c.environment}
-                      </span>
-                    </div>
-                    <div className="mt-1 font-mono text-xs text-slate-400">{c.api_server}</div>
-                  </div>
-                  <span className={`rounded-full px-2.5 py-0.5 text-xs ${c.status === "connected" ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
-                    {c.status === "connected" ? "已连通" : c.status === "warning" ? "连接失败" : "未验证"}
-                  </span>
-                </div>
-                <div className="mt-3 space-y-1 text-xs text-slate-400">
-                  <div>
-                    版本：{c.k8s_version || "未知"} · 节点数：{c.node_count || "未知"}
-                  </div>
-                  <div className="font-mono text-[11px] text-slate-500">凭据：{c.auth_masked}</div>
-                </div>
-                <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
-                  <div className="flex items-center gap-2">
-                    <Link
-                      href={`/clusters/${c.id}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
-                    >
-                      进入集群控制台 →
-                    </Link>
-                    <button
-                      onClick={() => handleTest(`${API_BASE}/clusters/${c.id}/test`)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-500/20"
-                    >
-                      <Wifi className="h-3.5 w-3.5" />
-                      连通测试
-                    </button>
-                  </div>
-                  <button
-                    onClick={() => handleDelete(`${API_BASE}/clusters/${c.id}`)}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
                 </div>
               </div>
             ))}
@@ -849,7 +698,7 @@ export default function SettingsSectionPage() {
                     </button>
                   </div>
                   <button
-                    onClick={() => handleDelete(`${API_BASE}/registries/${r.id}`)}
+                    onClick={() => handleDelete(`${API_BASE}/registries/${r.id}`, r.name)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -986,7 +835,7 @@ export default function SettingsSectionPage() {
                     <div className="mt-1 font-mono text-xs text-slate-400">{g.base_url}</div>
                   </div>
                   <button
-                    onClick={() => handleDelete(`${API_BASE}/git-credentials/${g.id}`)}
+                    onClick={() => handleDelete(`${API_BASE}/git-credentials/${g.id}`, g.name)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -1099,7 +948,7 @@ export default function SettingsSectionPage() {
                     发送测试消息
                   </button>
                   <button
-                    onClick={() => handleDelete(`${API_BASE}/notifications/${n.id}`)}
+                    onClick={() => handleDelete(`${API_BASE}/notifications/${n.id}`, n.name)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                   >
                     <Trash2 className="h-4 w-4" />

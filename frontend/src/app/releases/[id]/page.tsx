@@ -1,8 +1,10 @@
 "use client";
+import StatusBadge, { getStatus } from "@/components/ui/StatusBadge";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
 
-import { apiFetch, rollbackRelease } from "@/lib/api";
+import { apiFetch, getRollbackImageDiff, rollbackRelease } from "@/lib/api";
 
 import React, { useEffect, useState } from "react";
 import { useGovernance } from "@/components/UserContext";
@@ -11,15 +13,18 @@ import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
   CheckCircle2,
+  CircleAlert,
+  Clock,
+  TriangleAlert,
   FileCode2,
   HeartPulse,
   Lightbulb,
   RotateCcw,
-  ShieldCheck,
 } from "lucide-react";
 import { API_BASE, ReleaseDetail, STRATEGY_META } from "@/lib/types";
 
 export default function ReleaseDetailPage() {
+  const confirm = useConfirm();
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const { actorHeaders } = useGovernance();
@@ -48,9 +53,18 @@ export default function ReleaseDetailPage() {
   const [rollbackError, setRollbackError] = useState("");
   const handleRollback = async () => {
     if (!detail) return;
+    const release = detail;
+    if (rollingBack) return;
     setRollingBack(true);
     setRollbackError("");
     try {
+      const imageDiff = await getRollbackImageDiff(release);
+      if (!await confirm({
+        title: "回滚发布",
+        target: `${release.app_code} / ${release.environment} / #${release.id}`,
+        warning: "此操作将使用所选版本快照重新部署该环境，可能影响正在运行的服务。",
+        imageDiff,
+      })) return;
       const rec = await rollbackRelease(detail.id, actorHeaders());
       router.push(`/releases/${rec.id}`);
     } catch (err) {
@@ -82,6 +96,10 @@ export default function ReleaseDetailPage() {
     );
   }
 
+  const tone = detail.action === "rollback" && detail.status === "succeeded" ? "warning" : getStatus(detail.status)[1];
+  const DiagnosticIcon = tone === "success" ? CheckCircle2
+    : tone === "error" ? CircleAlert : tone === "warning" ? TriangleAlert : Clock;
+
   return (
     <div className="space-y-6">
       {rollbackError && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-300">{rollbackError}</p>}
@@ -97,8 +115,8 @@ export default function ReleaseDetailPage() {
 
         <button
           onClick={handleRollback}
-          disabled={rollingBack}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+          aria-disabled={rollingBack}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 aria-disabled:opacity-50"
         >
           <RotateCcw className="h-4 w-4" />
           {rollingBack ? "正在执行回滚..." : "一键回滚到此版本快照"}
@@ -111,9 +129,10 @@ export default function ReleaseDetailPage() {
           <h1 className="text-xl font-semibold text-white">
             Release #{detail.id} · {detail.app_code} ({detail.environment})
           </h1>
-          <span className="rounded-full bg-emerald-500/15 px-3 py-0.5 text-xs text-emerald-300">
-            <ExecutionModeBadge mode={detail.execution_mode} /> {detail.action === "rollback" ? "版本回滚" : "正常发布"} · {detail.status}
+          <span className="inline-flex items-center gap-1.5 text-xs">
+            <ExecutionModeBadge mode={detail.execution_mode} /> {detail.action === "rollback" ? "版本回滚" : "正常发布"}
           </span>
+          <StatusBadge status={detail.status} />
           <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs text-indigo-300">
             {STRATEGY_META[detail.strategy]?.name || detail.strategy}
           </span>
@@ -125,22 +144,22 @@ export default function ReleaseDetailPage() {
       </section>
 
       {/* Plain-Chinese K8s Diagnostic Card */}
-      <section className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-5">
+      <section className={`kd-tone-${tone} kd-tinted rounded-2xl border p-5`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <HeartPulse className="h-5 w-5 text-emerald-400" />
+            <HeartPulse className="h-5 w-5" />
             <h2 className="text-sm font-semibold text-white">K8s 发布健康诊断（白话事件翻译）</h2>
           </div>
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-3 py-0.5 text-xs font-medium text-emerald-300">
-            <ShieldCheck className="h-3.5 w-3.5" />
+          <span className="inline-flex items-center gap-1 rounded-full kd-tinted px-3 py-0.5 text-xs font-medium">
+            <DiagnosticIcon className="h-3.5 w-3.5" />
             {detail.diagnostic.health_score}
           </span>
         </div>
         <p className="mt-2.5 text-xs leading-6 text-slate-200">{detail.diagnostic.summary}</p>
-        <div className="mt-3 space-y-1.5 rounded-xl border border-slate-800 bg-[#070b14] p-3.5 font-mono text-xs">
+        <div className="mt-3 space-y-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 font-mono text-xs">
           {detail.diagnostic.pod_events.map((evt, idx) => (
-            <div key={idx} className="flex items-start gap-2 text-emerald-300">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div key={idx} className="flex items-start gap-2">
+              <DiagnosticIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{evt}</span>
             </div>
           ))}

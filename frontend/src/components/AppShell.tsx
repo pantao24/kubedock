@@ -528,13 +528,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             >
               {theme === "dark" ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </button>
-            <button
-              type="button"
-              onClick={() => setShowCreateModal(true)}
-              className="rounded-lg bg-sky-500 px-2.5 py-1 text-xs font-medium text-white"
-            >
-              + 新建
-            </button>
+            {canCreateApp && (
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="rounded-lg bg-sky-500 px-2.5 py-1 text-xs font-medium text-white"
+              >
+                + 新建
+              </button>
+            )}
           </div>
         </header>
 

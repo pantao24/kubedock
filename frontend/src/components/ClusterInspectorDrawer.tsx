@@ -193,11 +193,22 @@ export default function ClusterInspectorDrawer({
   useEffect(() => {
     if (!target) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape" || e.defaultPrevented || activeTab === "terminal") return;
+      if (document.querySelector("dialog[open]")) return;
+      if (deleteOpen) {
+        setDeleteOpen(false);
+        return;
+      }
+      if (yamlEditing || cmEditing) {
+        setDrawerErr("编辑中的草稿已保留，请使用编辑区的保存或取消按钮。");
+        return;
+      }
+      if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable], .xterm")) return;
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [target, onClose]);
+  }, [target, onClose, activeTab, deleteOpen, yamlEditing, cmEditing]);
 
   const namespace = target && target.kind !== "Node" ? target.data.namespace : "";
   const allowed = (action: string) => getActionDecision(clusterPerms, namespace, action).decision === "allow";
@@ -708,7 +719,7 @@ export default function ClusterInspectorDrawer({
               <div className="flex-1">
                 <div className="font-semibold">高危生产操作确认：永久删除 {target.kind}</div>
                 <p className="mt-0.5 text-[11px] opacity-90">
-                  请输入完整资源名称 <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-white">{target.data.name}</code> 以解锁删除按钮（该操作将写入审计日志）。
+                  请输入完整资源名称 <code className="kd-inline-code rounded px-1.5 py-0.5 font-mono">{target.data.name}</code> 以解锁删除按钮（该操作将写入审计日志）。
                 </p>
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   <input

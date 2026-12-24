@@ -1,4 +1,7 @@
 "use client";
+import { useToast } from "@/components/ui/ToastProvider";
+import { responseError } from "@/lib/api";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
 
@@ -76,6 +79,9 @@ function statusBadge(status: StepStatus | string) {
 }
 
 export default function RunDetailPage() {
+  const confirm = useConfirm();
+  const toast = useToast();
+  const [canceling, setCanceling] = useState(false);
   const params = useParams<{ id: string }>();
   const runId = params?.id || "";
   const { actorHeaders, refreshGovernance } = useGovernance();
@@ -167,7 +173,17 @@ export default function RunDetailPage() {
   };
 
   const handleCancel = async () => {
-    await apiFetch(`${API_BASE}/runs/${runId}/cancel`, { method: "POST" });
+    if (!await confirm({ title: "中止流水线", target: `运行单 #${runId}`, warning: "正在执行的流水线将收到中止请求。" })) return;
+    setCanceling(true);
+    try {
+      const res = await apiFetch(`${API_BASE}/runs/${runId}/cancel`, { method: "POST", headers: actorHeaders() });
+      if (!res.ok) throw await responseError(res, "中止流水线失败");
+      toast("success", "已提交中止请求。");
+    } catch (error) {
+      toast("error", error instanceof Error ? error.message : "中止流水线失败。");
+    } finally {
+      setCanceling(false);
+    }
   };
 
   const handleShare = async () => {
@@ -238,6 +254,7 @@ export default function RunDetailPage() {
           {["running", "waiting_approval"].includes(run.status) && (
             <button
               onClick={handleCancel}
+              disabled={canceling}
               className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
             >
               中止流水线

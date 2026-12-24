@@ -1,4 +1,5 @@
 "use client";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import ApprovalPoliciesPanel from "@/components/ApprovalPoliciesPanel";
 import RolesGovernancePanel from "@/components/RolesGovernancePanel";
@@ -59,6 +60,7 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 };
 
 export default function GovernanceSectionPage() {
+  const confirm = useConfirm();
   const params = useParams<{ section: string }>();
   const section = params?.section || "teams";
   const { currentUser, roles, hasPermission, refreshRoles, freeze, actorHeaders, refreshGovernance } = useGovernance();
@@ -501,7 +503,8 @@ export default function GovernanceSectionPage() {
     }
   };
 
-  const handleDeleteMember = async (id: number) => {
+  const handleDeleteMember = async (id: number, target: string) => {
+    if (!await confirm({ title: "移除成员", target, warning: "此操作将撤销该成员的平台访问权限。" })) return;
     setFeedback(null);
     const res = await apiFetch(`${API_BASE}/members/${id}`, {
       method: "DELETE",
@@ -1590,7 +1593,7 @@ export default function GovernanceSectionPage() {
                       )}
 
                       <button
-                        onClick={() => handleDeleteMember(m.id)}
+                        onClick={() => handleDeleteMember(m.id, m.display_name)}
                         className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                         title="移除权限"
                       >

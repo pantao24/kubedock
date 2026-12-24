@@ -1,6 +1,7 @@
 "use client";
+import { useToast } from "@/components/ui/ToastProvider";
 
-import { apiFetch } from "@/lib/api";
+import { apiFetch, responseError } from "@/lib/api";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -31,7 +32,8 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
   const [rendered, setRendered] = useState<RenderedDockerfile | null>(null);
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState("");
+  const toast = useToast();
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     setCfg(app.dockerfile);
@@ -85,19 +87,20 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
 
   const handleSave = async () => {
     setSaving(true);
-    setToast("");
+    setSaveError("");
     try {
       const res = await apiFetch(`${API_BASE}/apps/${app.code}/dockerfile`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(cfg),
       });
-      const data = await res.json();
-      if (res.ok) {
-        onSaved(data);
-        setToast("已保存到应用配置，下次触发 Kaniko 构建将自动生效！");
-        setTimeout(() => setToast(""), 3000);
-      }
+      if (!res.ok) throw await responseError(res, "保存失败");
+      onSaved(await res.json());
+      toast("success", "已保存到应用配置，下次触发 Kaniko 构建将自动生效！");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "保存失败，请重试。";
+      setSaveError(message);
+      toast("error", message);
     } finally {
       setSaving(false);
     }
@@ -148,10 +151,8 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
         </div>
       </div>
 
-      {toast && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-          {toast}
-        </div>
+      {saveError && (
+        <p role="alert" className="kd-tone-error kd-tinted rounded-lg border p-3 text-sm">{saveError}</p>
       )}
 
       {cfg.mode === "repo" ? (

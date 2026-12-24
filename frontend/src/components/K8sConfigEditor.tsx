@@ -1,8 +1,9 @@
 "use client";
+import { useToast } from "@/components/ui/ToastProvider";
 
 import { useGovernance } from "@/components/UserContext";
 import { ClusterConfig } from "@/lib/types";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, responseError } from "@/lib/api";
 
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -107,7 +108,8 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   const [viewMode, setViewMode] = useState<"diff" | "yaml">("diff");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [toast, setToast] = useState("");
+  const toast = useToast();
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     if (!app.environments.some((e) => e.code === envCode) && app.environments[0]) {
@@ -187,7 +189,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   const handleSave = async () => {
     if (!currentEnv) return;
     setSaving(true);
-    setToast("");
+    setSaveError("");
     try {
       const res = await apiFetch(
         `${API_BASE}/apps/${app.code}/environments/${currentEnv.code}/config`,
@@ -204,13 +206,13 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
           }),
         }
       );
-      if (res.ok) {
-        await onUpdated();
-        setToast(
-          `已保存「${currentEnv.name}」部署配置！下次运行流水线发布该环境时将应用这些新配置。`
-        );
-        setTimeout(() => setToast(""), 3500);
-      }
+      if (!res.ok) throw await responseError(res, "保存失败");
+      await onUpdated();
+      toast("success", `已保存「${currentEnv.name}」部署配置！下次运行流水线发布该环境时将应用这些新配置。`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "保存失败，请重试。";
+      setSaveError(message);
+      toast("error", message);
     } finally {
       setSaving(false);
     }
@@ -264,10 +266,8 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
         </button>
       </div>
 
-      {toast && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-          {toast}
-        </div>
+      {saveError && (
+        <p role="alert" className="kd-tone-error kd-tinted rounded-lg border p-3 text-sm">{saveError}</p>
       )}
 
       <div className="grid gap-5 lg:grid-cols-12">
