@@ -303,11 +303,12 @@ func TestIAMPostgresMigrationSyncAndBindings(t *testing.T) {
 	// Represent an existing external login cookie issued by a session issuer.
 	tokenID := "external-session"
 	until := time.Now().Add(time.Hour)
-	if _, err = q.Exec(ctx, "INSERT INTO auth_sessions(id,iam_user_id,expires_at) VALUES($1,$2,$3)", tokenID, externalID, until); err != nil {
+	token := svc.auth.sign(tokenID)
+	sessionKey := sessionHash(token)
+	if err = store.SaveSession(ctx, sessionKey, -externalID, "external_two", string(RoleViewer), until); err != nil {
 		t.Fatal(err)
 	}
-	svc.auth.sessions[tokenID] = session{memberID: -externalID, iamID: externalID, username: "external_two", expires: until}
-	token := svc.auth.sign(tokenID)
+	svc.auth.sessions[sessionKey] = session{memberID: -externalID, username: "external_two", expires: until}
 	if _, ok := svc.Authenticate(token, ""); !ok {
 		t.Fatal("external session failed before sync")
 	}

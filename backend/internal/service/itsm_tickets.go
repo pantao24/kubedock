@@ -231,11 +231,11 @@ func (s *KubeDockService) RetryITSMChange(ctx context.Context, id int64, actor s
 		return s.RetryChangeRequest(ctx, id, actor)
 	}
 	if err != nil {
-		s.auditChangeLocked(actor, id, "blocked", err.Error())
+		s.auditChangeLocked(actor, c.Kind, id, "blocked", err.Error())
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.auditChangeLocked(actor, id, c.Status, c.diff())
+	s.auditChangeLocked(actor, c.Kind, id, c.Status, c.diff())
 	s.mu.Unlock()
-	return s.executeScale(&c, actor)
+	return s.executeChange(&c, actor)
 }

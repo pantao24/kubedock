@@ -92,6 +92,16 @@ func (s *KubeDockService) LoginWithStatus(username, password string) (TeamMember
 		}
 		m = s.localMemberLocked(u)
 	case errors.Is(err, pgx.ErrNoRows):
+		u, err := s.lookupIAMPrincipalLocked(username)
+		if err != nil {
+			return TeamMember{}, "", ErrLocalUserStore
+		}
+		if u.ID != 0 && u.Status != "active" {
+			return TeamMember{}, "", ErrLocalUserDisabled
+		}
+		if u.ID != 0 && u.SourceType != "local" {
+			return TeamMember{}, "", ErrLocalUserPassword
+		}
 		if !s.auth.demo && !matchesPassword(s.auth.hashes[username], password) {
 			return TeamMember{}, "", ErrLocalUserPassword
 		}
@@ -131,11 +141,13 @@ func (s *KubeDockService) LoginWithStatus(username, password string) (TeamMember
 func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	if s.auth.demo && demoUsername != "" {
 		_, err := s.findLocalUserLocked(demoUsername)
 		if errors.Is(err, pgx.ErrNoRows) {
+			u, err := s.lookupIAMPrincipalLocked(demoUsername)
+			if err != nil || (u.ID != 0 && (u.SourceType != "local" || u.Status != "active")) {
+				return TeamMember{}, false
+			}
 			m, ok := s.activeLegacyMemberLocked(demoUsername)
 			if ok && m.Username == demoUsername {
 				return m, true
@@ -201,7 +213,37 @@ func (s *KubeDockService) activeMemberLocked(actor string) (TeamMember, bool) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return TeamMember{}, false
 	}
-	return s.activeLegacyMemberLocked(actor)
+	m, legacy := s.activeLegacyMemberLocked(actor)
+	username := actor
+	if legacy {
+		username = m.Username
+	}
+	iam, err := s.lookupIAMPrincipalLocked(username)
+	if err != nil {
+		return TeamMember{}, false
+	}
+	if iam.ID == 0 {
+		return m, legacy
+	}
+	if legacy {
+		return m, iam.Status == "active"
+	}
+	return TeamMember{ID: -iam.ID, Username: iam.Username, DisplayName: iam.DisplayName, Email: iam.Email, TeamID: iam.TeamID, Department: iam.Department, Status: iam.Status, Role: RoleViewer}, iam.Status == "active"
+}
+
+func (s *KubeDockService) lookupIAMPrincipalLocked(username string) (IAMUser, error) {
+	var user IAMUser
+	store, ok := s.store.(iamStore)
+	if !ok {
+		return user, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := store.IAMQueries().QueryRow(ctx, "SELECT "+iamUserJSON+" FROM iam_users WHERE username=$1", username).Scan(&user)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return user, err
 }
 
 func (s *KubeDockService) activeLegacyMemberLocked(actor string) (TeamMember, bool) {

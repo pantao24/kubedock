@@ -83,7 +83,7 @@ func (s *PostgresStore) LoadStepLogs(ctx context.Context) ([]RuntimeLog, error) 
 }
 
 func (s *PostgresStore) SaveSession(ctx context.Context, hash string, id int64, name, role string, expires time.Time) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO auth_sessions(token_hash,user_id,username,role,expires_at) VALUES($1,$2,$3,$4,$5)`, hash, id, name, role, expires)
+	_, err := s.pool.Exec(ctx, `WITH logged_in AS (UPDATE iam_users SET last_login_at=now() WHERE username=$3 RETURNING id) INSERT INTO auth_sessions(token_hash,user_id,username,role,expires_at,iam_user_id) VALUES($1,$2,$3,$4,$5,(SELECT id FROM logged_in))`, hash, id, name, role, expires)
 	return err
 }
 

@@ -179,11 +179,15 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		return fmt.Errorf("apply migration %s: %w", governanceStateMigrationPath, err)
 	}
 
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(564216006)"); err != nil {
+		return fmt.Errorf("lock schema migrations: %w", err)
+	}
 	for _, path := range []string{
 		"migrations/000002_change_requests.up.sql",
 		"migrations/000003_runtime_persistence.up.sql",
 		"migrations/000004_cluster_metrics.up.sql",
 		"migrations/000005_local_users.up.sql",
+		"migrations/000006_iam_unified.up.sql",
 	} {
 		ddl, err := migrationsFS.ReadFile(path)
 		if err != nil {
@@ -192,16 +196,6 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, string(ddl)); err != nil {
 			return fmt.Errorf("apply migration %s: %w", path, err)
 		}
-	}
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(564216006)"); err != nil {
-		return err
-	}
-	iamDDL, err := migrationsFS.ReadFile("migrations/000006_iam_unified.up.sql")
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, string(iamDDL)); err != nil {
-		return fmt.Errorf("apply IAM migration: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration %s: %w", governanceStateMigrationPath, err)

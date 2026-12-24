@@ -1711,9 +1711,6 @@ export default function GovernancePanel({ section }: { section: "teams" | "proje
                 className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white" />
             </label>
             <div className="divide-y divide-slate-800/80">
-              {auditLogs.filter(log => [log.actor, log.action, log.resource, log.detail].some(value =>
-                value.toLowerCase().includes(auditSearch.trim().toLowerCase()))).map((log) => (
-            <div className="divide-y divide-slate-800/80">
               {filteredAuditLogs.filter(log => [log.actor, log.action, log.resource, log.detail].some(value => value.toLowerCase().includes(auditSearch.trim().toLowerCase()))).map((log) => (
                 <div
                   key={log.id}

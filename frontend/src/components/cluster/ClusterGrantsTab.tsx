@@ -1,6 +1,6 @@
 "use client";
 
-import IAMBindingsPanel from "./IAMBindingsPanel";
+import IAMBindingsPanel from "../IAMBindingsPanel";
 
 import { useCallback, useEffect, useState } from "react";
 import { Ban, Clock, KeyRound, Plus, User, Users } from "lucide-react";

@@ -31,11 +31,6 @@ CREATE TABLE IF NOT EXISTS iam_users (
 CREATE UNIQUE INDEX IF NOT EXISTS iam_users_external_uidx
     ON iam_users(source_type, external_id) WHERE external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS iam_users_source_idx ON iam_users(source_id);
-CREATE TABLE IF NOT EXISTS auth_sessions (
-    id text PRIMARY KEY,
-    iam_user_id bigint REFERENCES iam_users(id) ON DELETE CASCADE,
-    expires_at timestamptz NOT NULL
-);
 ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS iam_user_id bigint REFERENCES iam_users(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS auth_sessions_iam_user_idx ON auth_sessions(iam_user_id);
 CREATE TABLE IF NOT EXISTS iam_sync_logs (
@@ -74,7 +69,7 @@ BEGIN
             INSERT INTO iam_users(username, display_name, email, password_hash, status, team_id, department)
             SELECT u->>'username', coalesce(u->>'display_name',u->>'username'), coalesce(u->>'email',''),
                    coalesce(u->>'password_hash',''),
-                   CASE WHEN u->>'status' IN ('active','disabled','departed','transferred') THEN u->>'status' ELSE 'active' END,
+                   CASE WHEN u->>'disabled' = 'true' THEN 'disabled' WHEN u->>'status' IN ('active','disabled','departed','transferred') THEN u->>'status' ELSE 'active' END,
                    coalesce(u->>'team_id',''), coalesce(u->>'department','')
             FROM (SELECT to_jsonb(l) AS u FROM local_users l) src
             WHERE nullif(u->>'username','') IS NOT NULL
@@ -177,3 +172,6 @@ $$;
 
 CREATE OR REPLACE TRIGGER iam_initial_snapshot AFTER INSERT ON kubedock_state FOR EACH ROW
     WHEN (NEW.key='control-plane-v1') EXECUTE FUNCTION iam_import_initial_snapshot();
+
+UPDATE auth_sessions s SET iam_user_id=u.id FROM iam_users u WHERE s.iam_user_id IS NULL AND s.username=u.username;
+DROP TABLE IF EXISTS local_users;
