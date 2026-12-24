@@ -205,6 +205,7 @@ func (s *Server) routes() {
 	s.route("POST /api/v1/releases/{id}/rollback", s.handleRollbackRelease)
 	s.route("POST /api/v1/releases/{id}/canary/promote", s.handleCanaryControl(false))
 	s.route("POST /api/v1/releases/{id}/canary/abort", s.handleCanaryControl(true))
+	s.registerDeliveryAdvancedRoutes()
 	s.registerIAMRoutes(s.mux)
 	s.registerIAMTokenRoutes()
 	s.registerLoginProviders()

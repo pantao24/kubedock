@@ -31,7 +31,7 @@ func (s *KubeDockService) envKeysLocked(key string) []string {
 // Claim all keys in one critical section. Callers never hold s.mu during K8s I/O.
 func (s *KubeDockService) busyLocked(keys []string) bool {
 	for _, rel := range s.releases {
-		if canaryActive(rel.CanaryState) {
+		if canaryActive(rel.CanaryState) || blueGreenActive(rel.BlueGreenState) {
 			for _, key := range s.envKeysLocked(rel.AppCode + ":" + rel.Environment) {
 				if slices.Contains(keys, key) {
 					return true

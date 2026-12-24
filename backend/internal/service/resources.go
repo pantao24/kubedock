@@ -424,6 +424,9 @@ func (s *KubeDockService) GetRelease(id int64) (*ReleaseDetail, error) {
 			if rel.CanaryState != "" {
 				return &ReleaseDetail{ReleaseRecord: rel, Diagnostic: ReleaseDiagnostic{Summary: rel.DiagnosticSummary}}, nil
 			}
+			if rel.BlueGreenState != "" {
+				return &ReleaseDetail{ReleaseRecord: rel, Diagnostic: ReleaseDiagnostic{Summary: rel.DiagnosticSummary}}, nil
+			}
 			actionDesc := "新版本发布"
 			if rel.Action == "rollback" {
 				actionDesc = "秒级版本回滚"
