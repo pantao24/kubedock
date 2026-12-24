@@ -1,4 +1,5 @@
 "use client";
+import CanaryControls from "@/components/CanaryControls";
 import StatusBadge, { getStatus } from "@/components/ui/StatusBadge";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 
@@ -136,8 +137,20 @@ export default function ReleaseDetailPage() {
         </div>
       </section>
 
+      {(detail.strategy === "canary" || detail.canary_state) && (
+        <CanaryControls key={detail.id} release={detail} onUpdate={async (record) => {
+          setDetail((previous) => previous?.id === record.id ? { ...record, diagnostic: previous.diagnostic } : previous);
+          await apiFetch(`${API_BASE}/releases/${record.id}`, { cache: "no-store" })
+            .then((response) => response.ok ? response.json() : null)
+            .then((fresh) => {
+              if (fresh) setDetail((previous) => previous?.id === record.id ? fresh : previous);
+            })
+            .catch(() => {});
+        }} />
+      )}
+
       {/* Plain-Chinese K8s Diagnostic Card */}
-      <section className={`kd-tone-${tone} kd-tinted rounded-2xl border p-5`}>
+      {!detail.canary_state && <section className={`kd-tone-${tone} kd-tinted rounded-2xl border p-5`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <HeartPulse className="h-5 w-5" />
@@ -161,7 +174,7 @@ export default function ReleaseDetailPage() {
           <Lightbulb className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
           <span>建议：{detail.diagnostic.suggestion}</span>
         </p>
-      </section>
+      </section>}
 
       {/* Frozen K8s YAML Snapshot */}
       <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">

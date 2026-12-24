@@ -1,6 +1,7 @@
 const statuses = {
   succeeded: ["成功", "success"],
   running: ["进行中", "info"],
+  waiting_promote: ["灰度观察中", "warning"],
   paused: ["已暂停", "warning"],
   waiting_approval: ["等待审批", "warning"],
   failed: ["失败", "error"],
@@ -17,7 +18,7 @@ export function getStatus(status: string) {
   return statuses[status as keyof typeof statuses] ?? [status || "未知", "neutral"];
 }
 
-export default function StatusBadge({ status }: { status: string }) {
+export default function StatusBadge({ status, weight }: { status: string; weight?: number }) {
   const [label, tone] = getStatus(status);
-  return <span className={`kd-tone-${tone} kd-tinted rounded-full px-2.5 py-0.5 text-xs font-medium`}>{label}</span>;
+  return <span className={`kd-tone-${tone} kd-tinted rounded-full px-2.5 py-0.5 text-xs font-medium`}>{label}{status === "waiting_promote" && weight !== undefined && `（${weight}%）`}</span>;
 }

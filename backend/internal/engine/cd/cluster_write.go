@@ -14,6 +14,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
 )
 
@@ -50,6 +52,14 @@ func isProtectedSystemNamespace(ns string) bool {
 func NormalizeResourceKind(kind string) string { return normalizeResourceKind(kind) }
 func normalizeResourceKind(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "statefulset", "statefulsets":
+		return "StatefulSet"
+	case "daemonset", "daemonsets":
+		return "DaemonSet"
+	case "job", "jobs":
+		return "Job"
+	case "cronjob", "cronjobs":
+		return "CronJob"
 	case "deployment", "deployments":
 		return "Deployment"
 	case "service", "services", "svc":
@@ -78,7 +88,25 @@ func (d *K8sDeployer) GetResourceYAML(ctx context.Context, kind, namespace, name
 		return "", errors.New("kubernetes client is not initialized")
 	}
 	k := normalizeResourceKind(kind)
+	var obj interface {
+		metav1.Object
+		runtime.Object
+	}
+	var err error
+	var apiVersion string
 	switch k {
+	case "StatefulSet":
+		obj, err = d.client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		apiVersion = "apps/v1"
+	case "DaemonSet":
+		obj, err = d.client.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		apiVersion = "apps/v1"
+	case "Job":
+		obj, err = d.client.BatchV1().Jobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		apiVersion = "batch/v1"
+	case "CronJob":
+		obj, err = d.client.BatchV1().CronJobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		apiVersion = "batch/v1"
 	case "Deployment":
 		return d.GetDeploymentYAML(ctx, namespace, name)
 	case "Pod":
@@ -148,6 +176,13 @@ func (d *K8sDeployer) GetResourceYAML(ctx context.Context, kind, namespace, name
 	default:
 		return "", fmt.Errorf("暂不支持导出 %q 类型的 YAML", kind)
 	}
+	if err != nil {
+		return "", fmt.Errorf("get %s %s/%s: %w", k, namespace, name, err)
+	}
+	obj.SetManagedFields(nil)
+	obj.GetObjectKind().SetGroupVersionKind(schema.FromAPIVersionAndKind(apiVersion, k))
+	raw, err := yaml.Marshal(obj)
+	return string(raw), err
 }
 
 // UpsertConfigMap creates or updates a ConfigMap with structured key-value data.

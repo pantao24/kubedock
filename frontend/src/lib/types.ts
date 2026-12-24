@@ -175,6 +175,16 @@ export interface Artifact {
 }
 
 export interface ReleaseRecord {
+  canary_state?: string;
+  canary_weight?: number;
+  canary_steps?: number[];
+  canary_mode?: "ingress_weight" | "replica_ratio";
+  canary_image?: string;
+  stable_image?: string;
+  auto_rollback?: boolean;
+  diagnostic_summary?: string;
+  canary_logs?: string;
+  canary_preview_service?: string;
   cluster?: string;
   namespace?: string;
   execution_mode?: string;

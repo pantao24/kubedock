@@ -9,7 +9,8 @@ interface Confirmation {
   imageDiff?: { current: string; target: string };
 }
 
-export function ConfirmDialog({ title, target, warning, imageDiff, onDecision }: Confirmation & {
+export function ConfirmDialog({ title, target, warning, imageDiff, children, onDecision }: Confirmation & {
+  children?: ReactNode;
   onDecision: (accepted: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -43,6 +44,7 @@ export function ConfirmDialog({ title, target, warning, imageDiff, onDecision }:
           <dt className="mt-2">→ 目标镜像</dt><dd className="break-all font-mono">{imageDiff.target}</dd>
         </dl>
       )}
+      {children}
       <div className="mt-5 flex justify-end gap-2">
         <button type="button" autoFocus onClick={() => onDecision(false)} className="rounded-lg border px-4 py-2 text-sm">取消</button>
         <button type="button" onClick={() => onDecision(true)} className="rounded-lg bg-rose-700 px-4 py-2 text-sm font-semibold text-[#fff] hover:bg-rose-800">确认{title}</button>

@@ -1,4 +1,5 @@
 "use client";
+import StatusBadge from "@/components/ui/StatusBadge";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
@@ -185,6 +186,7 @@ function ReleasesListContent() {
                     <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
                       {rel.environment}{rel.cluster && ` · ${rel.cluster} / ${rel.namespace}`}
                     </span>
+                    {rel.canary_state === "waiting_promote" && <StatusBadge status={rel.canary_state} weight={rel.canary_weight} />}
                     <ExecutionModeBadge mode={rel.execution_mode} />
                     <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-xs text-indigo-300">
                       {STRATEGY_META[rel.strategy]?.short || rel.strategy}
@@ -209,7 +211,7 @@ function ReleasesListContent() {
                     href={`/releases/${rel.id}`}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-white"
                   >
-                    诊断与快照
+                    {rel.canary_state === "waiting_promote" ? "管理灰度" : "诊断与快照"}
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Link>
                   <button

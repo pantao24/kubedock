@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -156,5 +158,49 @@ func TestOperatorAnnotations(t *testing.T) {
 	check(deployments.Get(ctx, "web", get))
 	if _, err := d.ApplyResourceYAML(ctx, "kind: Service\nmetadata:\n  name: kubernetes", "default", actor); err == nil {
 		t.Fatal("protected Service modified")
+	}
+}
+
+func TestGetWorkloadYAML(t *testing.T) {
+	meta := metav1.ObjectMeta{
+		Name: "example", Namespace: "dev",
+		ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "controller"}},
+	}
+	client := fake.NewSimpleClientset(
+		&appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{ServiceName: "headless"}},
+		&appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{HostNetwork: true}},
+		}},
+		&batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever}},
+		}},
+		&batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{Schedule: "@daily"}},
+	)
+	d := NewK8sDeployerFromClient(client, time.Minute, true)
+	for _, tc := range []struct{ kind, alias, version, spec string }{
+		{"StatefulSet", "STATEFULSETS", "apps/v1", "serviceName: headless"},
+		{"DaemonSet", "daemonsets", "apps/v1", "hostNetwork: true"},
+		{"Job", "JOBS", "batch/v1", "restartPolicy: Never"},
+		{"CronJob", "cronjobs", "batch/v1", "schedule:"},
+	} {
+		for _, kind := range []string{tc.kind, tc.alias} {
+			t.Run(kind, func(t *testing.T) {
+				out, err := d.GetResourceYAML(context.Background(), kind, "dev", "example")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, field := range []string{"kind: " + tc.kind, "apiVersion: " + tc.version, "namespace: dev", tc.spec} {
+					if !strings.Contains(out, field) {
+						t.Errorf("YAML lacks %q: %s", field, out)
+					}
+				}
+				if strings.Contains(out, "managedFields") {
+					t.Errorf("YAML contains managedFields: %s", out)
+				}
+				if _, err := d.GetResourceYAML(context.Background(), kind, "other", "example"); err == nil {
+					t.Error("expected workload in another namespace to be missing")
+				}
+			})
+		}
 	}
 }

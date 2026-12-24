@@ -610,7 +610,7 @@ func IsPermissionDeniedErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "权限不足")
 }
 
-// GetClusterResourceYAML returns clean YAML for Deployment, Pod, Service, Ingress, ConfigMap, or PVC.
+// GetClusterResourceYAML returns clean YAML for supported workloads and cluster resources.
 func (s *KubeDockService) GetClusterResourceYAML(ctx context.Context, id int64, kind, namespace, name, actor string) (string, error) {
 	_, err := s.consoleRead(id, namespace, actor, "get_cluster_resource_yaml", false)
 	if err != nil {

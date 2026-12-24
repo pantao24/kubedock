@@ -55,3 +55,28 @@ export async function getRollbackImageDiff(release: ReleaseRecord) {
   if (!environment || !release.image) throw new Error("无法核对回滚环境或目标镜像，请刷新发布记录。");
   return { current: environment.current_image || "暂无已部署镜像", target: release.image };
 }
+
+type CanaryPromotion = { target_weight?: number; full?: boolean };
+
+async function updateCanary(
+  id: number,
+  action: "promote" | "abort",
+  body: CanaryPromotion | { reason: string },
+  headers: Record<string, string>,
+): Promise<ReleaseRecord> {
+  const response = await apiFetch(`${API_BASE}/releases/${id}/canary/${action}`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await responseError(response, "灰度操作失败");
+  return response.json();
+}
+
+export function promoteCanary(id: number, body: CanaryPromotion, headers: Record<string, string>) {
+  return updateCanary(id, "promote", body, headers);
+}
+
+export function abortCanary(id: number, reason: string, headers: Record<string, string>) {
+  return updateCanary(id, "abort", { reason }, headers);
+}
