@@ -304,7 +304,35 @@ func inProject(m TeamMember, code string) bool {
 func (s *KubeDockService) canWriteAppLocked(actor, code string) bool {
 	m, ok := s.activeMemberLocked(actor)
 	app := s.apps[code]
-	return ok && app != nil && (ownsApp(m, app) || inProject(m, app.ProjectCode)) && (s.hasPermissionLocked(actor, "pipeline:run") || s.hasPermissionLocked(actor, "app:edit_meta") || s.hasPermissionLocked(actor, "resource:edit_compute") || s.hasPermissionLocked(actor, "pipeline:edit"))
+	if !ok || app == nil {
+		return false
+	}
+	for _, permission := range []string{"pipeline:run", "app:edit_meta", "resource:edit_compute", "pipeline:edit"} {
+		if s.hasAppPermissionLocked(m, app, permission) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *KubeDockService) HasAppPermission(actor, code, permission string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.hasAppPermissionForActorLocked(actor, code, permission)
+}
+
+func (s *KubeDockService) hasAppPermissionForActorLocked(actor, code, permission string) bool {
+	m, ok := s.activeMemberLocked(actor)
+	app := s.apps[code]
+	return ok && app != nil && s.hasAppPermissionLocked(m, app, permission)
+}
+
+func (s *KubeDockService) hasAppPermissionLocked(m TeamMember, app *AppSummary, permission string) bool {
+	state, _ := s.evaluateIAMLocked(m.Username, permission, "project", app.ProjectCode, false)
+	if state != "" {
+		return state == Allow
+	}
+	return (ownsApp(m, app) || inProject(m, app.ProjectCode)) && s.hasPermissionLocked(m.Username, permission)
 }
 
 func (s *KubeDockService) CanAccessApp(m TeamMember, code string, write bool) bool {
@@ -316,6 +344,10 @@ func (s *KubeDockService) CanAccessApp(m TeamMember, code string, write bool) bo
 	}
 	if write {
 		return s.canWriteAppLocked(m.Username, code)
+	}
+	state, _ := s.evaluateIAMLocked(m.Username, PermAppRead, "project", app.ProjectCode, false)
+	if state != "" {
+		return state == Allow
 	}
 	if !s.hasPermissionLocked(m.Username, PermAppRead) {
 		return false

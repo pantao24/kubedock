@@ -210,12 +210,7 @@ func (s *KubeDockService) machineMemberLocked(ctx context.Context, username stri
 	if !ok {
 		return TeamMember{}, false
 	}
-	id, err := strconv.ParseInt(strings.TrimPrefix(username, iamSAActorPrefix), 10, 64)
-	if err != nil || id <= 0 {
-		return TeamMember{}, false
-	}
-	var account IAMServiceAccount
-	err = store.IAMQueries().QueryRow(ctx, `SELECT to_jsonb(iam_service_accounts) FROM iam_service_accounts WHERE id=$1 AND status='active'`, id).Scan(&account)
+	account, err := loadActiveMachineAccount(ctx, store.IAMQueries(), username)
 	if err != nil || s.roleLocked(account.RoleID) == nil {
 		return TeamMember{}, false
 	}
@@ -225,7 +220,17 @@ func (s *KubeDockService) machineMemberLocked(ctx context.Context, username stri
 	} else if account.ScopeType == "project" {
 		project = account.ScopeRef
 	}
-	return TeamMember{ID: -id, Username: username, DisplayName: username, Status: "active", Role: Role(account.RoleID), ProjectScope: project}, true
+	return TeamMember{ID: -account.ID, Username: username, DisplayName: username, Status: "active", Role: Role(account.RoleID), ProjectScope: project}, true
+}
+
+func loadActiveMachineAccount(ctx context.Context, q db.IAMQueries, username string) (IAMServiceAccount, error) {
+	var account IAMServiceAccount
+	id, err := strconv.ParseInt(strings.TrimPrefix(username, iamSAActorPrefix), 10, 64)
+	if err != nil {
+		return account, err
+	}
+	err = q.QueryRow(ctx, `SELECT to_jsonb(iam_service_accounts) FROM iam_service_accounts WHERE id=$1 AND status='active'`, id).Scan(&account)
+	return account, err
 }
 
 type IAMBearer struct {

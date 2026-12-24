@@ -219,15 +219,27 @@ func (s *KubeDockService) decideLocked(v ActionState, action, tier, appTier stri
 }
 
 func (s *KubeDockService) EvaluateAction(action, tier, appTier, actor string) PolicyDecision {
+	return s.evaluateScopedAction(action, tier, appTier, actor, "global", "")
+}
+
+func (s *KubeDockService) EvaluateAppAction(action, tier, actor string, app AppSummary) PolicyDecision {
+	return s.evaluateScopedAction(action, tier, app.Tier, actor, "project", app.ProjectCode)
+}
+
+func (s *KubeDockService) evaluateScopedAction(action, tier, appTier, actor, scopeType, scopeRef string) PolicyDecision {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	m, ok := s.activeMemberLocked(actor)
-	if ok && (tier == "prod" || tier == "nonprod") {
+	if !ok || (tier != "prod" && tier != "nonprod") {
+		return PolicyDecision{Decision: Deny, Reason: "身份或环境无效"}
+	}
+	state, expiry := s.evaluateIAMLocked(m.Username, action, scopeType, scopeRef, tier == "prod")
+	if state == "" {
 		if r := s.roleLocked(string(m.Role)); r != nil {
-			return s.decideLocked(r.state(action, tier), action, tier, appTier, nil)
+			state = r.state(action, tier)
 		}
 	}
-	return PolicyDecision{Decision: Deny, Reason: "身份或环境无效"}
+	return s.decideLocked(state, action, tier, appTier, expiry)
 }
 
 func scopedApp(m TeamMember, a *AppSummary) bool {

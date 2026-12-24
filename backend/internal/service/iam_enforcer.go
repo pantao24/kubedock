@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,9 +11,10 @@ import (
 
 // IAMEnforcer evaluates a snapshot of roles and bindings without I/O.
 type IAMEnforcer struct {
-	Roles    []RoleDefinition
-	Bindings []IAMBinding
-	Status   string
+	Roles        []RoleDefinition
+	Bindings     []IAMBinding
+	Status       string
+	machineScope *IAMBinding
 }
 
 func iamScopeMatches(b IAMBinding, kind, ref string) bool {
@@ -35,6 +37,9 @@ func iamRules(role RoleDefinition, action string, prod bool) ActionState {
 func (e IAMEnforcer) decision(action, kind, ref string, prod bool, now time.Time) (ActionState, *time.Time) {
 	if e.Status == "disabled" || e.Status == "departed" {
 		return Deny, nil
+	}
+	if e.machineScope != nil && !iamScopeMatches(*e.machineScope, kind, ref) {
+		return "", nil
 	}
 	var result ActionState
 	var expiry *time.Time
@@ -75,11 +80,23 @@ func (e IAMEnforcer) EvaluateIAM(action, kind, ref string, prod bool, now time.T
 func (s *KubeDockService) EvaluateIAM(username, action, scopeType, scopeRef string, isProd bool) ActionState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	state, _ := s.evaluateIAMLocked(username, action, scopeType, scopeRef, isProd)
+	return iamMerge(state, "")
+}
+
+func (s *KubeDockService) evaluateIAMLocked(username, action, scopeType, scopeRef string, isProd bool) (ActionState, *time.Time) {
+	if !validIAMScope(scopeType, scopeRef) {
+		return Deny, nil
+	}
 	enforcer, err := s.iamEnforcerLocked(username)
 	if err != nil {
-		return Deny
+		return Deny, nil
 	}
-	return enforcer.EvaluateIAM(action, scopeType, scopeRef, isProd, time.Now())
+	state, expiry := enforcer.decision(action, scopeType, scopeRef, isProd, time.Now())
+	if state == "" && strings.HasPrefix(username, iamSAActorPrefix) {
+		return Deny, nil
+	}
+	return state, expiry
 }
 
 func (s *KubeDockService) iamEnforcerLocked(username string) (IAMEnforcer, error) {
@@ -90,6 +107,19 @@ func (s *KubeDockService) iamEnforcerLocked(username string) (IAMEnforcer, error
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if strings.HasPrefix(username, iamSAActorPrefix) {
+		account, err := loadActiveMachineAccount(ctx, store.IAMQueries(), username)
+		if err != nil {
+			return e, err
+		}
+		binding := IAMBinding{RoleID: account.RoleID, ScopeType: account.ScopeType, ScopeRef: account.ScopeRef}
+		e.machineScope = &binding
+		e.Bindings, err = iamList[IAMBinding](ctx, store.IAMQueries(), `SELECT `+iamBindingJSON+` FROM iam_bindings
+			WHERE subject_type='service_account' AND subject_id=$1 ORDER BY id`, strconv.FormatInt(account.ID, 10))
+		e.Bindings = append(e.Bindings, binding)
+		e.Roles = s.roles
+		return e, err
+	}
 	// Imported bindings mirror legacy checks. Applying them again could broaden
 	// the project, namespace, and ownership constraints of those checks.
 	_, status, bindings, err := loadIAMEntitlements(ctx, store.IAMQueries(), username, false)

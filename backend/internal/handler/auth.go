@@ -161,27 +161,29 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 		if code == "" {
 			return read && s.svc.HasPermission(m.Username, service.PermAppRead) || !read && s.svc.HasPermission(m.Username, service.PermAppCreate)
 		}
+		appHas := func(permission string) bool { return s.svc.HasAppPermission(m.Username, code, permission) }
 		if strings.HasSuffix(path, "/ownership") {
 			return has("app:edit_meta")
 		} // Service checks ownership or orphan claim.
-		if !read && (strings.HasSuffix(path, "/strategy") || strings.HasSuffix(path, "/pipeline") || strings.HasSuffix(path, "/dockerfile")) && !has("pipeline:edit") {
+		if !read && (strings.HasSuffix(path, "/strategy") || strings.HasSuffix(path, "/pipeline") || strings.HasSuffix(path, "/dockerfile")) && !appHas("pipeline:edit") {
 			return false
 		}
 		if !s.svc.CanAccessApp(m, code, false) {
 			return false
 		}
 		if strings.HasSuffix(path, "/runs") {
-			return has("pipeline:run")
+			return appHas("pipeline:run")
 		}
 		if strings.HasSuffix(path, "/logs") {
 			tier := "nonprod"
 			if r.PathValue("envCode") == "prod" {
 				tier = "prod"
 			}
-			return s.svc.EvaluateAction("resource:logs", tier, "", m.Username).Decision == service.Allow
+			app, err := s.svc.GetApp(code)
+			return err == nil && s.svc.EvaluateAppAction("resource:logs", tier, m.Username, *app).Decision == service.Allow
 		}
 		if strings.HasSuffix(path, "/rotate-secret") {
-			return has("git_webhook:manage") || has("pipeline:edit")
+			return appHas("git_webhook:manage") || appHas("pipeline:edit")
 		}
 		if strings.HasSuffix(path, "/sync") || strings.HasSuffix(path, "/adopt") || strings.HasSuffix(path, "/deploy-live") || strings.HasSuffix(path, "/config") {
 			return true
@@ -196,7 +198,7 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 		if !read && strings.HasSuffix(path, "/approve") {
 			return err == nil && has("release:approve")
 		}
-		return err == nil && s.svc.CanAccessApp(m, run.AppCode, false) && (read || has("pipeline:run"))
+		return err == nil && s.svc.CanAccessApp(m, run.AppCode, false) && (read || s.svc.HasAppPermission(m.Username, run.AppCode, service.PermPipelineRun))
 	case "releases":
 		if !read {
 			return strings.HasSuffix(path, "/rollback") || strings.HasSuffix(path, "/canary/promote") || strings.HasSuffix(path, "/canary/abort")

@@ -1695,7 +1695,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 	initiator, actorRole := s.resolveActorLocked(actorRaw)
 	if verifiedWebhook {
 		initiator, actorRole = "webhook", RoleDeveloper
-	} else if !s.canWriteAppLocked(actorRaw, appCode) || !s.hasPermissionLocked(actorRaw, PermPipelineRun) {
+	} else if !s.hasAppPermissionForActorLocked(actorRaw, appCode, PermPipelineRun) {
 		s.recordAuditLocked(initiator, actorRole, "trigger_run", "app/"+appCode, "blocked", "无权触发此应用的流水线")
 		s.mu.Unlock()
 		return nil, errors.New("权限不足，无法触发该应用的流水线")
@@ -2032,7 +2032,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			}
 			lockKey := fmt.Sprintf("%s:%s", app.Code, envCode)
 			s.mu.Lock()
-			if !verifiedWebhook && (!s.canWriteAppLocked(actorRaw, appCode) || !s.hasPermissionLocked(actorRaw, PermPipelineRun)) {
+			if !verifiedWebhook && !s.hasAppPermissionForActorLocked(actorRaw, appCode, PermPipelineRun) {
 				s.mu.Unlock()
 				return errors.New("发起人已失去应用发布权限")
 			}
