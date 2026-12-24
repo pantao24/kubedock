@@ -11,6 +11,9 @@ metadata:
   name: {{ include "kubedock.fullname" . }}
   labels: {{- include "kubedock.labels" . | nindent 4 }}
 rules:
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "create"]

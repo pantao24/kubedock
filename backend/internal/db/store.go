@@ -154,7 +154,7 @@ func sensitiveDSNKey(key string) bool {
 	return false
 }
 
-// Migrate applies the self-contained 000002 governance and state schema idempotently.
+// Migrate applies the embedded control-plane schemas idempotently.
 func (s *PostgresStore) Migrate(ctx context.Context) error {
 	sqlBytes, err := migrationsFS.ReadFile(governanceStateMigrationPath)
 	if err != nil {
@@ -173,12 +173,17 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		return fmt.Errorf("apply migration %s: %w", governanceStateMigrationPath, err)
 	}
 
-	ddl, err := migrationsFS.ReadFile("migrations/000002_change_requests.up.sql")
-	if err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, string(ddl)); err != nil {
-		return err
+	for _, path := range []string{
+		"migrations/000002_change_requests.up.sql",
+		"migrations/000004_cluster_metrics.up.sql",
+	} {
+		ddl, err := migrationsFS.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read embedded migration %s: %w", path, err)
+		}
+		if _, err := tx.Exec(ctx, string(ddl)); err != nil {
+			return fmt.Errorf("apply migration %s: %w", path, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration %s: %w", governanceStateMigrationPath, err)
