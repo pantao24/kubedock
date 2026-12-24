@@ -209,7 +209,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
             )}
             {notice.text}
             {notice.approval && (
-              <Link href="/approvals" className="inline-flex items-center gap-1 font-semibold underline underline-offset-4">
+              <Link href="/itsm/tickets" className="inline-flex items-center gap-1 font-semibold underline underline-offset-4">
                 前往审批中心查看 <ArrowRight size={14} />
               </Link>
             )}

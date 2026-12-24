@@ -1,5 +1,7 @@
 "use client";
 
+import IAMBindingsPanel from "./IAMBindingsPanel";
+
 import { useCallback, useEffect, useState } from "react";
 import { Ban, Clock, KeyRound, Plus, User, Users } from "lucide-react";
 import { rbacRequest } from "@/lib/api";
@@ -142,6 +144,8 @@ export default function ClusterGrantsTab({ clusterId, namespaces, onChange }: Pr
     }
   }
   return (
+    <div className="space-y-4">
+    <IAMBindingsPanel clusterId={clusterId} />
     <section className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0f1629]">
       <div className="flex flex-wrap items-center justify-between gap-3 p-5">
         <div>
@@ -371,5 +375,6 @@ export default function ClusterGrantsTab({ clusterId, namespaces, onChange }: Pr
         </RbacDialog>
       )}
     </section>
+    </div>
   );
 }
