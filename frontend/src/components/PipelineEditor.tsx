@@ -1,6 +1,9 @@
 "use client";
 
-import { apiFetch } from "@/lib/api";
+import { useUnsavedChanges } from "@/lib/useUnsavedChanges";
+import { useToast } from "@/components/ui/ToastProvider";
+
+import { apiFetch, responseError } from "@/lib/api";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -25,6 +28,7 @@ import {
 } from "@/lib/types";
 
 interface Props {
+  onDirtyChange?: (dirty: boolean) => void;
   app: AppSummary;
   onSaved: (updated: AppSummary) => void;
 }
@@ -68,7 +72,7 @@ const STANDARD_PRESET: StepDef[] = [
   },
 ];
 
-export default function PipelineEditor({ app, onSaved }: Props) {
+export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
   const [steps, setSteps] = useState<StepDef[]>(() =>
     (app.pipeline_steps || []).map((s) => ({
       ...s,
@@ -79,7 +83,11 @@ export default function PipelineEditor({ app, onSaved }: Props) {
   const [validation, setValidation] = useState<PipelineValidationResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [toast, setToast] = useState("");
+  const toast = useToast();
+  const [saveError, setSaveError] = useState("");
+
+  const isDirty = JSON.stringify(steps) !== JSON.stringify((app.pipeline_steps || []).map((step) => ({ ...step, depends_on: step.depends_on || [] })));
+  useUnsavedChanges(isDirty, onDirtyChange);
 
   useEffect(() => {
     setSteps(
@@ -163,19 +171,20 @@ export default function PipelineEditor({ app, onSaved }: Props) {
   const handleSave = async () => {
     if (!validation?.valid) return;
     setSaving(true);
-    setToast("");
+    setSaveError("");
     try {
       const res = await apiFetch(`${API_BASE}/apps/${app.code}/pipeline`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ steps }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        onSaved(data);
-        setToast("流水线 DAG 已保存！切回「流水线运行 & DAG」点击运行即可体验你新编排的流水线。");
-        setTimeout(() => setToast(""), 3500);
-      }
+      if (!res.ok) throw await responseError(res, "保存失败");
+      onSaved(await res.json());
+      toast("success", "流水线已保存，可通过「运行流水线」启动。");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "保存失败，请重试。";
+      setSaveError(message);
+      toast("error", message);
     } finally {
       setSaving(false);
     }
@@ -266,10 +275,8 @@ export default function PipelineEditor({ app, onSaved }: Props) {
         </div>
       </div>
 
-      {toast && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-          {toast}
-        </div>
+      {saveError && (
+        <p role="alert" className="kd-tone-error kd-tinted rounded-lg border p-3 text-sm">{saveError}</p>
       )}
 
       {/* Live DAG Topology Preview */}
@@ -320,6 +327,7 @@ export default function PipelineEditor({ app, onSaved }: Props) {
       </div>
 
       {/* Bottom Split: Step Cards Form + .pipeline.yaml Sync */}
+      {isDirty && <p role="status" className="mb-2 text-xs text-amber-300">有未保存的修改</p>}
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Step Cards */}
         <div className="space-y-3 lg:col-span-7">
@@ -430,7 +438,7 @@ export default function PipelineEditor({ app, onSaved }: Props) {
         </div>
 
         {/* .pipeline.yaml Sync Viewer */}
-        <div className="flex flex-col rounded-2xl border border-slate-800 bg-[#0f1629] p-5 lg:col-span-5">
+        <div className="flex min-w-0 flex-col self-start rounded-2xl border border-slate-800 bg-[#0f1629] p-5 max-h-[72vh] overflow-auto lg:sticky lg:top-16 lg:col-span-5">
           <div className="mb-3 flex items-center justify-between">
             <div>
               <h4 className="text-sm font-semibold text-white">.pipeline.yaml 同步视图</h4>

@@ -668,3 +668,32 @@ html[data-theme="light"] .bg-black\/60 {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(147, 168, 199, 0.50);
 }
+
+.kd-confirm {
+  color: var(--kd-fg);
+  background: var(--kd-modal-surface);
+  border-color: var(--kd-border-strong);
+}
+
+.kd-confirm::backdrop { background: var(--kd-modal-backdrop); }
+.kd-inline-code { background: var(--kd-subtle); color: var(--kd-fg); }
+.kd-tone-warning { color: var(--kd-amber-700); }
+.kd-tone-error { color: var(--kd-rose-700); }
+.kd-tone-success { color: var(--kd-emerald-700); }
+.kd-tone-info { color: var(--kd-blue-700); }
+.kd-tone-neutral { color: var(--kd-fg-secondary); }
+.kd-tinted {
+  background-color: color-mix(in srgb, currentColor 6%, transparent);
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+
+html[data-theme="light"] :is(.text-amber-100, .text-amber-200\/85, .text-amber-200\/90, .text-amber-300\/80) {
+  color: var(--kd-amber-700);
+}
+
+html[data-theme="light"] .text-rose-300\/80 { color: var(--kd-rose-700); }
+
+html[data-theme="dark"] .kd-tone-warning { color: #fde68a; }
+html[data-theme="dark"] .kd-tone-error { color: #fda4af; }
+html[data-theme="dark"] .kd-tone-success { color: #6ee7b7; }
+html[data-theme="dark"] .kd-tone-info { color: #93c5fd; }

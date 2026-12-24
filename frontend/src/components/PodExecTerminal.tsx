@@ -1,4 +1,5 @@
 "use client";
+import { createPortal } from "react-dom";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -292,6 +293,12 @@ export default function PodExecTerminal({
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
+    // Switching the portal remounts the viewport, so move the existing xterm DOM with its live session.
+    const terminal = termRef.current;
+    if (terminal?.element && terminal.element.parentElement !== el) {
+      el.appendChild(terminal.element);
+      terminal.focus();
+    }
     const ro = new ResizeObserver(() => {
       sendResize();
     });
@@ -306,12 +313,12 @@ export default function PodExecTerminal({
   if (isProtected) {
     return (
       <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-5 text-xs text-amber-200">
-        <div className="flex items-center gap-2 font-semibold text-amber-100">
+        <div className="flex items-center gap-2 font-semibold kd-tone-warning">
           <ShieldAlert className="h-4 w-4 text-amber-400" />
           系统核心命名空间禁止 Web 终端接入
         </div>
-        <p className="mt-2 leading-relaxed text-amber-200/90">
-          当前 Pod 位于系统核心命名空间 <code className="rounded bg-slate-950 px-1.5 py-0.5">{namespace}</code>。
+        <p className="mt-2 leading-relaxed kd-tone-warning">
+          当前 Pod 位于系统核心命名空间 <code className="kd-inline-code rounded px-1.5 py-0.5">{namespace}</code>。
           为保障集群控制面安全，KubeDock 禁止通过浏览器直接 Exec 进入控制面容器。
         </p>
       </div>
@@ -339,11 +346,11 @@ export default function PodExecTerminal({
       </span>
     );
 
-  return (
+  const terminalView = (
     <div
       className={
         fullscreen
-          ? "fixed inset-4 z-[60] flex flex-col gap-3 rounded-2xl border border-slate-700 bg-[#0b1120] p-4 shadow-2xl"
+          ? "fixed inset-0 z-[60] flex flex-col gap-3 rounded-2xl border border-slate-700 bg-[#0b1120] p-4 shadow-2xl"
           : "flex h-full flex-col gap-3"
       }
     >
@@ -429,7 +436,7 @@ export default function PodExecTerminal({
       {/* xterm.js viewport */}
       <div
         onClick={() => termRef.current?.focus()}
-        className="relative min-h-[420px] flex-1 overflow-hidden rounded-xl border border-slate-800 bg-[#070b14] p-2.5"
+        className={`relative ${fullscreen ? "min-h-0" : "min-h-[420px]"} flex-1 overflow-hidden rounded-xl border border-slate-800 bg-[#070b14] p-2.5`}
       >
         <div ref={hostRef} className="h-full w-full" />
       </div>
@@ -443,4 +450,5 @@ export default function PodExecTerminal({
       </div>
     </div>
   );
+  return fullscreen ? createPortal(terminalView, document.body) : terminalView;
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { formatCores, formatBytes, pct, formatAge } from "@/lib/format";
+
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -69,36 +71,6 @@ type TabId = "overview" | "workloads" | "network" | "config" | "storage" | "name
 type WorkloadSubTab = "all" | "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods";
 type NetworkSubTab = "all" | "services" | "ingresses";
 type ConfigSubTab = "all" | "configmaps" | "secrets";
-
-function formatCores(millis: number): string {
-  if (!millis) return "0m";
-  if (millis < 1000) return `${millis}m`;
-  return `${(millis / 1000).toFixed(2).replace(/\.?0+$/, "")} Core`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return "0 Mi";
-  const gi = bytes / (1024 * 1024 * 1024);
-  if (gi >= 1) return `${gi.toFixed(2).replace(/\.?0+$/, "")} Gi`;
-  const mi = bytes / (1024 * 1024);
-  return `${Math.round(mi)} Mi`;
-}
-
-function pct(used: number, total: number): number {
-  if (!total || total <= 0) return 0;
-  return Math.min(100, Math.round((used / total) * 100));
-}
-
-function formatAge(iso?: string): string {
-  if (!iso) return "—";
-  const ts = new Date(iso).getTime();
-  if (Number.isNaN(ts) || ts <= 0) return "—";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return `${diffSec}s`;
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  return `${Math.floor(diffSec / 86400)}d`;
-}
 
 export default function ClusterDetailPage() {
   const params = useParams<{ id: string }>();
@@ -498,13 +470,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
       {/* Top Bar */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <Link
-            href="/clusters"
-            className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            返回 K8s 集群列表
-          </Link>
+
           <div className="mt-2 flex flex-wrap items-center gap-2.5">
             <h1 className="text-xl font-semibold tracking-tight text-white">
               {detail?.cluster.name || `集群 #${clusterId}`}
@@ -854,7 +820,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                 )}
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
+              <div className="overflow-x-auto rounded-xl border border-slate-800 bg-[#0f1629]">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
                     <tr>
@@ -1112,7 +1078,14 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                           </tr>
                         ) : (
                           statefulsets.map((s) => (
-                            <tr key={`${s.namespace}/${s.name}`} className="hover:bg-slate-800/30">
+                            <tr key={`${s.namespace}/${s.name}`} tabIndex={0} aria-label={`检查 StatefulSet ${s.namespace}/${s.name}`}
+                              onClick={() => setInspected({ target: { kind: "StatefulSet", data: s }, tab: "yaml" })}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" || event.key === " ") {
+                                  event.preventDefault();
+                                  setInspected({ target: { kind: "StatefulSet", data: s }, tab: "yaml" });
+                                }
+                              }} className="cursor-pointer hover:bg-slate-800/30">
                               <td className="px-4 py-3 font-mono text-white">
                                 <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{s.namespace}</span>
                                 {s.name}
@@ -1153,7 +1126,14 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                           </tr>
                         ) : (
                           daemonsets.map((ds) => (
-                            <tr key={`${ds.namespace}/${ds.name}`} className="hover:bg-slate-800/30">
+                            <tr key={`${ds.namespace}/${ds.name}`} tabIndex={0} aria-label={`检查 DaemonSet ${ds.namespace}/${ds.name}`}
+                              onClick={() => setInspected({ target: { kind: "DaemonSet", data: ds }, tab: "yaml" })}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" || event.key === " ") {
+                                  event.preventDefault();
+                                  setInspected({ target: { kind: "DaemonSet", data: ds }, tab: "yaml" });
+                                }
+                              }} className="cursor-pointer hover:bg-slate-800/30">
                               <td className="px-4 py-3 font-mono text-white">
                                 <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{ds.namespace}</span>
                                 {ds.name}
@@ -1183,7 +1163,14 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                         <div className="py-6 text-center text-slate-500">暂无 Job 任务</div>
                       ) : (
                         jobs.map((j) => (
-                          <div key={`${j.namespace}/${j.name}`} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                          <div key={`${j.namespace}/${j.name}`} tabIndex={0} aria-label={`检查 Job ${j.namespace}/${j.name}`}
+                              onClick={() => setInspected({ target: { kind: "Job", data: j }, tab: "yaml" })}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" || event.key === " ") {
+                                  event.preventDefault();
+                                  setInspected({ target: { kind: "Job", data: j }, tab: "yaml" });
+                                }
+                              }} className="cursor-pointer hover:bg-slate-800/30 flex items-center justify-between gap-2 px-4 py-2.5">
                             <div className="min-w-0 truncate font-mono text-white">
                               <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{j.namespace}</span>
                               {j.name}
@@ -1218,7 +1205,14 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                         <div className="py-6 text-center text-slate-500">暂无 CronJob 定时任务</div>
                       ) : (
                         cronjobs.map((cj) => (
-                          <div key={`${cj.namespace}/${cj.name}`} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                          <div key={`${cj.namespace}/${cj.name}`} tabIndex={0} aria-label={`检查 CronJob ${cj.namespace}/${cj.name}`}
+                              onClick={() => setInspected({ target: { kind: "CronJob", data: cj }, tab: "yaml" })}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" || event.key === " ") {
+                                  event.preventDefault();
+                                  setInspected({ target: { kind: "CronJob", data: cj }, tab: "yaml" });
+                                }
+                              }} className="cursor-pointer hover:bg-slate-800/30 flex items-center justify-between gap-2 px-4 py-2.5">
                             <div className="min-w-0 truncate font-mono text-white">
                               <span className="mr-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">{cj.namespace}</span>
                               {cj.name}
@@ -1283,7 +1277,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
                                     <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
                                       <div className="font-medium">中文诊断：{p.diagnosis}</div>
                                       {p.suggestion && (
-                                        <div className="mt-0.5 text-amber-300/80">{p.suggestion}</div>
+                                        <div className="mt-0.5 kd-tone-warning">{p.suggestion}</div>
                                       )}
                                     </div>
                                   )}

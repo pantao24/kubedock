@@ -39,3 +39,19 @@ export async function rbacRequest<T>(path: string, method = "GET", body?: unknow
     throw new Error("无法确认操作结果，请刷新后核对。");
   });
 }
+
+export async function responseError(response: Response, message: string): Promise<Error> {
+  const body = await response.json().catch(() => null);
+  return new Error(typeof body?.error === "string" && body.error
+    ? body.error
+    : `${message}（HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}）`);
+}
+
+export async function getRollbackImageDiff(release: ReleaseRecord) {
+  const response = await apiFetch(`${API_BASE}/apps/${encodeURIComponent(release.app_code)}`, { cache: "no-store" });
+  if (!response.ok) throw await responseError(response, "无法读取当前环境镜像");
+  const app: import("./types").AppSummary = await response.json();
+  const environment = app.environments.find((item) => item.code === release.environment);
+  if (!environment || !release.image) throw new Error("无法核对回滚环境或目标镜像，请刷新发布记录。");
+  return { current: environment.current_image || "暂无已部署镜像", target: release.image };
+}

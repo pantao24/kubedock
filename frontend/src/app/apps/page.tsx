@@ -222,49 +222,53 @@ export default function AppsOverviewPage() {
       {/* Single-Row Unified Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            value={deptFilter}
-            onChange={(e) => {
-              const nextDept = e.target.value;
-              setDeptFilter(nextDept);
-              setProjectFilter("all");
-              if (
-                nextDept !== "all" &&
-                teamFilter !== "all" &&
-                teamDeptMap.get(teamFilter) !== nextDept
-              ) {
-                setTeamFilter("all");
-              }
-            }}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-          >
-            <option value="all">全部部门（{departments.length}）</option>
-            {departments.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
+          {departments.length > 1 && teams.length > 1 && (
+            <>
+              <select
+                value={deptFilter}
+                onChange={(e) => {
+                  const nextDept = e.target.value;
+                  setDeptFilter(nextDept);
+                  setProjectFilter("all");
+                  if (
+                    nextDept !== "all" &&
+                    teamFilter !== "all" &&
+                    teamDeptMap.get(teamFilter) !== nextDept
+                  ) {
+                    setTeamFilter("all");
+                  }
+                }}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+              >
+                <option value="all">全部部门（{departments.length}）</option>
+                {departments.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
 
-          <select
-            value={teamFilter}
-            onChange={(e) => {
-              setTeamFilter(e.target.value);
-              setProjectFilter("all");
-            }}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-          >
-            <option value="all">
-              {deptFilter === "all"
-                ? "全部小组"
-                : `${deptFilter} · 全部小组`}
-            </option>
-            {visibleTeams.map((t) => (
-              <option key={t.id} value={t.id}>
-                {deptFilter === "all" ? `[${t.department}] ${t.name}` : t.name}
-              </option>
-            ))}
-          </select>
+              <select
+                value={teamFilter}
+                onChange={(e) => {
+                  setTeamFilter(e.target.value);
+                  setProjectFilter("all");
+                }}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+              >
+                <option value="all">
+                  {deptFilter === "all"
+                    ? "全部小组"
+                    : `${deptFilter} · 全部小组`}
+                </option>
+                {visibleTeams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {deptFilter === "all" ? `[${t.department}] ${t.name}` : t.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
 
           <select
             value={projectFilter}
@@ -289,7 +293,7 @@ export default function AppsOverviewPage() {
             />
           </div>
 
-          {(deptFilter !== "all" || teamFilter !== "all") && (
+          {departments.length > 1 && teams.length > 1 && (deptFilter !== "all" || teamFilter !== "all") && (
             <label
               className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-indigo-300"
               title="勾选后同时显示该部门/小组作为「协责组」参与共维的服务"

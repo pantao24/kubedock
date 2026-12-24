@@ -1,8 +1,11 @@
 "use client";
 
+import { useUnsavedChanges, UNSAVED_MESSAGE } from "@/lib/useUnsavedChanges";
+import { useToast } from "@/components/ui/ToastProvider";
+
 import { useGovernance } from "@/components/UserContext";
 import { ClusterConfig } from "@/lib/types";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, responseError } from "@/lib/api";
 
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -28,6 +31,7 @@ import {
 } from "@/lib/types";
 
 interface Props {
+  onDirtyChange?: (dirty: boolean) => void;
   app: AppSummary;
   onUpdated: () => Promise<void>;
 }
@@ -68,7 +72,7 @@ const STRATEGY_CARDS: { id: Strategy; title: string; desc: string }[] = [
   { id: "canary", title: "金丝雀灰度 (Canary)", desc: "按权重灰度放量，验证健康后再全量" },
 ];
 
-export default function K8sConfigEditor({ app, onUpdated }: Props) {
+export default function K8sConfigEditor({ app, onUpdated , onDirtyChange }: Props) {
   const [envCode, setEnvCode] = useState<string>(app.environments[0]?.code || "dev");
   const currentEnv: EnvState | undefined =
     app.environments.find((e) => e.code === envCode) || app.environments[0];
@@ -107,7 +111,8 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   const [viewMode, setViewMode] = useState<"diff" | "yaml">("diff");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [toast, setToast] = useState("");
+  const toast = useToast();
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     if (!app.environments.some((e) => e.code === envCode) && app.environments[0]) {
@@ -135,6 +140,13 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
       env_vars: (currentEnv.manifest?.env_vars || []).map((v) => ({ ...v })),
     });
   }, [app.code, currentEnv]);
+
+  const isDirty = !!currentEnv && (
+    cluster !== currentEnv.cluster || namespace !== currentEnv.namespace || strategy !== currentEnv.strategy ||
+    replicas !== currentEnv.replicas || draftApproval !== currentEnv.require_approve ||
+    JSON.stringify(manifest) !== JSON.stringify({ ...currentEnv.manifest, env_vars: currentEnv.manifest?.env_vars || [] })
+  );
+  useUnsavedChanges(isDirty, onDirtyChange);
 
   // Real-time YAML & Diff preview via Go backend
   const requireApprove = canEditApproval ? draftApproval : currentEnv?.require_approve ?? true;
@@ -187,7 +199,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
   const handleSave = async () => {
     if (!currentEnv) return;
     setSaving(true);
-    setToast("");
+    setSaveError("");
     try {
       const res = await apiFetch(
         `${API_BASE}/apps/${app.code}/environments/${currentEnv.code}/config`,
@@ -204,13 +216,13 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
           }),
         }
       );
-      if (res.ok) {
-        await onUpdated();
-        setToast(
-          `已保存「${currentEnv.name}」部署配置！下次运行流水线发布该环境时将应用这些新配置。`
-        );
-        setTimeout(() => setToast(""), 3500);
-      }
+      if (!res.ok) throw await responseError(res, "保存失败");
+      await onUpdated();
+      toast("success", `已保存「${currentEnv.name}」部署配置！下次运行流水线发布该环境时将应用这些新配置。`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "保存失败，请重试。";
+      setSaveError(message);
+      toast("error", message);
     } finally {
       setSaving(false);
     }
@@ -238,7 +250,9 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
             {app.environments.map((e) => (
               <button
                 key={e.code}
-                onClick={() => setEnvCode(e.code)}
+                onClick={() => {
+                  if (e.code !== envCode && (!isDirty || window.confirm(UNSAVED_MESSAGE))) setEnvCode(e.code);
+                }}
                 className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
                   currentEnv.code === e.code
                     ? "bg-sky-500 text-white"
@@ -264,12 +278,11 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
         </button>
       </div>
 
-      {toast && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-          {toast}
-        </div>
+      {saveError && (
+        <p role="alert" className="kd-tone-error kd-tinted rounded-lg border p-3 text-sm">{saveError}</p>
       )}
 
+      {isDirty && <p role="status" className="mb-2 text-xs text-amber-300">有未保存的修改</p>}
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Left: Plain-Chinese Structured Form */}
         <div className="space-y-5 lg:col-span-6">
@@ -553,7 +566,7 @@ export default function K8sConfigEditor({ app, onUpdated }: Props) {
         </div>
 
         {/* Right: Real-time YAML & Diff Preview */}
-        <div className="flex flex-col rounded-2xl border border-slate-800 bg-[#0f1629] p-5 lg:col-span-6">
+        <div className="flex min-w-0 flex-col self-start rounded-2xl border border-slate-800 bg-[#0f1629] p-5 max-h-[72vh] overflow-auto lg:sticky lg:top-16 lg:col-span-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <button

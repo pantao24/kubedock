@@ -1,8 +1,9 @@
 "use client";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
 
-import { apiFetch, rollbackRelease } from "@/lib/api";
+import { apiFetch, getRollbackImageDiff, rollbackRelease } from "@/lib/api";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -49,6 +50,8 @@ import {
 import DockerfileStudio from "@/components/DockerfileStudio";
 import K8sConfigEditor from "@/components/K8sConfigEditor";
 import PipelineEditor from "@/components/PipelineEditor";
+import LogViewer from "@/components/ui/LogViewer";
+import { UNSAVED_MESSAGE } from "@/lib/useUnsavedChanges";
 import TriggerRunModal from "@/components/TriggerRunModal";
 import EnableEnvModal from "@/components/EnableEnvModal";
 import { useGovernance } from "@/components/UserContext";
@@ -56,6 +59,7 @@ import { useGovernance } from "@/components/UserContext";
 type WorkbenchTab = "environments" | "runs" | "artifacts" | "ci" | "cd";
 
 export default function AppWorkbenchPage() {
+  const confirm = useConfirm();
   const params = useParams<{ code: string }>();
   const code = params?.code || "";
   const { actorHeaders, refreshGovernance } = useGovernance();
@@ -78,6 +82,11 @@ export default function AppWorkbenchPage() {
   const [ownerMsg, setOwnerMsg] = useState("");
 
   const [tab, setTab] = useState<WorkbenchTab>("environments");
+  const [editorDirty, setEditorDirty] = useState(false);
+  const changeTab = (next: WorkbenchTab) => {
+    if (next !== tab && (!editorDirty || window.confirm(UNSAVED_MESSAGE))) setTab(next);
+  };
+
   const [ciSubTab, setCiSubTab] = useState<"dockerfile" | "pipeline" | "webhook">("dockerfile");
   const [webhookInfo,setWebhookInfo]=useState<AppWebhookInfo|null>(null);
   const [webhookProvider,setWebhookProvider]=useState("github");
@@ -248,10 +257,19 @@ export default function AppWorkbenchPage() {
   };
 
   const [rollbackError, setRollbackError] = useState("");
-  const handleRollback = async (releaseId: number) => {
+  const handleRollback = async (release: ReleaseRecord) => {
+    const releaseId = release.id;
+    if (rollingBackId !== null) return;
     setRollingBackId(releaseId);
     setRollbackError("");
     try {
+      const imageDiff = await getRollbackImageDiff(release);
+      if (!await confirm({
+        title: "回滚发布",
+        target: `${release.app_code} / ${release.environment} / #${release.id}`,
+        warning: "此操作将使用所选版本快照重新部署该环境，可能影响正在运行的服务。",
+        imageDiff,
+      })) return;
       await rollbackRelease(releaseId, actorHeaders());
       await Promise.all([loadApp(), loadWorkloadStatus()]);
     } catch (err) {
@@ -267,7 +285,8 @@ export default function AppWorkbenchPage() {
     setTimeout(() => setCopiedId(null), 1600);
   };
 
-  const handleDeleteEnv = async (envCode: string) => {
+  const handleDeleteEnv = async (envCode: string, target: string) => {
+    if (!await confirm({ title: "移除环境", target, warning: "此操作将移除该应用的环境配置。" })) return;
     setEnvErr("");
     const res = await apiFetch(
       `${API_BASE}/apps/${encodeURIComponent(code)}/environments/${encodeURIComponent(envCode)}`,
@@ -338,20 +357,11 @@ export default function AppWorkbenchPage() {
 
   const focusedEnv =
     app.environments.find((e) => e.code === selectedEnvCode) || app.environments[0];
+  const latestRealImage = artifacts.find((artifact) => artifact.execution_mode !== "mock")?.full_image;
   const envReleases = releases.filter((r) => r.environment === focusedEnv?.code);
 
   return (
     <div className="space-y-5">
-      {/* Breadcrumb */}
-      <div className="flex items-center gap-2 text-xs text-slate-400">
-        <Link href="/apps" className="inline-flex items-center gap-1 hover:text-sky-300">
-          <ArrowLeft className="h-3.5 w-3.5" />
-          应用管理
-        </Link>
-        <span>/</span>
-        <span className="text-slate-200">{app.name}</span>
-      </div>
-
       {/* Orphan Warning Banner with 1-Click Claim */}
       {app.orphan_warning && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/50 bg-rose-500/10 px-5 py-3.5 text-xs text-rose-200">
@@ -462,7 +472,7 @@ export default function AppWorkbenchPage() {
 
           <div className="flex items-center gap-2.5">
             <button
-              onClick={() => openTriggerModal("direct", focusedEnv?.code, "nginx:1.27-alpine")}
+              onClick={() => openTriggerModal("direct", focusedEnv?.code, latestRealImage || focusedEnv?.current_image || "")}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-emerald-500 hover:text-emerald-300"
             >
               <Rocket className="h-3.5 w-3.5" />
@@ -604,7 +614,7 @@ export default function AppWorkbenchPage() {
             return (
               <button
                 key={item.id}
-                onClick={() => setTab(item.id)}
+                onClick={() => changeTab(item.id)}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
                   active
                     ? "bg-sky-500/15 text-sky-300"
@@ -664,7 +674,7 @@ export default function AppWorkbenchPage() {
             <div className="flex items-center gap-2">
               {focusedEnv.code !== "prod" && focusedEnv.code !== "dev" && (
                 <button
-                  onClick={() => handleDeleteEnv(focusedEnv.code)}
+                  onClick={() => handleDeleteEnv(focusedEnv.code, `${code} / ${focusedEnv.name} (${focusedEnv.code})`)}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
                   title="删除此自定义环境"
                 >
@@ -681,7 +691,7 @@ export default function AppWorkbenchPage() {
                 刷新集群状态
               </button>
               <button
-                onClick={() => setTab("cd")}
+                onClick={() => changeTab("cd")}
                 className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-white"
               >
                 编辑 K8s 配置 →
@@ -748,7 +758,7 @@ export default function AppWorkbenchPage() {
                 )}
               </div>
               <button
-                onClick={() => openTriggerModal("direct", focusedEnv.code, "nginx:1.27-alpine")}
+                onClick={() => openTriggerModal("direct", focusedEnv.code, latestRealImage || focusedEnv?.current_image || "")}
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500 hover:text-slate-950"
               >
                 <Rocket className="h-3.5 w-3.5" />
@@ -809,9 +819,7 @@ export default function AppWorkbenchPage() {
                     关闭
                   </button>
                 </div>
-                <pre className="max-h-56 overflow-auto font-mono text-[11px] leading-5 text-slate-200">
-                  {podLogs.text}
-                </pre>
+                <LogViewer key={podLogs.pod} lines={podLogs.text.split(/\r?\n/)} filename={`${podLogs.pod}.log`} />
               </div>
             )}
           </div>
@@ -847,9 +855,9 @@ export default function AppWorkbenchPage() {
                       </div>
                     </Link>
                     <button
-                      onClick={() => handleRollback(rel.id)}
-                      disabled={rollingBackId !== null}
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                      onClick={() => handleRollback(rel)}
+                      aria-disabled={rollingBackId !== null}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 aria-disabled:opacity-50"
                     >
                       <RotateCcw className="h-3 w-3" />
                       {rollingBackId === rel.id ? "回滚中..." : "回滚到此版本"}
@@ -991,11 +999,11 @@ export default function AppWorkbenchPage() {
           </div>
 
           {ciSubTab === "dockerfile" ? (
-            <DockerfileStudio app={app} onSaved={setApp} />
+            <DockerfileStudio onDirtyChange={setEditorDirty} app={app} onSaved={setApp} />
           ) : ciSubTab === "pipeline" ? (
-            <PipelineEditor app={app} onSaved={setApp} />
+            <PipelineEditor onDirtyChange={setEditorDirty} app={app} onSaved={setApp} />
           ) : <div className="space-y-5">
-            <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"><h3 className="font-semibold text-white">Webhook 接入地址</h3><p className="mt-1 text-xs text-slate-400">将对应地址配置到 Git 服务的 Push 事件 Webhook。</p><div className="mt-4 space-y-2">{["github","gitlab","gitea"].map(p=>{const url=`${API_BASE}/webhooks/${p}/${encodeURIComponent(code)}`;return <div key={p} className="flex flex-wrap items-center gap-3 rounded-lg bg-slate-900/70 p-3"><span className="w-14 text-xs font-semibold uppercase text-sky-300">{p}</span><code className="min-w-0 flex-1 break-all text-xs text-slate-300">{url}</code><button onClick={()=>copyWebhook(url)} className="rounded-md border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"><Copy className="mr-1 inline h-3 w-3"/>复制</button></div>})}</div><div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-800 pt-4"><span className="text-xs text-slate-400">签名密钥</span><code className="rounded bg-slate-950 px-3 py-2 text-xs text-slate-200">{webhookInfo?.secret_masked||"加载中…"} {webhookInfo?.secret_hint}</code><button disabled={webhookBusy} onClick={rotateWebhook} className="rounded-lg border border-rose-800 px-3 py-2 text-xs text-rose-300 disabled:opacity-50">重置签名密钥</button></div>{webhookResult?.secret&&<div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-700 bg-amber-950/30 p-3"><code className="flex-1 break-all text-xs text-amber-200">{webhookResult.secret}</code><button onClick={()=>copyWebhook(webhookResult.secret!)} className="text-xs text-amber-100"><Copy className="mr-1 inline h-3 w-3"/>复制</button></div>}</section>
+            <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"><h3 className="font-semibold text-white">Webhook 接入地址</h3><p className="mt-1 text-xs text-slate-400">将对应地址配置到 Git 服务的 Push 事件 Webhook。</p><div className="mt-4 space-y-2">{["github","gitlab","gitea"].map(p=>{const url=`${API_BASE}/webhooks/${p}/${encodeURIComponent(code)}`;return <div key={p} className="flex flex-wrap items-center gap-3 rounded-lg bg-slate-900/70 p-3"><span className="w-14 text-xs font-semibold uppercase text-sky-300">{p}</span><code className="min-w-0 flex-1 break-all text-xs text-slate-300">{url}</code><button onClick={()=>copyWebhook(url)} className="rounded-md border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"><Copy className="mr-1 inline h-3 w-3"/>复制</button></div>})}</div><div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-800 pt-4"><span className="text-xs text-slate-400">签名密钥</span><code className="rounded bg-slate-950 px-3 py-2 text-xs text-slate-200">{webhookInfo?.secret_masked||"加载中…"} {webhookInfo?.secret_hint}</code><button disabled={webhookBusy} onClick={rotateWebhook} className="rounded-lg border border-rose-800 px-3 py-2 text-xs text-rose-300 disabled:opacity-50">重置签名密钥</button></div>{webhookResult?.secret&&<div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border kd-tone-warning kd-tinted p-3"><code className="flex-1 break-all text-xs text-amber-200">{webhookResult.secret}</code><button onClick={()=>copyWebhook(webhookResult.secret!)} className="text-xs kd-tone-warning"><Copy className="mr-1 inline h-3 w-3"/>复制</button></div>}</section>
             <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5"><h3 className="font-semibold text-white">本地模拟真实 Webhook 测试</h3><p className="mt-1 text-xs text-slate-400">服务端会用此应用的密钥签名并执行相同验签流程。</p><div className="mt-4 grid gap-3 md:grid-cols-2"><label className="text-xs text-slate-400">Git 提供商<select value={webhookProvider} onChange={e=>setWebhookProvider(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"><option value="github">GitHub</option><option value="gitlab">GitLab</option><option value="gitea">Gitea</option></select></label><label className="text-xs text-slate-400">分支<input value={webhookBranch} onChange={e=>setWebhookBranch(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"/></label><label className="text-xs text-slate-400">Commit Message<input value={webhookMessage} onChange={e=>setWebhookMessage(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"/></label><label className="text-xs text-slate-400">执行模式<select value={webhookMode} onChange={e=>setWebhookMode(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-white"><option value="mock">mock 本地模拟</option><option value="k8s_live">k8s_live 真实 K8s Job</option><option value="k8s_kaniko">k8s_kaniko 真实 Kaniko 构建推送</option></select></label></div><button disabled={webhookBusy} onClick={simulateWebhook} className="mt-4 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{webhookBusy?"发送中…":"模拟发送签名 Webhook"}</button>{webhookResult&&<div className="mt-3 rounded-lg border border-slate-700 p-3 text-sm text-slate-200">{webhookResult.message} {webhookResult.runId&&<Link className="ml-2 text-sky-300 hover:underline" href={`/runs/${webhookResult.runId}`}>查看 Run →</Link>}</div>}</section>
             <section className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0f1629]"><div className="border-b border-slate-800 p-5"><h3 className="font-semibold text-white">Webhook 投递历史</h3></div><div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="text-slate-400"><tr>{["提供商 / 事件","分支","Commit","签名校验","结果","运行"].map(x=><th key={x} className="px-4 py-3">{x}</th>)}</tr></thead><tbody>{webhookInfo?.deliveries?.length?webhookInfo.deliveries.map(d=><tr key={d.id} className="border-t border-slate-800 text-slate-300"><td className="px-4 py-3"><span className="uppercase text-sky-300">{d.provider}</span><div className="mt-1 text-slate-500">{d.event_type}</div></td><td className="px-4 py-3">{d.branch||"—"}</td><td className="px-4 py-3 font-mono">{d.commit?d.commit.slice(0,8):"—"}</td><td className="px-4 py-3"><span className={d.signature_valid?"text-emerald-400":"text-rose-400"}>{d.signature_valid?"验签通过":"验签失败"}</span></td><td className="px-4 py-3"><span className={d.status==="triggered"?"text-emerald-300":"text-slate-400"}>{d.status}</span><div className="mt-1 text-slate-500">{d.message}</div></td><td className="px-4 py-3">{d.run_id?<Link className="text-sky-300 hover:underline" href={`/runs/${d.run_id}`}>Run #{d.run_number} →</Link>:"—"}</td></tr>):<tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">暂无投递记录</td></tr>}</tbody></table></div></section>
           </div>}
@@ -1003,7 +1011,7 @@ export default function AppWorkbenchPage() {
       )}
 
       {/* TAB 5: K8s Deployment Config & Diff */}
-      {tab === "cd" && <K8sConfigEditor app={app} onUpdated={loadApp} />}
+      {tab === "cd" && <K8sConfigEditor onDirtyChange={setEditorDirty} app={app} onUpdated={loadApp} />}
 
       <TriggerRunModal
         open={modalOpen}
@@ -1011,6 +1019,7 @@ export default function AppWorkbenchPage() {
         defaultTab={modalTab}
         defaultEnvCode={modalEnv}
         defaultImage={modalImage}
+        recentImages={[...new Set(artifacts.slice(0, 5).map((artifact) => artifact.full_image))]}
         onClose={() => setModalOpen(false)}
         onDeployed={async () => {
           await Promise.all([loadApp(), loadWorkloadStatus()]);

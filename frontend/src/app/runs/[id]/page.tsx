@@ -1,10 +1,15 @@
 "use client";
+import { useToast } from "@/components/ui/ToastProvider";
+import { responseError } from "@/lib/api";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
 
 import { apiFetch } from "@/lib/api";
 
-import React, { useEffect, useRef, useState } from "react";
+import LogViewer from "@/components/ui/LogViewer";
+import StatusBadge from "@/components/ui/StatusBadge";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -32,50 +37,47 @@ import {
 } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
 
-function statusBadge(status: StepStatus | string) {
+function stepAppearance(status: StepStatus | string) {
   switch (status) {
     case "succeeded":
       return {
         ring: "border-emerald-500/60 bg-emerald-500/10 text-emerald-300",
-        label: "成功",
         icon: <CheckCircle2 className="h-4 w-4 text-emerald-400" />,
       };
     case "running":
       return {
         ring: "border-sky-500/70 bg-sky-500/15 text-sky-200 shadow-lg shadow-sky-500/10",
-        label: "运行中",
         icon: <Loader2 className="h-4 w-4 animate-spin text-sky-400" />,
       };
     case "waiting_approval":
       return {
         ring: "border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-lg shadow-amber-500/10",
-        label: "待审批",
         icon: <ShieldAlert className="h-4 w-4 text-amber-400" />,
       };
     case "failed":
     case "rejected":
       return {
         ring: "border-rose-500/70 bg-rose-500/15 text-rose-200",
-        label: status === "rejected" ? "已拒绝" : "失败",
         icon: <XCircle className="h-4 w-4 text-rose-400" />,
       };
     case "canceled":
     case "skipped":
       return {
         ring: "border-slate-700 bg-slate-800/50 text-slate-400",
-        label: status === "canceled" ? "已取消" : "已跳过",
         icon: <Ban className="h-4 w-4 text-slate-400" />,
       };
     default:
       return {
         ring: "border-slate-700/80 bg-slate-900/70 text-slate-300",
-        label: "等待中",
         icon: <Clock className="h-4 w-4 text-slate-400" />,
       };
   }
 }
 
 export default function RunDetailPage() {
+  const confirm = useConfirm();
+  const toast = useToast();
+  const [canceling, setCanceling] = useState(false);
   const params = useParams<{ id: string }>();
   const runId = params?.id || "";
   const { actorHeaders, refreshGovernance } = useGovernance();
@@ -87,7 +89,6 @@ export default function RunDetailPage() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [actionError, setActionError] = useState("");
-  const logEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!runId) return;
@@ -145,9 +146,6 @@ export default function RunDetailPage() {
     return () => es.close();
   }, [runId, selectedStep]);
 
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [logs]);
 
   const handleApprove = async (stepKey: string, approved: boolean) => {
     setActionError("");
@@ -167,7 +165,17 @@ export default function RunDetailPage() {
   };
 
   const handleCancel = async () => {
-    await apiFetch(`${API_BASE}/runs/${runId}/cancel`, { method: "POST" });
+    if (!await confirm({ title: "中止流水线", target: `运行单 #${runId}`, warning: "正在执行的流水线将收到中止请求。" })) return;
+    setCanceling(true);
+    try {
+      const res = await apiFetch(`${API_BASE}/runs/${runId}/cancel`, { method: "POST", headers: actorHeaders() });
+      if (!res.ok) throw await responseError(res, "中止流水线失败");
+      toast("success", "已提交中止请求。");
+    } catch (error) {
+      toast("error", error instanceof Error ? error.message : "中止流水线失败。");
+    } finally {
+      setCanceling(false);
+    }
   };
 
   const handleShare = async () => {
@@ -208,21 +216,8 @@ export default function RunDetailPage() {
 
   return (
     <div className="space-y-6">
-      {/* Breadcrumb & Top Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          <Link href="/runs" className="inline-flex items-center gap-1 hover:text-sky-300">
-            <ArrowLeft className="h-3.5 w-3.5" />
-            流水线记录
-          </Link>
-          <span>/</span>
-          <Link href={`/apps/${run.app_code}`} className="font-mono hover:text-sky-300">
-            {run.app_code}
-          </Link>
-          <span>/</span>
-          <span className="font-mono text-white">Run #{run.run_number}</span>
-        </div>
-
+      {/* Run Actions */}
+      <div className="flex flex-wrap items-center justify-end gap-3">
         <div className="flex items-center gap-2">
           <button
             onClick={handleShare}
@@ -238,6 +233,7 @@ export default function RunDetailPage() {
           {["running", "waiting_approval"].includes(run.status) && (
             <button
               onClick={handleCancel}
+              disabled={canceling}
               className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
             >
               中止流水线
@@ -260,9 +256,7 @@ export default function RunDetailPage() {
               <h1 className="text-xl font-semibold text-white">
                 {run.app_code} · Run #{run.run_number}
               </h1>
-              <span className="rounded-full border border-sky-500/30 bg-sky-500/15 px-3 py-0.5 text-xs font-medium text-sky-300">
-                {run.status}
-              </span>
+              <StatusBadge status={run.status} />
               <ExecutionModeBadge mode={run.execution_mode} />
               <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs text-indigo-300">
                 生产策略：{STRATEGY_META[run.strategy]?.name || run.strategy}
@@ -295,34 +289,35 @@ export default function RunDetailPage() {
               <React.Fragment key={layerIdx}>
                 <div className="flex flex-col gap-3">
                   {layerSteps.map((step) => {
-                    const ui = statusBadge(step.status);
+                    const ui = stepAppearance(step.status);
                     const isSelected = selectedStep === step.key;
                     return (
-                      <div
-                        key={step.key}
+                      <div key={step.key} className={`w-56 rounded-xl border p-3.5 ${ui.ring}`}>
+                      <button type="button" aria-pressed={isSelected}
                         onClick={() => {
                           setSelectedStep(step.key);
                           setBottomTab("logs");
                         }}
-                        className={`w-56 cursor-pointer rounded-xl border p-3.5 transition ${ui.ring} ${
+                        className={`w-full rounded-md text-left transition ${
                           isSelected ? "ring-2 ring-sky-400" : "hover:border-slate-500"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-medium uppercase tracking-wider opacity-75">
                             {step.type}
                           </span>
                           {ui.icon}
-                        </div>
-                        <div className="mt-1.5 text-sm font-semibold text-white">{step.name}</div>
-                        <div className="mt-2 flex items-center justify-between text-xs opacity-80">
-                          <span>{ui.label}</span>
+                        </span>
+                        <span className="mt-1.5 block text-sm font-semibold text-white">{step.name}</span>
+                        <span className="mt-2 flex items-center justify-between text-xs opacity-80">
+                          <StatusBadge status={step.status} />
                           {step.depends_on?.length > 0 && (
                             <span className="truncate font-mono text-[10px] opacity-70">
                               ← {step.depends_on.join(", ")}
                             </span>
                           )}
-                        </div>
+                        </span>
+                      </button>
                         {step.status === "waiting_approval" && (
                           <div className="mt-3 flex gap-2">
                             <button
@@ -386,31 +381,8 @@ export default function RunDetailPage() {
         </div>
 
         {bottomTab === "logs" ? (
-          <div className="h-80 overflow-y-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-xs leading-6">
-            {logs.length === 0 ? (
-              <p className="text-slate-500">等待该步骤产生实时日志...</p>
-            ) : (
-              logs.map((l) => (
-                <div key={l.seq} className="flex gap-3">
-                  <span className="select-none text-slate-600">
-                    {String(l.seq).padStart(3, "0")}
-                  </span>
-                  <span
-                    className={
-                      l.level === "warn"
-                        ? "text-amber-300"
-                        : l.level === "error"
-                        ? "text-rose-400"
-                        : "text-slate-200"
-                    }
-                  >
-                    {l.message}
-                  </span>
-                </div>
-              ))
-            )}
-            <div ref={logEndRef} />
-          </div>
+          <LogViewer key={selectedStep} lines={logs} filename={`run-${runId}-${selectedStep}.log`}
+            empty="等待该步骤产生日志…" />
         ) : (
           <pre className="h-80 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-xs text-emerald-300">
             {run.rendered_yaml || "流水线执行到 K8s 部署步骤后将在此展示完整 YAML 快照。"}

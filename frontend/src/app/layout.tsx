@@ -1,3 +1,5 @@
+import { ToastProvider } from "@/components/ui/ToastProvider";
+import { ConfirmProvider } from "@/components/ui/ConfirmDialog";
 import type { Metadata } from "next";
 import { IBM_Plex_Sans, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
@@ -55,7 +57,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="font-sans antialiased">
         <ThemeProvider>
           <GovernanceProvider>
-            <AppShell>{children}</AppShell>
+            <ToastProvider><ConfirmProvider><AppShell>{children}</AppShell></ConfirmProvider></ToastProvider>
           </GovernanceProvider>
         </ThemeProvider>
       </body>
