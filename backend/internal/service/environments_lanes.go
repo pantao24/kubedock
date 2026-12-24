@@ -30,6 +30,9 @@ type EnvironmentTemplate struct {
 
 // LaneService represents a single microservice deployed incrementally into a feature swimlane.
 type LaneService struct {
+	RoutingMode  string    `json:"routing_mode,omitempty"`
+	IngressName  string    `json:"ingress_name,omitempty"`
+	RoutingNote  string    `json:"routing_note,omitempty"`
 	Cluster      string    `json:"cluster,omitempty"`
 	AppCode      string    `json:"app_code"`
 	AppName      string    `json:"app_name"`
@@ -526,6 +529,10 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		return nil, err
 	}
 	defer s.endLaneOperation(laneCode)
+	if lane.Status != "active" || !lane.ExpiresAt.After(time.Now()) {
+		s.mu.Unlock()
+		return nil, errors.New("泳道已到期，无法部署")
+	}
 	if actorRole != RolePlatformAdmin && lane.Owner != actorName {
 		s.mu.Unlock()
 		return nil, errors.New("权限不足，仅泳道负责人或管理员可以部署")
@@ -577,7 +584,8 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 	}
 	s.mu.Unlock()
 
-	deployedReal := false
+	routing := cd.SwimlaneRouting{Mode: "service_only", Note: "模拟部署"}
+	var deployErr error
 	if liveK8s && k8s != nil {
 		spec := cd.DeploySpec{
 			AppCode:      workloadName,
@@ -589,10 +597,7 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 			Replicas:     1,
 			Manifest:     manifest,
 		}
-		if _, err := k8s.Deploy(ctx, spec, func(cd.LogEntry) {}); err != nil {
-			return nil, fmt.Errorf("真实 K8s 泳道部署失败: %w", err)
-		}
-		deployedReal = true
+		routing, deployErr = k8s.DeploySwimlane(ctx, spec, lane.Code, lane.HeaderKey)
 	}
 
 	s.mu.Lock()
@@ -615,7 +620,10 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		Namespace:    ns,
 		WorkloadName: workloadName,
 		Replicas:     1,
-		LiveK8s:      deployedReal,
+		LiveK8s:      liveK8s,
+		RoutingMode:  routing.Mode,
+		IngressName:  routing.IngressName,
+		RoutingNote:  routing.Note,
 		DeployedBy:   actorName,
 		DeployedAt:   time.Now(),
 	}
@@ -630,7 +638,13 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 	if !replaced {
 		current.Services = append(current.Services, entry)
 	}
-	s.recordAuditLocked(actorName, actorRole, "deploy_swimlane", fmt.Sprintf("swimlane/%s/%s", laneCode, app.Code), "allowed", fmt.Sprintf("向泳道「%s」部署增量实例 %s（镜像 %s，realK8s=%v）", lane.Name, workloadName, image, deployedReal))
+	// Keep the workload target so cleanup can retry after a partial deployment.
+	if deployErr != nil {
+		s.recordAuditLocked(actorName, actorRole, "deploy_swimlane", "swimlane/"+laneCode+"/"+appCode, "failed", routing.Note)
+		s.persistAsyncLocked()
+		return nil, fmt.Errorf("真实 K8s 泳道部署失败: %w", deployErr)
+	}
+	s.recordAuditLocked(actorName, actorRole, "deploy_swimlane", fmt.Sprintf("swimlane/%s/%s", laneCode, app.Code), "allowed", fmt.Sprintf("向泳道「%s」部署增量实例 %s（镜像 %s，realK8s=%v）", lane.Name, workloadName, image, liveK8s))
 	s.persistAsyncLocked()
 
 	cp := *current
@@ -659,6 +673,11 @@ func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 	defer s.endLaneOperation(laneCode)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return s.cleanSwimlane(ctx, snapshot, actorName, actorRole, "delete_swimlane")
+}
+
+func (s *KubeDockService) cleanSwimlane(ctx context.Context, snapshot Swimlane, actorName string, actorRole Role, action string) error {
+	laneCode := snapshot.Code
 	for _, svc := range snapshot.Services {
 		if !svc.LiveK8s {
 			continue
@@ -669,7 +688,7 @@ func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 		if err != nil {
 			return err
 		}
-		if err := k8s.DeleteWorkload(ctx, svc.Namespace, svc.WorkloadName); err != nil {
+		if err := k8s.DeleteSwimlaneWorkload(ctx, svc.Namespace, svc.WorkloadName); err != nil {
 			return fmt.Errorf("清理泳道实例 %s 失败: %w", svc.WorkloadName, err)
 		}
 	}
@@ -678,7 +697,7 @@ func (s *KubeDockService) DeleteSwimlane(actor, laneCode string) error {
 	for i, lane := range s.swimlanes {
 		if lane.Code == laneCode && lane.ID == snapshot.ID {
 			s.swimlanes = append(s.swimlanes[:i], s.swimlanes[i+1:]...)
-			s.recordAuditLocked(actorName, actorRole, "delete_swimlane", "swimlane/"+laneCode, "allowed", fmt.Sprintf("销毁特性泳道「%s (%s)」，回收 %d 个增量服务实例", lane.Name, laneCode, len(lane.Services)))
+			s.recordAuditLocked(actorName, actorRole, action, "swimlane/"+laneCode, "allowed", fmt.Sprintf("清理特性泳道「%s (%s)」，回收 %d 个增量服务实例", lane.Name, laneCode, len(lane.Services)))
 			s.persistAsyncLocked()
 			return nil
 		}
