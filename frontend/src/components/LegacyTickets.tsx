@@ -1,5 +1,7 @@
 "use client";
 
+import { matchesSearch } from "@/lib/workspace";
+import { Select, fieldClass, secondaryClass } from "@/components/WorkspaceData";
 import ChangeRequestCard from "@/components/ChangeRequestCard";
 import { apiFetch, rbacRequest } from "@/lib/api";
 
@@ -26,7 +28,9 @@ export default function ApprovalsCenterPage() {
   const [changes, setChanges] = useState<ChangeRequest[]>([]);
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
   const [filter, setFilter] = useState<"all" | "changes" | "releases">("all");
-  const [pendingOnly, setPendingOnly] = useState(false);
+  const [scope, setScope] = useState("pending_mine");
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
   const [now, setNow] = useState(Date.now);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -50,7 +54,7 @@ export default function ApprovalsCenterPage() {
   }, []);
   useEffect(() => {
     void loadApprovals();
-  }, [loadApprovals]);
+  }, [loadApprovals, currentUser?.username]);
   useEffect(() => {
     const future = changes
       .filter((c) => ["pending", "blocked_freeze"].includes(c.status))
@@ -80,7 +84,7 @@ export default function ApprovalsCenterPage() {
     !(
       a.policy.forbid_self_approve && [currentUser.display_name, currentUser.username].includes(a.initiator)
     ) &&
-    !(a.approved_by || []).includes(currentUser.display_name);
+    !(a.approved_by || []).some(name => [currentUser.display_name, currentUser.username].includes(name));
 
   const handleDecide = async (item: ApprovalItem, approved: boolean) => {
     setBusyId(item.id);
@@ -117,22 +121,25 @@ export default function ApprovalsCenterPage() {
     }
   };
 
-  const visible = filter === "changes" ? [] : approvals.filter((a) => !pendingOnly || a.status === "pending");
-  const visibleChanges =
-    filter === "releases"
-      ? []
-      : changes.filter((c) => !pendingOnly || (c.status === "pending" && Date.parse(c.expires_at) > now));
-  const tabs = [
-    ["all", "全部工单", changes.length + approvals.length],
-    ["changes", "线上变更审批", changes.length],
-    ["releases", "生产发布审批", approvals.length],
-  ] as const;
+  const identities = [currentUser?.username, currentUser?.display_name];
+  const visible = filter === "changes" ? [] : approvals.filter(item =>
+    (!status || item.status === status) && matchesSearch(search, item.app_name, item.app_code, item.initiator, item.id) &&
+    (scope === "all" || (scope === "created_by_me" ? identities.includes(item.initiator)
+      : item.status === "pending" && canSign(item))));
+  const visibleChanges = filter === "releases" ? [] : changes.filter(item =>
+    (!status || item.status === status) && matchesSearch(search, item.app_code, item.requester, item.reason, String(item.id)) &&
+    (scope === "all" || (scope === "created_by_me" ? currentUser?.id === item.requester_id
+      : !!currentUser && item.status === "pending" && Date.parse(item.expires_at) > now &&
+        hasPermission("change:approve") && item.candidate_ids.includes(currentUser.id) &&
+        !(item.policy.forbid_self_approve && item.requester_id === currentUser.id) &&
+        !item.votes.some(vote => vote.voter_id === currentUser.id))));
+  const tabs = [["all", "全部类型"], ["changes", "K8s 变更"], ["releases", "发布审批"]] as const;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-white">审批中心</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">统一工单池</h1>
           <p className="mt-1 text-xs text-slate-400">
             集中处理线上变更与生产发布，查看审批进度和实际执行结果。
           </p>
@@ -176,27 +183,17 @@ export default function ApprovalsCenterPage() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        {tabs.map(([key, label, count]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={filter === key}
-            onClick={() => setFilter(key)}
-            className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${filter === key ? "bg-sky-500 text-white" : "border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"}`}
-          >
-            {label} ({count})
-          </button>
-        ))}
-        <label className="ml-auto flex items-center gap-2 text-xs text-slate-300">
-          <input
-            type="checkbox"
-            className="accent-sky-500"
-            checked={pendingOnly}
-            onChange={(e) => setPendingOnly(e.target.checked)}
-          />
-          仅看待审批
-        </label>
+      <div className="flex flex-wrap gap-2" aria-label="工单范围">
+        {[["pending_mine", "待我审批"], ["created_by_me", "我发起的"], ["all", "全部工单"]].map(([key, label]) =>
+          <button key={key} className={secondaryClass + (scope === key ? " bg-sky-500/20 text-sky-300" : "")}
+            aria-pressed={scope === key} onClick={() => setScope(key)}>{label}</button>)}
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <Select label="工单类型" value={filter} onChange={value => setFilter(value as typeof filter)}
+          options={tabs.map(([key, label]) => [key, label])} />
+        <Select label="状态" value={status} onChange={setStatus}
+          options={[["", "全部状态"], ["pending", "待审批"], ["approved", "已通过"], ["rejected", "已拒绝"], ["blocked_freeze", "封网挂起"], ["failed", "执行失败"]]} />
+        <label className="text-xs text-slate-400">搜索工单<input className={fieldClass} value={search} onChange={e => setSearch(e.target.value)} /></label>
         <button
           onClick={() => {
             void loadApprovals();
@@ -230,7 +227,7 @@ export default function ApprovalsCenterPage() {
               now={now}
               cluster={clusters.find((k) => k.id === c.cluster_id)?.name}
               onUpdated={(result) => {
-                setPendingOnly(false);
+                setScope("all");
                 setChanges((items) => items.map((item) => (item.id === result.id ? result : item)));
               }}
             />

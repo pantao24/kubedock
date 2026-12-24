@@ -1,12 +1,9 @@
 "use client";
 
-import ApprovalPoliciesPanel from "@/components/ApprovalPoliciesPanel";
-import RolesGovernancePanel from "@/components/RolesGovernancePanel";
 import { apiFetch, rbacRequest } from "@/lib/api";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import {
   AlertCircle,
   AlertTriangle,
@@ -43,24 +40,13 @@ import {
 } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
 
-const TABS = [
-  { id: "teams", label: "部门与团队", icon: Building2 },
-  { id: "projects", label: "项目与业务线", icon: FolderKanban },
-  { id: "members", label: "成员与交接 (RBAC)", icon: Users },
-  { id: "approval-policies", label: "审批策略", icon: ClipboardCheck },
-  { id: "roles", label: "角色与权限", icon: KeyRound },
-  { id: "audit", label: "孤儿巡检与封网审计", icon: FileSearch },
-];
-
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   active: { label: "在职", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
   departed: { label: "已离职", cls: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
   transferred: { label: "已转组", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" },
 };
 
-export default function GovernanceSectionPage() {
-  const params = useParams<{ section: string }>();
-  const section = params?.section || "teams";
+export default function GovernancePanel({ section }: { section: "teams" | "projects" | "members" | "orphans" | "audit" }) {
   const { currentUser, roles, hasPermission, refreshRoles, freeze, actorHeaders, refreshGovernance } = useGovernance();
   const assignRoles = hasPermission("role:assign");
   const manageMembers = hasPermission("member:manage");
@@ -77,6 +63,7 @@ export default function GovernanceSectionPage() {
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [orphans, setOrphans] = useState<OrphanServiceItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [auditSearch, setAuditSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [showMergeForm, setShowMergeForm] = useState(false);
   const [showSplitForm, setShowSplitForm] = useState(false);
@@ -135,19 +122,21 @@ export default function GovernanceSectionPage() {
   const [claimTargets, setClaimTargets] = useState<Record<string, string>>({});
 
   // Freeze reason
-  const [freezeReason, setFreezeReason] = useState(
-    "双11大促核心保障封网：禁止常规生产发布，仅放行紧急回滚"
-  );
-
   const loadData = useCallback(async () => {
     try {
-      const [tRes, appsRes, pRes, mRes, oRes, aRes] = await Promise.all([
+      if (section === "audit") {
+        const response = await apiFetch(`${API_BASE}/audit-logs`);
+        if (!response.ok) throw new Error("无法加载安全审计日志。");
+        const data = await response.json();
+        setAuditLogs(data.logs || []);
+        return;
+      }
+      const [tRes, appsRes, pRes, mRes, oRes] = await Promise.all([
         apiFetch(`${API_BASE}/teams`).then((r) => r.json()),
         apiFetch(`${API_BASE}/apps`).then((r) => r.json()),
         apiFetch(`${API_BASE}/projects`).then((r) => r.json()),
         apiFetch(`${API_BASE}/members`).then((r) => r.json()),
         apiFetch(`${API_BASE}/governance/orphans`).then((r) => r.json()),
-        apiFetch(`${API_BASE}/audit-logs`).then((r) => r.json()),
       ]);
       const loadedTeams: Team[] = tRes.teams || [];
       const loadedApps: AppSummary[] = appsRes.apps || [];
@@ -158,7 +147,6 @@ export default function GovernanceSectionPage() {
       setProjects(pRes.projects || []);
       setMembers(loadedMembers);
       setOrphans(loadedOrphans);
-      setAuditLogs(aRes.logs || []);
 
       if (loadedTeams.length >= 2) {
         setMergeSourceId((prev) => prev || loadedTeams[loadedTeams.length - 1].id);
@@ -183,10 +171,10 @@ export default function GovernanceSectionPage() {
     } catch {
       // ignore
     }
-  }, []);
+  }, [section]);
 
   useEffect(() => {
-    if (section !== "roles" && section !== "approval-policies") void loadData();
+    void loadData();
     if (section === "members") {
       void refreshRoles().catch(() => setFeedback({type: "err", text: "无法加载角色列表，请刷新重试。"}));
     }
@@ -541,41 +529,14 @@ export default function GovernanceSectionPage() {
     }
   };
 
-  const handleToggleFreeze = async (enable: boolean) => {
-    setFeedback(null);
-    const res = await apiFetch(`${API_BASE}/governance/freeze`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json", ...actorHeaders() },
-      body: JSON.stringify({
-        enabled: enable,
-        reason: enable ? freezeReason : "封网窗口已解除，恢复正常生产审批发布",
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setFeedback({ type: "err", text: data.error || "操作被拒绝" });
-    } else {
-      setFeedback({
-        type: "ok",
-        text: enable
-          ? "已开启全局生产封网！所有常规生产发布审批将被自动拦截（紧急回滚仍放行）。"
-          : "已解除全局生产封网，恢复常态化生产审批流程。",
-      });
-      await Promise.all([loadData(), refreshGovernance()]);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-white">
-            组织与发布治理中心
+            {{ teams: "部门与团队", projects: "项目管理", members: "用户与组", orphans: "无主资产认领", audit: "安全审计日志" }[section]}
           </h1>
-          <p className="mt-1 text-xs text-slate-400">
-            管理团队、项目与成员权限，跟踪服务归属和发布审计记录。
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -655,33 +616,6 @@ export default function GovernanceSectionPage() {
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex gap-1.5 overflow-x-auto border-b border-slate-800 pb-3">
-        {TABS.map((t) => {
-          const Icon = t.icon;
-          const active = section === t.id;
-          return (
-            <Link
-              key={t.id}
-              href={`/governance/${t.id}`}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
-                active
-                  ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
-                  : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-              {t.id === "audit" && orphans.length > 0 && (
-                <span className="rounded-full bg-rose-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                  {orphans.length}
-                </span>
-              )}
-            </Link>
-          );
-        })}
-      </div>
-
       {feedback && (
         <div role={feedback.type === "ok" ? "status" : "alert"}
           className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs ${
@@ -713,7 +647,7 @@ export default function GovernanceSectionPage() {
             </div>
             {orphans.length > 0 && (
               <Link
-                href="/governance/audit"
+                href="/cmdb/orphans"
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-rose-500/20 px-3 py-1.5 font-semibold text-rose-300 ring-1 ring-rose-500/40 hover:bg-rose-500/30"
               >
                 <AlertTriangle className="h-3.5 w-3.5" />
@@ -1329,13 +1263,13 @@ export default function GovernanceSectionPage() {
         </div>
       )}
 
-      {section === "approval-policies" && <ApprovalPoliciesPanel />}
-      {section === "roles" && <RolesGovernancePanel />}
+
+
 
       {/* ==================== TAB 3: MEMBERS, STATUS & HANDOVER ==================== */}
       {section === "members" && (
         <div className="space-y-5">
-          <Link href="/governance/roles" className="inline-flex items-center gap-2 text-xs text-sky-300 hover:underline">
+          <Link href="/admin/iam/roles" className="inline-flex items-center gap-2 text-xs text-sky-300 hover:underline">
             <KeyRound size={14} /> 查看 {roles.length} 个角色的权限明细
           </Link>
 
@@ -1607,7 +1541,7 @@ export default function GovernanceSectionPage() {
       )}
 
       {/* ==================== TAB 4: ORPHAN RADAR, GLOBAL FREEZE & AUDIT LOGS ==================== */}
-      {section === "audit" && (
+      {section === "orphans" && (
         <div className="space-y-5">
           {/* Orphan Service Radar Card */}
           <div
@@ -1643,7 +1577,7 @@ export default function GovernanceSectionPage() {
                 </p>
               </div>
               <Link
-                href="/governance/members"
+                href="/admin/iam/users"
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500/40 hover:text-white"
               >
                 前往成员页体验离职交接 →
@@ -1706,70 +1640,10 @@ export default function GovernanceSectionPage() {
             )}
           </div>
 
-          {/* Global Freeze Card */}
-          <div
-            className={`rounded-2xl border p-5 ${
-              freeze?.enabled
-                ? "border-rose-500/50 bg-rose-500/10"
-                : "border-slate-800 bg-[#0f1629]"
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  {freeze?.enabled ? (
-                    <Lock className="h-5 w-5 text-rose-400" />
-                  ) : (
-                    <Unlock className="h-5 w-5 text-emerald-400" />
-                  )}
-                  <h2 className="text-base font-semibold text-white">
-                    全局生产封网控制（大促 / 重大保障护栏）
-                  </h2>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      freeze?.enabled
-                        ? "bg-rose-500/20 text-rose-300"
-                        : "bg-emerald-500/15 text-emerald-300"
-                    }`}
-                  >
-                    {freeze?.enabled ? "封网生效中" : "正常开放"}
-                  </span>
-                </div>
-                <p className="mt-1.5 text-xs text-slate-400">
-                  开启封网后，全公司所有应用的常规生产审批与发布均会被自动拦下，但「一键紧急回滚」仍保持放行。仅平台管理员可操作。
-                </p>
-              </div>
-
-              {freeze?.enabled ? (
-                <button
-                  onClick={() => handleToggleFreeze(false)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-                >
-                  <Unlock className="h-4 w-4" />
-                  解除全局封网
-                </button>
-              ) : (
-                <button
-                  onClick={() => handleToggleFreeze(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/80 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
-                >
-                  <Lock className="h-4 w-4" />
-                  一键开启生产封网
-                </button>
-              )}
-            </div>
-            {!freeze?.enabled && (
-              <div className="mt-3">
-                <input
-                  value={freezeReason}
-                  onChange={(e) => setFreezeReason(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-                  placeholder="填写封网公告原因（将全站横幅展示给所有研发）"
-                />
-              </div>
-            )}
-          </div>
-
+        </div>
+      )}
+      {section === "audit" && (
+        <div>
           {/* Audit Logs */}
           <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
             <div className="mb-3 flex items-center justify-between">
@@ -1780,8 +1654,13 @@ export default function GovernanceSectionPage() {
                 记录所有团队更名/合并、离职交接、发布审批以及被安全护栏拦截的越权操作
               </span>
             </div>
+            <label className="mb-3 block text-xs text-slate-400">搜索审计日志
+              <input value={auditSearch} onChange={e => setAuditSearch(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-white" />
+            </label>
             <div className="divide-y divide-slate-800/80">
-              {auditLogs.map((log) => (
+              {auditLogs.filter(log => [log.actor, log.action, log.resource, log.detail].some(value =>
+                value.toLowerCase().includes(auditSearch.trim().toLowerCase()))).map((log) => (
                 <div
                   key={log.id}
                   className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs"
@@ -1810,7 +1689,7 @@ export default function GovernanceSectionPage() {
                     </div>
                     <p className="text-slate-400">{log.detail}</p>
                   </div>
-                  <span className="font-mono text-[11px] text-slate-500">#{log.id}</span>
+                  <span className="font-mono text-[11px] text-slate-500">#{log.id} · {new Date(log.created_at).toLocaleString("zh-CN")}</span>
                 </div>
               ))}
             </div>

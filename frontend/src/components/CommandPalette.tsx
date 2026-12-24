@@ -2,35 +2,15 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  Bell,
-  Box,
-  Building2,
-  CornerDownLeft,
-  FileSearch,
-  FolderKanban,
-  GitBranch,
-  GitFork,
-  History,
-  KeyRound,
-  Layers,
-  LayoutGrid,
-  Moon,
-  Package,
-  PlayCircle,
-  Plus,
-  Search,
-  Server,
-  ShieldCheck,
-  Sun,
-  Users,
-} from "lucide-react";
+import { Box, CornerDownLeft, LayoutGrid, Moon, Plus, Search, Sun } from "lucide-react";
 import { API_BASE, AppSummary } from "@/lib/types";
 import { useTheme } from "@/components/ThemeProvider";
 
+import { administration, workbench } from "@/lib/navigation";
+
 interface CommandItem {
   id: string;
-  group: "应用工作台" | "快捷操作" | "页面导航";
+  group: string;
   title: string;
   subtitle?: string;
   keywords: string;
@@ -41,11 +21,12 @@ interface CommandItem {
 
 interface Props {
   open: boolean;
+  canAdmin: boolean;
   onClose: () => void;
   onOpenCreateApp?: () => void;
 }
 
-export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props) {
+export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateApp }: Props) {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState("");
@@ -109,30 +90,19 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
       },
     ];
 
-    const navItems: CommandItem[] = [
-      { id: "nav:apps", group: "页面导航", title: "应用总览", subtitle: "/apps", keywords: "apps 应用 总览 列表", icon: LayoutGrid, action: () => go("/apps") },
-      { id: "nav:swimlanes", group: "页面导航", title: "特性泳道（并行开发）", subtitle: "/swimlanes", keywords: "swimlane lane 泳道 并行", icon: GitFork, action: () => go("/swimlanes") },
-      { id: "nav:approvals", group: "页面导航", title: "审批中心", subtitle: "/approvals", keywords: "approval 审批 会签 放行", icon: ShieldCheck, action: () => go("/approvals") },
-      { id: "nav:runs", group: "页面导航", title: "流水线记录", subtitle: "/runs", keywords: "runs pipeline 流水线 构建 日志", icon: PlayCircle, action: () => go("/runs") },
-      { id: "nav:releases", group: "页面导航", title: "发布与一键回滚", subtitle: "/releases", keywords: "releases rollback 发布 回滚 快照", icon: History, action: () => go("/releases") },
-      { id: "nav:teams", group: "页面导航", title: "部门与团队管理", subtitle: "/governance/teams", keywords: "teams department 部门 团队 小组 合并 拆分", icon: Building2, action: () => go("/governance/teams") },
-      { id: "nav:projects", group: "页面导航", title: "项目与业务线", subtitle: "/governance/projects", keywords: "projects 项目 业务线", icon: FolderKanban, action: () => go("/governance/projects") },
-      { id: "nav:members", group: "页面导航", title: "成员与交接 (RBAC)", subtitle: "/governance/members", keywords: "members rbac 成员 离职 交接 权限", icon: Users, action: () => go("/governance/members") },
-      { id: "nav:roles", group: "页面导航", title: "角色与权限", subtitle: "/governance/roles", keywords: "roles rbac 角色 权限", icon: KeyRound, action: () => go("/governance/roles") },
-      { id: "nav:audit", group: "页面导航", title: "孤儿巡检与封网审计", subtitle: "/governance/audit", keywords: "orphan freeze audit 孤儿 封网 审计", icon: FileSearch, action: () => go("/governance/audit") },
-      { id: "nav:envs", group: "页面导航", title: "标准环境目录 (SRE)", subtitle: "/settings/environments", keywords: "environments sre 标准 环境 目录 namespace", icon: Layers, action: () => go("/settings/environments") },
-      { id: "nav:clusters", group: "页面导航", title: "K8s 集群管理控制台", subtitle: "/clusters", keywords: "clusters k8s 集群 节点 pod namespace kubeconfig", icon: Server, action: () => go("/clusters") },
-      { id: "nav:registries", group: "页面导航", title: "镜像仓库管理 (OCI V2)", subtitle: "/settings/registries", keywords: "registries oci harbor ghcr acr 镜像 仓库", icon: Package, action: () => go("/settings/registries") },
-      { id: "nav:git", group: "页面导航", title: "Git 凭据与 Webhook", subtitle: "/settings/git", keywords: "git webhook github gitlab gitea 凭据", icon: GitBranch, action: () => go("/settings/git") },
-      { id: "nav:notify", group: "页面导航", title: "消息通知渠道", subtitle: "/settings/notifications", keywords: "notifications feishu dingtalk slack 通知 飞书 钉钉", icon: Bell, action: () => go("/settings/notifications") },
-    ];
+    const navItems: CommandItem[] = [...workbench, ...(canAdmin ? administration : [])].flatMap(
+      ({ label: group, items }) => items.map(({ href, label }) => ({
+        id: href, group, title: label, subtitle: href, keywords: group.toLowerCase(),
+        icon: LayoutGrid, action: () => go(href),
+      })),
+    );
 
     return [...appItems, ...quickItems.filter(item => item.id !== "action:create-app" || !!onOpenCreateApp), ...navItems];
-  }, [apps, onClose, onOpenCreateApp, router, theme, toggleTheme]);
+  }, [apps, canAdmin, onClose, onOpenCreateApp, router, theme, toggleTheme]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items.slice(0, 12);
+    if (!q) return items;
     return items.filter(
       (item) =>
         item.title.toLowerCase().includes(q) ||
@@ -170,7 +140,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
 
   if (!open) return null;
 
-  const groups: CommandItem["group"][] = ["应用工作台", "快捷操作", "页面导航"];
+  const groups: CommandItem["group"][] = [...new Set(filtered.map(({ group }) => group))];
 
   return (
     <div

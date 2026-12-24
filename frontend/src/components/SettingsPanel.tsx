@@ -42,9 +42,7 @@ const TABS = [
   { id: "notifications", label: "消息通知渠道", icon: Bell },
 ];
 
-export default function SettingsSectionPage() {
-  const params = useParams<{ section: string }>();
-  const section = params?.section || "environments";
+export default function SettingsPanel({ section }: { section: string }) {
   const { actorHeaders, currentUser, demoAuthEnabled } = useGovernance();
 
   const [envCatalog, setEnvCatalog] = useState<EnvironmentTemplate[]>([]);
@@ -104,23 +102,28 @@ export default function SettingsSectionPage() {
   const [nWebhook, setNWebhook] = useState("https://oapi.dingtalk.com/robot/send?access_token=demo");
 
   const loadAll = useCallback(async () => {
+    const read = async (path: string) => {
+      const response = await apiFetch(`${API_BASE}/${path}`);
+      if (!response.ok) throw new Error(`配置加载失败（HTTP ${response.status}）`);
+      return response.json();
+    };
     try {
-      const [eRes, cRes, rRes, gRes, nRes] = await Promise.all([
-        apiFetch(`${API_BASE}/environments/catalog`).then((r) => r.json()),
-        apiFetch(`${API_BASE}/clusters`).then((r) => r.json()),
-        apiFetch(`${API_BASE}/registries`).then((r) => r.json()),
-        apiFetch(`${API_BASE}/git-credentials`).then((r) => r.json()),
-        apiFetch(`${API_BASE}/notifications`).then((r) => r.json()),
-      ]);
-      setEnvCatalog(eRes.environments || []);
-      setClusters(cRes.clusters || []);
-      setRegistries(rRes.registries || []);
-      setGitCreds(gRes.credentials || []);
-      setNotifications(nRes.channels || []);
-    } catch {
-      // ignore
+      switch (section) {
+        case "environments": {
+          const [catalog, inventory] = await Promise.all([read("environments/catalog"), read("clusters")]);
+          setEnvCatalog(catalog.environments || []);
+          setClusters(inventory.clusters || []);
+          break;
+        }
+        case "clusters": setClusters((await read("clusters")).clusters || []); break;
+        case "registries": setRegistries((await read("registries")).registries || []); break;
+        case "git": setGitCreds((await read("git-credentials")).credentials || []); break;
+        case "notifications": setNotifications((await read("notifications")).channels || []); break;
+      }
+    } catch (error) {
+      setErrorBanner((error as Error).message);
     }
-  }, []);
+  }, [section]);
 
   useEffect(() => {
     loadAll();
@@ -295,10 +298,7 @@ export default function SettingsSectionPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-white">基础设施与平台设置</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            平台管理员可维护集群、镜像仓库、Git 凭据与通知渠道。仓库密码与通知地址以密文保存到数据库快照。
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">{TABS.find(({ id }) => id === section)?.label}</h1>
         </div>
         <button
           onClick={() => setShowForm((v) => !v)}
@@ -315,28 +315,6 @@ export default function SettingsSectionPage() {
             ? "添加 Git 凭据"
             : "添加通知机器人"}
         </button>
-      </div>
-
-      {/* Section Tabs */}
-      <div className="flex gap-1.5 overflow-x-auto border-b border-slate-800 pb-3">
-        {TABS.map((t) => {
-          const Icon = t.icon;
-          const active = section === t.id;
-          return (
-            <Link
-              key={t.id}
-              href={`/settings/${t.id}`}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
-                active
-                  ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
-                  : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {t.label}
-            </Link>
-          );
-        })}
       </div>
 
       {/* Connectivity Test Result Banner */}

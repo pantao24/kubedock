@@ -11,6 +11,8 @@ import {
   type PermissionItem,
   type RoleDefinition,
 } from "@/lib/types";
+import { useWorkspaceData } from "./WorkspaceData";
+import type { IAMBinding } from "@/lib/iam";
 import { useGovernance } from "./UserContext";
 import { fieldClass, primaryClass, RbacDialog, secondaryClass } from "./RbacDialog";
 
@@ -55,6 +57,7 @@ const blank: RoleInput = { name: "", code: "", description: "", rules: {}, prod_
 
 export default function RolesGovernancePanel() {
   const { currentUser, roles, refreshRoles, hasPermission } = useGovernance();
+  const bindings = useWorkspaceData<{ bindings: IAMBinding[] }>("iam/bindings");
   const manage = hasPermission("role:define");
   const [catalog, setCatalog] = useState<PermissionItem[]>([]);
   const [mode, setMode] = useState<EditMode | null>(null);
@@ -217,6 +220,8 @@ export default function RolesGovernancePanel() {
       <div className="grid gap-4 xl:grid-cols-2">
         {!!catalog.length &&
           roles.map((role) => {
+            const boundCount = new Set(bindings.data?.bindings?.filter(binding => binding.role_id === role.code)
+              .map(binding => binding.subject_type + ":" + binding.subject_id)).size;
             const meta = getRoleMeta(role.code, roles);
             const view = !manage || role.code === "platform_admin" || currentUser?.role === role.code;
             return (
@@ -238,6 +243,7 @@ export default function RolesGovernancePanel() {
                       </span>
                     </div>
                     <code className="break-all text-[11px] text-slate-400">{role.code}</code>
+                    <span className="ml-2 text-xs text-slate-400">已绑定主体 {bindings.data ? boundCount : "—"}</span>
                     {role.all_namespaces && <span className="ml-2 text-[11px] text-sky-300">全部命名空间</span>}
                   </div>
                 </div>

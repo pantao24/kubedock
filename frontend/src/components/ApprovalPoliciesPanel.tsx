@@ -60,6 +60,7 @@ function inputOf(rule: ApprovalPolicyRule): PolicyInput {
 export default function ApprovalPoliciesPanel() {
   const { hasPermission } = useGovernance();
   const manage = hasPermission("approval_policy:manage");
+  const [endpoint, setEndpoint] = useState("itsm/policies");
   const [policies, setPolicies] = useState<ApprovalPolicyRule[] | null>(null);
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [draft, setDraft] = useState<PolicyInput | null>(null);
@@ -72,7 +73,15 @@ export default function ApprovalPoliciesPanel() {
     setError("");
     try {
       const [resp, people] = await Promise.all([
-        apiFetch(API_BASE + "/approval-policies", { cache: "no-store" }),
+        (async () => {
+          const response = await apiFetch(API_BASE + "/itsm/policies", { cache: "no-store" });
+          if (![404, 405, 501].includes(response.status)) {
+            setEndpoint("itsm/policies");
+            return response;
+          }
+          setEndpoint("approval-policies");
+          return apiFetch(API_BASE + "/approval-policies", { cache: "no-store" });
+        })(),
         rbacRequest<{ members: TeamMember[] }>("members"),
       ]);
       if (resp.status === 403) {
@@ -117,7 +126,7 @@ export default function ApprovalPoliciesPanel() {
     setBusy(true);
     try {
       await rbacRequest(
-        policyID ? "approval-policies/" + policyID : "approval-policies",
+        policyID ? endpoint + "/" + policyID : endpoint,
         !input ? "DELETE" : policyID ? "PUT" : "POST",
         input ? { ...input, name: input.name.trim(), description: input.description.trim() } : undefined,
       );

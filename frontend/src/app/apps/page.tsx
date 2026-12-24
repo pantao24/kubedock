@@ -180,7 +180,7 @@ export default function AppsOverviewPage() {
             检测到 {orphanCount} 个服务的原主负责人已离职/转组（孤儿服务），其生产发布已自动拦截，请尽快认领！
           </span>
           <Link
-            href="/governance/audit"
+            href="/cmdb/orphans"
             className="rounded-lg bg-rose-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-400"
           >
             前往孤儿雷达一键认领 →
@@ -197,7 +197,7 @@ export default function AppsOverviewPage() {
           </div>
         </div>
         <Link
-          href="/approvals"
+          href="/itsm/tickets"
           className="rounded-xl border border-slate-800 bg-[#0f1629] px-4 py-3 transition hover:border-amber-500/40"
         >
           <div className="text-[11px] text-slate-400">待审批发布单</div>

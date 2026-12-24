@@ -158,7 +158,7 @@ export default function EnableEnvModal({ open, app, onClose, onEnabled }: Props)
 
         <div className="flex items-center justify-between border-t border-slate-800 px-6 py-3.5 text-xs">
           <Link
-            href="/settings/environments"
+            href="/infra/environments"
             onClick={onClose}
             className="text-sky-400 hover:underline"
           >

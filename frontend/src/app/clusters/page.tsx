@@ -213,7 +213,7 @@ export default function ClustersPage() {
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-semibold text-white">{envCatalog.length}</span>
-            <Link href="/settings/environments" className="text-xs text-sky-400 hover:underline">
+            <Link href="/infra/environments" className="text-xs text-sky-400 hover:underline">
               管理环境目录 →
             </Link>
           </div>
