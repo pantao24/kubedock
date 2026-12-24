@@ -104,14 +104,7 @@ export default function ReleaseDetailPage() {
     <div className="space-y-6">
       {rollbackError && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-300">{rollbackError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          <Link href="/releases" className="inline-flex items-center gap-1 hover:text-sky-300">
-            <ArrowLeft className="h-3.5 w-3.5" />
-            发布与回滚
-          </Link>
-          <span>/</span>
-          <span className="font-mono text-white">Release #{detail.id}</span>
-        </div>
+        <h1 className="text-lg font-semibold text-white">发布单 #{detail.id}</h1>
 
         <button
           onClick={handleRollback}

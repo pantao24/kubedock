@@ -1,6 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatCores, formatBytes, pct, formatAge } from "@/lib/format";
+
+import LogViewer from "@/components/ui/LogViewer";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -9,7 +12,6 @@ import {
   Check,
   Clock,
   Copy,
-  Download,
   Edit3,
   FileCode2,
   Globe,
@@ -27,7 +29,6 @@ import {
   RotateCcw,
   Save,
   ScrollText,
-  Search,
   Server,
   ShieldCheck,
   Terminal,
@@ -42,6 +43,10 @@ import {
   API_BASE,
   ClusterConfigMapInfo,
   ClusterPermissionSummary,
+  ClusterStatefulSetInfo,
+  ClusterDaemonSetInfo,
+  ClusterJobInfo,
+  ClusterCronJobInfo,
   ClusterDeploymentInfo,
   ClusterEventInfo,
   ClusterIngressInfo,
@@ -54,6 +59,10 @@ import {
 
 export type InspectedTarget =
   | { kind: "Node"; data: ClusterNodeInfo }
+  | { kind: "StatefulSet"; data: ClusterStatefulSetInfo }
+  | { kind: "DaemonSet"; data: ClusterDaemonSetInfo }
+  | { kind: "Job"; data: ClusterJobInfo }
+  | { kind: "CronJob"; data: ClusterCronJobInfo }
   | { kind: "Deployment"; data: ClusterDeploymentInfo }
   | { kind: "Pod"; data: ClusterPodInfo }
   | { kind: "Service"; data: ClusterServiceInfo }
@@ -73,36 +82,6 @@ interface Props {
   onRestartDeployment: (dep: ClusterDeploymentInfo) => void;
   onDeletePod: (pod: ClusterPodInfo) => void;
   onResourceMutated: (message: string, closeDrawer?: boolean) => void;
-}
-
-function formatCores(millis: number): string {
-  if (!millis) return "0m";
-  if (millis < 1000) return `${millis}m`;
-  return `${(millis / 1000).toFixed(2).replace(/\.?0+$/, "")} Core`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return "0 Mi";
-  const gi = bytes / (1024 * 1024 * 1024);
-  if (gi >= 1) return `${gi.toFixed(2).replace(/\.?0+$/, "")} Gi`;
-  const mi = bytes / (1024 * 1024);
-  return `${Math.round(mi)} Mi`;
-}
-
-function pct(used: number, total: number): number {
-  if (!total || total <= 0) return 0;
-  return Math.min(100, Math.round((used / total) * 100));
-}
-
-function formatAge(iso?: string): string {
-  if (!iso) return "—";
-  const ts = new Date(iso).getTime();
-  if (Number.isNaN(ts) || ts <= 0) return "—";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return `${diffSec}s`;
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
-  return `${Math.floor(diffSec / 86400)}d`;
 }
 
 export default function ClusterInspectorDrawer({
@@ -151,14 +130,10 @@ export default function ClusterInspectorDrawer({
   const [tail, setTail] = useState(200);
   const [followLogs, setFollowLogs] = useState(true);
   const [previousLogs, setPreviousLogs] = useState(false);
-  const [showTimestamps, setShowTimestamps] = useState(false);
-  const [autoScrollLogs, setAutoScrollLogs] = useState(true);
-  const [logFilter, setLogFilter] = useState("");
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logStreamState, setLogStreamState] = useState<"idle" | "streaming" | "eof" | "error">("idle");
   const [logError, setLogError] = useState("");
   const [logReconnectKey, setLogReconnectKey] = useState(0);
-  const logViewportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!target) return;
@@ -175,7 +150,6 @@ export default function ClusterInspectorDrawer({
     setLogLines([]);
     setLogError("");
     setLogStreamState("idle");
-    setLogFilter("");
     setPreviousLogs(false);
     setFollowLogs(target.kind === "Pod" ? target.data.phase === "Running" : false);
     if (target.kind === "Pod") {
@@ -298,7 +272,7 @@ export default function ClusterInspectorDrawer({
       tail: String(tail),
       follow: followLogs && !previousLogs ? "true" : "false",
       previous: previousLogs ? "true" : "false",
-      timestamps: showTimestamps ? "true" : "false",
+      timestamps: "true",
     });
     if (cName) q.set("container", cName);
 
@@ -400,36 +374,8 @@ export default function ClusterInspectorDrawer({
     tail,
     followLogs,
     previousLogs,
-    showTimestamps,
     logReconnectKey,
   ]);
-
-  // Auto-scroll to bottom when new live log lines arrive
-  useEffect(() => {
-    if (!autoScrollLogs || activeTab !== "logs") return;
-    const el = logViewportRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [logLines, autoScrollLogs, activeTab]);
-
-  const filteredLogLines = useMemo(() => {
-    const q = logFilter.trim().toLowerCase();
-    if (!q) return logLines;
-    return logLines.filter((line) => line.toLowerCase().includes(q));
-  }, [logLines, logFilter]);
-
-  const handleDownloadLogs = () => {
-    if (!target || target.kind !== "Pod") return;
-    const content = filteredLogLines.join("\n");
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${target.data.namespace}-${target.data.name}-${container || "pod"}.log`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
 
   if (!target) return null;
 
@@ -1495,18 +1441,7 @@ export default function ClusterInspectorDrawer({
                     )}
                     {followLogs && !previousLogs ? "实时跟踪" : "已暂停"}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowTimestamps((v) => !v)}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
-                      showTimestamps
-                        ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
-                        : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    <Clock className="h-3 w-3" />
-                    时间戳
-                  </button>
+
                   <button
                     type="button"
                     onClick={() => setPreviousLogs((v) => !v)}
@@ -1536,42 +1471,7 @@ export default function ClusterInspectorDrawer({
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadLogs}
-                    disabled={filteredLogLines.length === 0}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                    title="下载 .log 文件"
-                  >
-                    <Download className="h-3 w-3" />
-                    下载
-                  </button>
                 </div>
-              </div>
-
-              {/* Row 2: Search & auto-scroll */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[180px] flex-1">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-                  <input
-                    value={logFilter}
-                    onChange={(e) => setLogFilter(e.target.value)}
-                    placeholder="过滤并高亮日志关键词（如 ERROR / panic / 500）..."
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
-                  />
-                </div>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={autoScrollLogs}
-                    onChange={(e) => setAutoScrollLogs(e.target.checked)}
-                    className="rounded border-slate-700"
-                  />
-                  自动滚底
-                </label>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {filteredLogLines.length} / {logLines.length} 行
-                </span>
               </div>
 
               {logError && (
@@ -1580,55 +1480,9 @@ export default function ClusterInspectorDrawer({
                 </div>
               )}
 
-              {/* Streaming Log Viewport */}
-              <div
-                ref={logViewportRef}
-                className="min-h-[380px] flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-3.5 font-mono text-[11px] leading-5 text-emerald-200"
-              >
-                {filteredLogLines.length === 0 ? (
-                  <div className="text-slate-500">
-                    {logStreamState === "streaming"
-                      ? "已建立 SSE 实时日志流，等待容器输出..."
-                      : logFilter
-                      ? "(当前过滤词无匹配日志行)"
-                      : "(该容器暂无日志输出)"}
-                  </div>
-                ) : (
-                  filteredLogLines.map((line, idx) => {
-                    const q = logFilter.trim();
-                    if (!q) {
-                      return (
-                        <div key={idx} className="whitespace-pre-wrap break-all hover:bg-slate-800/40">
-                          <span className="mr-3 inline-block w-8 select-none text-right text-[10px] text-slate-600">
-                            {idx + 1}
-                          </span>
-                          {line}
-                        </div>
-                      );
-                    }
-                    const lower = line.toLowerCase();
-                    const pos = lower.indexOf(q.toLowerCase());
-                    return (
-                      <div key={idx} className="whitespace-pre-wrap break-all hover:bg-slate-800/40">
-                        <span className="mr-3 inline-block w-8 select-none text-right text-[10px] text-slate-600">
-                          {idx + 1}
-                        </span>
-                        {pos >= 0 ? (
-                          <>
-                            {line.slice(0, pos)}
-                            <mark className="rounded bg-amber-400/30 px-0.5 text-amber-200">
-                              {line.slice(pos, pos + q.length)}
-                            </mark>
-                            {line.slice(pos + q.length)}
-                          </>
-                        ) : (
-                          line
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+              <LogViewer key={`${target.data.namespace}/${target.data.name}/${container}`}
+                lines={logLines} filename={`${target.data.namespace}-${target.data.name}-${container || "pod"}.log`}
+                empty={logStreamState === "streaming" ? "已连接日志流，等待容器输出…" : "容器暂无日志输出"} />
             </div>
           )}
 

@@ -1,4 +1,6 @@
 "use client";
+
+import { useUnsavedChanges } from "@/lib/useUnsavedChanges";
 import { useToast } from "@/components/ui/ToastProvider";
 
 import { apiFetch, responseError } from "@/lib/api";
@@ -22,11 +24,12 @@ import {
 } from "@/lib/types";
 
 interface Props {
+  onDirtyChange?: (dirty: boolean) => void;
   app: AppSummary;
   onSaved: (updated: AppSummary) => void;
 }
 
-export default function DockerfileStudio({ app, onSaved }: Props) {
+export default function DockerfileStudio({ app, onSaved, onDirtyChange }: Props) {
   const [stacks, setStacks] = useState<StackTemplateMeta[]>([]);
   const [cfg, setCfg] = useState<DockerfileConfig>(app.dockerfile);
   const [rendered, setRendered] = useState<RenderedDockerfile | null>(null);
@@ -34,6 +37,9 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const toast = useToast();
   const [saveError, setSaveError] = useState("");
+
+  const isDirty = JSON.stringify(cfg) !== JSON.stringify(app.dockerfile);
+  useUnsavedChanges(isDirty, onDirtyChange);
 
   useEffect(() => {
     setCfg(app.dockerfile);
@@ -155,6 +161,8 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
         <p role="alert" className="kd-tone-error kd-tinted rounded-lg border p-3 text-sm">{saveError}</p>
       )}
 
+      {isDirty && <p role="status" className="text-xs text-amber-300">有未保存的修改</p>}
+
       {cfg.mode === "repo" ? (
         <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-6">
           <label className="mb-2 block text-sm font-medium text-white">
@@ -248,7 +256,7 @@ export default function DockerfileStudio({ app, onSaved }: Props) {
           </div>
 
           {/* Right Live Preview */}
-          <div className="flex flex-col rounded-2xl border border-slate-800 bg-[#0f1629] p-5 lg:col-span-7">
+          <div className="flex min-w-0 flex-col self-start rounded-2xl border border-slate-800 bg-[#0f1629] p-5 max-h-[72vh] overflow-auto lg:sticky lg:top-16 lg:col-span-7">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <FileCode2 className="h-4 w-4 text-emerald-400" />

@@ -164,18 +164,18 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   const [activeEnvTab, setActiveEnvTab] = useState<string>("dev");
 
   // Step 1: Ownership & Repo
-  const [name, setName] = useState("用户中心服务");
-  const [code, setCode] = useState("user-center");
-  const [projectCode, setProjectCode] = useState("trade-center");
-  const [primaryTeamId, setPrimaryTeamId] = useState("team-trade");
+  const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [projectCode, setProjectCode] = useState("");
+  const [primaryTeamId, setPrimaryTeamId] = useState("");
   const [collabTeamIds, setCollabTeamIds] = useState<string[]>([]);
-  const [primaryOwner, setPrimaryOwner] = useState("李敏");
-  const [backupOwner, setBackupOwner] = useState("张伟");
+  const [primaryOwner, setPrimaryOwner] = useState("");
+  const [backupOwner, setBackupOwner] = useState("");
   const [tier, setTier] = useState("P1");
-  const [repoURL, setRepoURL] = useState("https://github.com/acme/user-center.git");
+  const [repoURL, setRepoURL] = useState("");
   const [defaultBranch, setDefaultBranch] = useState("main");
   const [registryType, setRegistryType] = useState(REGISTRY_OPTIONS[0].value);
-  const [imageRepo, setImageRepo] = useState("localhost:5001/user-center");
+  const [imageRepo, setImageRepo] = useState("");
 
   // Step 2: Dockerfile
   const [dfConfig, setDfConfig] = useState<DockerfileConfig>({
@@ -218,7 +218,10 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     apiFetch(`${API_BASE}/projects`)
       .then((r) => r.json())
       .then((d) => {
-        if (d.projects?.length) setProjects(d.projects);
+        if (d.projects?.length) {
+          setProjects(d.projects);
+          setProjectCode((prev) => prev || d.projects[0].code);
+        }
       })
       .catch(() => {});
     apiFetch(`${API_BASE}/environments/catalog`)
@@ -366,11 +369,22 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
     }
   };
 
+  const goToStep = (next: 1 | 2 | 3 | 4) => {
+    if (next > 1 && (!name.trim() || !code.trim() || !repoURL.trim())) {
+      setError("请填写应用名称、应用标识和 Git 仓库地址。");
+      return;
+    }
+    setError("");
+    setStep(next);
+  };
+
   const handleSubmit = async () => {
     setSubmitting(true);
     setError("");
     try {
-      const owners = [primaryOwner, backupOwner].filter(
+      const owner = primaryOwner || members.find((m) => m.team_id === primaryTeamId && (m.status || "active") === "active")?.display_name
+        || members.find((m) => (m.status || "active") === "active")?.display_name || "";
+      const owners = [owner, backupOwner].filter(
         (v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx
       );
       const selectedEnvConfigs: Record<string, EnvResourceDraft> = {};
@@ -385,15 +399,15 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code,
-          name,
+          name: name.trim(),
           project_code: projectCode,
           primary_team_id: primaryTeamId,
           collab_team_ids: collabTeamIds.filter((id) => id !== primaryTeamId),
-          primary_owner: primaryOwner,
+          primary_owner: owner,
           backup_owner: backupOwner,
           tier,
           owners,
-          repo_url: repoURL,
+          repo_url: repoURL.trim(),
           default_branch: defaultBranch,
           image_repository: imageRepo,
           registry_type: registryType,
@@ -471,7 +485,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           ].map((s) => (
             <button
               key={s.num}
-              onClick={() => setStep(s.num as 1 | 2 | 3 | 4)}
+              onClick={() => goToStep(s.num as 1 | 2 | 3 | 4)}
               className={`flex items-center gap-2 rounded-lg px-3 py-1.5 font-medium transition ${
                 step === s.num
                   ? "bg-sky-500/15 text-sky-300"
@@ -510,7 +524,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                  placeholder="例如：支付网关服务"
+                  placeholder="例如：用户中心服务"
                 />
               </div>
               <div>
@@ -524,131 +538,13 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                   placeholder="例如：payment-gateway"
                 />
               </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  所属业务线 / 项目空间
-                </label>
-                <select
-                  value={projectCode}
-                  onChange={(e) => setProjectCode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                >
-                  {projects.map((p) => (
-                    <option key={p.code} value={p.code}>
-                      {p.name} ({p.code})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  服务重要等级（决定默认生产审批严格度）
-                </label>
-                <select
-                  value={tier}
-                  onChange={(e) => setTier(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                >
-                  <option value="P0">P0 核心链路（默认双人会签 + 禁止自审）</option>
-                  <option value="P1">P1 常规业务（默认单人或签）</option>
-                  <option value="P2">P2 边缘工具（默认或签）</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  主责小组（绑定不变团队 ID，更名/合并自动联动）
-                </label>
-                <select
-                  value={primaryTeamId}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setPrimaryTeamId(next);
-                    setCollabTeamIds((prev) => prev.filter((id) => id !== next));
-                  }}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                >
-                  {teams.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      [{t.department}] {t.name} ({t.id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  主负责人 / 备份负责人（离职自动触发孤儿雷达）
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={primaryOwner}
-                    onChange={(e) => setPrimaryOwner(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
-                  >
-                    {members
-                      .filter((m) => (m.status || "active") === "active")
-                      .map((m) => (
-                        <option key={m.id} value={m.display_name}>
-                          主：{m.display_name}
-                        </option>
-                      ))}
-                  </select>
-                  <select
-                    value={backupOwner}
-                    onChange={(e) => setBackupOwner(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
-                  >
-                    <option value="">备：暂不指定</option>
-                    {members
-                      .filter((m) => (m.status || "active") === "active")
-                      .map((m) => (
-                        <option key={m.id} value={m.display_name}>
-                          备：{m.display_name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-              {teams.length > 1 && (
-                <div className="sm:col-span-2">
-                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    协责小组（可选：多组共同维护此服务时勾选，协责组研发也可参与联调）
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    {teams
-                      .filter((t) => t.id !== primaryTeamId)
-                      .map((t) => {
-                        const checked = collabTeamIds.includes(t.id);
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() =>
-                              setCollabTeamIds((prev) =>
-                                prev.includes(t.id)
-                                  ? prev.filter((id) => id !== t.id)
-                                  : [...prev, t.id]
-                              )
-                            }
-                            className={`rounded-lg border px-2.5 py-1 text-xs transition ${
-                              checked
-                                ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
-                                : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-500"
-                            }`}
-                          >
-                            {checked ? "✓ " : "+ "}
-                            {t.department} · {t.name}
-                          </button>
-                        );
-                      })}
-                  </div>
-                </div>
-              )}
               <div className="sm:col-span-2">
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   Git 代码仓库地址
                 </label>
                 <input
                   value={repoURL}
+                  placeholder="https://github.com/acme/user-center.git"
                   onChange={(e) => setRepoURL(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
                 />
@@ -689,6 +585,131 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm text-emerald-300 focus:border-sky-500 focus:outline-none"
                 />
               </div>
+              <details className="sm:col-span-2">
+                <summary className="cursor-pointer text-sm text-slate-300">团队归属与治理（可选）</summary>
+                <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                      所属业务线 / 项目空间
+                    </label>
+                    <select
+                      value={projectCode}
+                      onChange={(e) => setProjectCode(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      {projects.map((p) => (
+                        <option key={p.code} value={p.code}>
+                          {p.name} ({p.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                      服务重要等级（决定默认生产审批严格度）
+                    </label>
+                    <select
+                      value={tier}
+                      onChange={(e) => setTier(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="P0">P0 核心链路（默认双人会签 + 禁止自审）</option>
+                      <option value="P1">P1 常规业务（默认单人或签）</option>
+                      <option value="P2">P2 边缘工具（默认或签）</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                      主责小组（绑定不变团队 ID，更名/合并自动联动）
+                    </label>
+                    <select
+                      value={primaryTeamId}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setPrimaryTeamId(next);
+                        setCollabTeamIds((prev) => prev.filter((id) => id !== next));
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      {teams.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          [{t.department}] {t.name} ({t.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                      主负责人 / 备份负责人（离职自动触发孤儿雷达）
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={primaryOwner}
+                        onChange={(e) => setPrimaryOwner(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                      >
+                        <option value="">主：自动选择</option>
+                        {members
+                          .filter((m) => (m.status || "active") === "active")
+                          .map((m) => (
+                            <option key={m.id} value={m.display_name}>
+                              主：{m.display_name}
+                            </option>
+                          ))}
+                      </select>
+                      <select
+                        value={backupOwner}
+                        onChange={(e) => setBackupOwner(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                      >
+                        <option value="">备：暂不指定</option>
+                        {members
+                          .filter((m) => (m.status || "active") === "active")
+                          .map((m) => (
+                            <option key={m.id} value={m.display_name}>
+                              备：{m.display_name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                  {teams.length > 1 && (
+                    <div className="sm:col-span-2">
+                      <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                        协责小组（可选：多组共同维护此服务时勾选，协责组研发也可参与联调）
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        {teams
+                          .filter((t) => t.id !== primaryTeamId)
+                          .map((t) => {
+                            const checked = collabTeamIds.includes(t.id);
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() =>
+                                  setCollabTeamIds((prev) =>
+                                    prev.includes(t.id)
+                                      ? prev.filter((id) => id !== t.id)
+                                      : [...prev, t.id]
+                                  )
+                                }
+                                className={`rounded-lg border px-2.5 py-1 text-xs transition ${
+                                  checked
+                                    ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
+                                    : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-500"
+                                }`}
+                              >
+                                {checked ? "✓ " : "+ "}
+                                {t.department} · {t.name}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </details>
             </div>
           )}
 
@@ -1170,7 +1191,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
                     归属小组与负责人：
                     {teams.find((t) => t.id === primaryTeamId)?.name || primaryTeamId}
                     {collabTeamIds.length > 0 ? ` (+${collabTeamIds.length} 协责组)` : ""} · 主：
-                    {primaryOwner || "张伟"}
+                    {primaryOwner || "自动选择"}
                     {backupOwner ? ` / 备：${backupOwner}` : ""}
                   </div>
                 </div>
@@ -1231,7 +1252,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
 
           {step < 4 ? (
             <button
-              onClick={() => setStep((step + 1) as 2 | 3 | 4)}
+              onClick={() => goToStep((step + 1) as 2 | 3 | 4)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-white hover:bg-sky-400"
             >
               下一步

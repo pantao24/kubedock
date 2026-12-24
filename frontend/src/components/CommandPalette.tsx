@@ -25,12 +25,13 @@ import {
   Sun,
   Users,
 } from "lucide-react";
-import { API_BASE, AppSummary } from "@/lib/types";
+import { API_BASE, AppSummary, ClusterConfig } from "@/lib/types";
+import { apiFetch } from "@/lib/api";
 import { useTheme } from "@/components/ThemeProvider";
 
 interface CommandItem {
   id: string;
-  group: "应用工作台" | "快捷操作" | "页面导航";
+  group: "应用工作台" | "集群" | "快捷操作" | "页面导航";
   title: string;
   subtitle?: string;
   keywords: string;
@@ -49,6 +50,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState("");
+  const [clusters, setClusters] = useState<ClusterConfig[]>([]);
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -59,9 +61,13 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
     setSelectedIndex(0);
     setTimeout(() => inputRef.current?.focus(), 20);
 
-    fetch(`${API_BASE}/apps`, { credentials: "include" })
+    apiFetch(`${API_BASE}/apps`)
       .then((r) => (r.ok ? r.json() : { apps: [] }))
       .then((d) => setApps(d.apps || []))
+      .catch(() => {});
+    apiFetch(`${API_BASE}/clusters`)
+      .then((r) => r.ok ? r.json() : { clusters: [] })
+      .then((d) => setClusters(d.clusters || []))
       .catch(() => {});
   }, [open]);
 
@@ -99,7 +105,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
         id: "action:toggle-theme",
         group: "快捷操作",
         title: theme === "dark" ? "切换到亮色主题（Light）" : "切换到暗色主题（Dark）",
-        subtitle: "Linear 风格极简双主题实时切换",
+        subtitle: "Modern Cloud Glass 双主题切换",
         keywords: "theme light dark 主题 亮色 暗色 切换",
         icon: theme === "dark" ? Sun : Moon,
         action: () => {
@@ -115,24 +121,38 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
       { id: "nav:approvals", group: "页面导航", title: "审批中心", subtitle: "/approvals", keywords: "approval 审批 会签 放行", icon: ShieldCheck, action: () => go("/approvals") },
       { id: "nav:runs", group: "页面导航", title: "流水线记录", subtitle: "/runs", keywords: "runs pipeline 流水线 构建 日志", icon: PlayCircle, action: () => go("/runs") },
       { id: "nav:releases", group: "页面导航", title: "发布与一键回滚", subtitle: "/releases", keywords: "releases rollback 发布 回滚 快照", icon: History, action: () => go("/releases") },
+      { id: "nav:clusters", group: "页面导航", title: "K8s 集群管理控制台", subtitle: "/clusters", keywords: "clusters k8s 集群 节点 pod namespace kubeconfig", icon: Server, action: () => go("/clusters") },
       { id: "nav:teams", group: "页面导航", title: "部门与团队管理", subtitle: "/governance/teams", keywords: "teams department 部门 团队 小组 合并 拆分", icon: Building2, action: () => go("/governance/teams") },
       { id: "nav:projects", group: "页面导航", title: "项目与业务线", subtitle: "/governance/projects", keywords: "projects 项目 业务线", icon: FolderKanban, action: () => go("/governance/projects") },
       { id: "nav:members", group: "页面导航", title: "成员与交接 (RBAC)", subtitle: "/governance/members", keywords: "members rbac 成员 离职 交接 权限", icon: Users, action: () => go("/governance/members") },
+      { id: "nav:approval-policies", group: "页面导航", title: "审批策略", subtitle: "/governance/approval-policies", keywords: "approval policies 审批 策略", icon: ShieldCheck, action: () => go("/governance/approval-policies") },
       { id: "nav:roles", group: "页面导航", title: "角色与权限", subtitle: "/governance/roles", keywords: "roles rbac 角色 权限", icon: KeyRound, action: () => go("/governance/roles") },
       { id: "nav:audit", group: "页面导航", title: "孤儿巡检与封网审计", subtitle: "/governance/audit", keywords: "orphan freeze audit 孤儿 封网 审计", icon: FileSearch, action: () => go("/governance/audit") },
       { id: "nav:envs", group: "页面导航", title: "标准环境目录 (SRE)", subtitle: "/settings/environments", keywords: "environments sre 标准 环境 目录 namespace", icon: Layers, action: () => go("/settings/environments") },
-      { id: "nav:clusters", group: "页面导航", title: "K8s 集群管理控制台", subtitle: "/clusters", keywords: "clusters k8s 集群 节点 pod namespace kubeconfig", icon: Server, action: () => go("/clusters") },
       { id: "nav:registries", group: "页面导航", title: "镜像仓库管理 (OCI V2)", subtitle: "/settings/registries", keywords: "registries oci harbor ghcr acr 镜像 仓库", icon: Package, action: () => go("/settings/registries") },
       { id: "nav:git", group: "页面导航", title: "Git 凭据与 Webhook", subtitle: "/settings/git", keywords: "git webhook github gitlab gitea 凭据", icon: GitBranch, action: () => go("/settings/git") },
       { id: "nav:notify", group: "页面导航", title: "消息通知渠道", subtitle: "/settings/notifications", keywords: "notifications feishu dingtalk slack 通知 飞书 钉钉", icon: Bell, action: () => go("/settings/notifications") },
     ];
 
-    return [...appItems, ...quickItems.filter(item => item.id !== "action:create-app" || !!onOpenCreateApp), ...navItems];
-  }, [apps, onClose, onOpenCreateApp, router, theme, toggleTheme]);
+    const clusterItems: CommandItem[] = clusters.map((cluster) => ({
+      id: `cluster:${cluster.id}`,
+      group: "集群",
+      title: cluster.name,
+      subtitle: `/clusters/${cluster.id}`,
+      keywords: `k8s 集群 ${cluster.environment}`.toLowerCase(),
+      icon: Server,
+      action: () => go(`/clusters/${cluster.id}`),
+    }));
+    return [...appItems, ...clusterItems, ...quickItems.filter(item => item.id !== "action:create-app" || !!onOpenCreateApp), ...navItems];
+  }, [apps, clusters, onClose, onOpenCreateApp, router, theme, toggleTheme]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items.slice(0, 12);
+    if (!q) {
+      const limits = { "应用工作台": 5, "集群": 3, "快捷操作": 3, "页面导航": 6 };
+      return (Object.keys(limits) as CommandItem["group"][]).flatMap((group) =>
+        items.filter((item) => item.group === group).slice(0, limits[group]));
+    }
     return items.filter(
       (item) =>
         item.title.toLowerCase().includes(q) ||
@@ -170,7 +190,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
 
   if (!open) return null;
 
-  const groups: CommandItem["group"][] = ["应用工作台", "快捷操作", "页面导航"];
+  const groups: CommandItem["group"][] = ["应用工作台", "集群", "快捷操作", "页面导航"];
 
   return (
     <div
@@ -188,7 +208,7 @@ export default function CommandPalette({ open, onClose, onOpenCreateApp }: Props
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索应用、部门、负责人或页面命令…"
+            placeholder="搜索应用、集群或页面命令…"
             className="w-full bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none"
           />
           <kbd className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">

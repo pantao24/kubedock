@@ -6,6 +6,8 @@ const statuses = {
   failed: ["失败", "error"],
   aborted: ["已中止", "error"],
   canceled: ["已取消", "error"],
+  rejected: ["已拒绝", "error"],
+  skipped: ["已跳过", "neutral"],
   queued: ["排队中", "info"],
   pending: ["待处理", "info"],
   rolled_back: ["已回滚", "warning"],

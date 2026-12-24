@@ -39,10 +39,11 @@ import { AppSummary, getRoleMeta } from "@/lib/types";
 
 const PRIMARY_NAV = [
   { href: "/apps", label: "应用总览", icon: LayoutGrid, match: (p: string) => p.startsWith("/apps") },
-  { href: "/swimlanes", label: "特性泳道", icon: GitFork, match: (p: string) => p.startsWith("/swimlanes") },
-  { href: "/approvals", label: "审批中心", icon: ShieldCheck, match: (p: string) => p.startsWith("/approvals"), badge: true },
+  { href: "/clusters", label: "K8s 集群管理", icon: Server, match: (p: string) => p.startsWith("/clusters") },
   { href: "/runs", label: "流水线记录", icon: PlayCircle, match: (p: string) => p.startsWith("/runs") },
   { href: "/releases", label: "发布与回滚", icon: History, match: (p: string) => p.startsWith("/releases") },
+  { href: "/swimlanes", label: "特性泳道", icon: GitFork, match: (p: string) => p.startsWith("/swimlanes") },
+  { href: "/approvals", label: "审批中心", icon: ShieldCheck, match: (p: string) => p.startsWith("/approvals"), badge: true },
 ];
 
 const GOVERNANCE_NAV = [
@@ -55,7 +56,6 @@ const GOVERNANCE_NAV = [
 ];
 
 const SETTINGS_NAV = [
-  { href: "/clusters", label: "K8s 集群管理", icon: Server, match: (p: string) => p.startsWith("/clusters") },
   { href: "/settings/environments", label: "标准环境目录", icon: Layers, match: (p: string) => p === "/settings/environments" },
   { href: "/settings/registries", label: "镜像仓库管理", icon: Package, match: (p: string) => p === "/settings/registries" },
   { href: "/settings/git", label: "Git 与 Webhook", icon: GitBranch, match: (p: string) => p === "/settings/git" },
@@ -130,6 +130,12 @@ function resolveBreadcrumbs(pathname: string): { section: string; page: string; 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/apps";
   const router = useRouter();
+  const [compact, setCompact] = useState(false);
+  const [governanceOpen, setGovernanceOpen] = useState(false);
+  const inGovernance = pathname.startsWith("/governance/");
+  useEffect(() => {
+    setGovernanceOpen(localStorage.getItem("kubedock-governance-open") === "true");
+  }, []);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -152,6 +158,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "[" && !e.repeat && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey &&
+          window.matchMedia("(min-width: 1024px)").matches &&
+          !(e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable], [role=textbox], .xterm"))) {
+        e.preventDefault();
+        setCompact((v) => !v);
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdOpen((v) => !v);
@@ -173,7 +185,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-100"
     }`;
 
-  const sidebarContent = (
+  const sidebarContent = (iconsOnly: boolean) => (
     <div className="flex h-full flex-col justify-between overflow-y-auto border-r border-slate-800/80 bg-[#0b1120]">
       <div>
         {/* Minimal Precision Brand Bar */}
@@ -186,10 +198,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <div className="flex h-6 w-6 items-center justify-center rounded-md bg-sky-500 font-mono text-[11px] font-bold tracking-tight text-white">
               K
             </div>
-            <span className="text-[14px] font-semibold tracking-tight text-white">
+            <span hidden={iconsOnly} className="text-[14px] font-semibold tracking-tight text-white">
               KubeDock
             </span>
-            <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            <span hidden={iconsOnly} className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
               v0.9
             </span>
           </Link>
@@ -199,6 +211,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <div className="space-y-2 px-3 pt-3">
           <button
             type="button"
+            aria-label="搜索或跳转"
             onClick={() => {
               setMobileOpen(false);
               setCmdOpen(true);
@@ -207,9 +220,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           >
             <span className="inline-flex items-center gap-2">
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              搜索或跳转…
+              {!iconsOnly && "搜索或跳转…"}
             </span>
-            <kbd className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            <kbd hidden={iconsOnly} className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
               ⌘K
             </kbd>
           </button>
@@ -217,6 +230,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           {canCreateApp && (
             <button
               type="button"
+              aria-label="新建应用"
               onClick={() => {
                 setMobileOpen(false);
                 setShowCreateModal(true);
@@ -224,7 +238,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-400"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              新建应用
+              {!iconsOnly && "新建应用"}
             </button>
           )}
         </div>
@@ -232,7 +246,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* Navigation Groups */}
         <nav className="mt-4 space-y-5 px-2.5 pb-4" aria-label="主导航">
           <div>
-            <div className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
+            <div hidden={iconsOnly} className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
               交付工作台
             </div>
             <div className="space-y-0.5">
@@ -243,14 +257,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
+                    title={item.label}
+                    aria-label={item.label}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => setMobileOpen(false)}
                     className={navRowClass(active)}
                   >
                     <span className="inline-flex items-center gap-2.5">
                       <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
-                      {item.label}
+                      {!iconsOnly && item.label}
                     </span>
-                    {item.badge && pendingApprovalCount > 0 && (
+                    {!iconsOnly && item.badge && pendingApprovalCount > 0 && (
                       <span
                         role="status"
                         aria-atomic="true"
@@ -267,25 +284,40 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div>
-            <div className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
-              组织与治理
-            </div>
+            <button type="button" title="组织与治理" aria-label="组织与治理"
+              aria-expanded={inGovernance || governanceOpen}
+              onClick={() => {
+                const next = !governanceOpen;
+                setGovernanceOpen(next);
+                localStorage.setItem("kubedock-governance-open", String(next));
+              }}
+              disabled={inGovernance}
+              className={navRowClass(inGovernance)}>
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              {!iconsOnly && <>
+                <span className="ml-2">组织与治理</span>
+                <ChevronRight aria-hidden="true" className={`ml-1 h-3 w-3 transition-transform ${inGovernance || governanceOpen ? "rotate-90" : ""}`} />
+              </>}
+            </button>
             <div className="space-y-0.5">
-              {GOVERNANCE_NAV.map((item) => {
+              {(inGovernance || governanceOpen) && GOVERNANCE_NAV.map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
+                    title={item.label}
+                    aria-label={item.label}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => setMobileOpen(false)}
                     className={navRowClass(active)}
                   >
                     <span className="inline-flex items-center gap-2.5">
                       <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
-                      {item.label}
+                      {!iconsOnly && item.label}
                     </span>
-                    {item.href === "/governance/audit" && freeze?.enabled && (
+                    {!iconsOnly && item.href === "/governance/audit" && freeze?.enabled && (
                       <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
                         封网中
                       </span>
@@ -297,7 +329,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div>
-            <div className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
+            <div hidden={iconsOnly} className="mb-1 px-2.5 text-[11px] font-medium tracking-wide text-slate-500">
               基础设施
             </div>
             <div className="space-y-0.5">
@@ -314,12 +346,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
+                    title={item.label}
+                    aria-label={item.label}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => setMobileOpen(false)}
                     className={navRowClass(active)}
                   >
                     <span className="inline-flex items-center gap-2.5">
                       <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
-                      {item.label}
+                      {!iconsOnly && item.label}
                     </span>
                   </Link>
                 );
@@ -330,7 +365,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Compact Footer: Auth Switcher + Segmented Theme */}
-      <div className="space-y-2 border-t border-slate-800/80 p-3">
+      <div hidden={iconsOnly} className="space-y-2 border-t border-slate-800/80 p-3">
         {currentUser && (
           <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
             <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium text-slate-400">
@@ -398,14 +433,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen bg-[#090d16] text-slate-100">
       {/* Desktop Sidebar */}
-      <aside className="sticky top-0 hidden h-screen w-[232px] shrink-0 lg:block">
-        {sidebarContent}
+      <aside className={`sticky top-0 hidden h-screen shrink-0 lg:block ${compact ? "w-[60px]" : "w-[232px]"}`}>
+        {sidebarContent(compact)}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="w-[232px]">{sidebarContent}</div>
+          <div className="w-[232px]">{sidebarContent(false)}</div>
           <div
             className="flex-1 bg-black/60 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
@@ -431,6 +466,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* Desktop Precision Context Topbar */}
         <header className="kd-topbar sticky top-0 z-30 hidden items-center justify-between px-6 lg:flex">
           <nav aria-label="面包屑导航" className="flex items-center gap-1.5 text-xs">
+            <button type="button" onClick={() => setCompact((v) => !v)}
+              aria-label={compact ? "展开侧栏" : "收起侧栏"} aria-expanded={!compact}
+              aria-keyshortcuts="[" title="切换侧栏 ([)" className="mr-2 rounded p-1 hover:bg-slate-800">
+              <Menu className="h-4 w-4" />
+            </button>
             <span className="text-slate-500">{crumb.section}</span>
             <ChevronRight className="h-3 w-3 text-slate-500" aria-hidden="true" />
             <Link
@@ -508,7 +548,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           >
             {mobileOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <Menu className="h-4 w-4" aria-hidden="true" />}
           </button>
-          <span className="text-sm font-semibold text-white">{crumb.page}</span>
+          <nav aria-label="面包屑导航" className="flex min-w-0 items-center gap-1 text-sm font-semibold text-white">
+            {crumb.detail ? <>
+              <Link href={crumb.pageHref} className="shrink-0">{crumb.page}</Link>
+              <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{crumb.detail}</span>
+            </> : <span>{crumb.page}</span>}
+          </nav>
           <div className="flex items-center gap-1.5">
             <button
               type="button"

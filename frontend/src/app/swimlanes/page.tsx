@@ -38,16 +38,16 @@ export default function SwimlanesPage() {
   const [selectedCode, setSelectedCode] = useState<string>("");
 
   const [showCreate, setShowCreate] = useState(false);
-  const [newCode, setNewCode] = useState("promo");
-  const [newName, setNewName] = useState("双12满减促销需求");
-  const [newDesc, setNewDesc] = useState("并行修改订单计价与前端展示，不影响其他团队联调");
+  const [newCode, setNewCode] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newDesc, setNewDesc] = useState("");
   const [newBaseEnv, setNewBaseEnv] = useState("dev");
   const [newTTL, setNewTTL] = useState(7);
 
   // Deploy incremental service to selected lane
-  const [depAppCode, setDepAppCode] = useState("order-api");
-  const [depBranch, setDepBranch] = useState("feat/promo");
-  const [depImage, setDepImage] = useState("nginx:1.27-alpine");
+  const [depAppCode, setDepAppCode] = useState("");
+  const [depBranch, setDepBranch] = useState("");
+  const [depImage, setDepImage] = useState("");
   const [depLiveK8s, setDepLiveK8s] = useState(false);
   const [deploying, setDeploying] = useState(false);
 
@@ -227,6 +227,7 @@ export default function SwimlanesPage() {
             <label className="mb-1 block text-xs text-slate-300">需求名称</label>
             <input
               value={newName}
+              placeholder="双12满减促销需求"
               onChange={(e) => setNewName(e.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
             />
@@ -265,6 +266,7 @@ export default function SwimlanesPage() {
             <label className="mb-1 block text-xs text-slate-300">需求说明</label>
             <input
               value={newDesc}
+              placeholder="并行修改订单计价与前端展示，不影响其他团队联调"
               onChange={(e) => setNewDesc(e.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
             />
@@ -495,6 +497,7 @@ export default function SwimlanesPage() {
                     <label className="mb-1 block text-[11px] text-slate-400">特性分支</label>
                     <input
                       value={depBranch}
+                      placeholder="feat/promo"
                       onChange={(e) => setDepBranch(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white"
                     />
@@ -503,6 +506,7 @@ export default function SwimlanesPage() {
                     <label className="mb-1 block text-[11px] text-slate-400">目标镜像</label>
                     <input
                       value={depImage}
+                      placeholder="nginx:1.27-alpine"
                       onChange={(e) => setDepImage(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-emerald-300"
                     />
@@ -518,7 +522,7 @@ export default function SwimlanesPage() {
                       onChange={(e) => setDepLiveK8s(e.target.checked)}
                       className="h-4 w-4 accent-emerald-500"
                     />
-                    同时在本地 K8s (`orbstack`) 拉起真实独立 Deployment（{depAppCode}-{activeLane.code}）
+                    同时在目标 K8s 集群拉起真实独立 Deployment（{depAppCode}-{activeLane.code}）
                   </label>
 
                   <button

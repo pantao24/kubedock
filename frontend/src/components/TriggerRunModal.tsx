@@ -27,6 +27,7 @@ interface Props {
   defaultTab?: "pipeline" | "direct";
   defaultEnvCode?: string;
   defaultImage?: string;
+  recentImages?: string[];
   onClose: () => void;
   onDeployed?: () => Promise<void>;
 }
@@ -37,6 +38,7 @@ export default function TriggerRunModal({
   defaultTab = "pipeline",
   defaultEnvCode,
   defaultImage,
+  recentImages = [],
   onClose,
   onDeployed,
 }: Props) {
@@ -62,35 +64,43 @@ export default function TriggerRunModal({
   const [directStrategy, setDirectStrategy] = useState<Strategy>(
     app.environments[0]?.strategy || "rolling"
   );
-  const [directImage, setDirectImage] = useState(defaultImage || "nginx:1.27-alpine");
+  const [directImage, setDirectImage] = useState(defaultImage || "");
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [directLogs, setDirectLogs] = useState<{ level: string; message: string }[]>([]);
 
+  const steps = app.pipeline_steps || [];
+  const needsCI = steps.some((s) => s.type === "container" || s.type === "kaniko_build");
+  const canRunLive = (!needsCI || runtimeStatus?.k8s_ci_ready) && runtimeStatus?.k8s_connected;
+  const canKaniko = steps.some((step) => step.type === "kaniko_build");
+
+  useEffect(() => {
+    if (!open) return;
+    const lastMode = localStorage.getItem("kubedock-live-run-mode");
+    setExecMode(canRunLive ? lastMode === "k8s_kaniko" && canKaniko ? "k8s_kaniko" : "k8s_live" : "mock");
+  }, [open, canRunLive, canKaniko, app.code]);
+
+  const selectLiveMode = (mode: "k8s_live" | "k8s_kaniko") => {
+    localStorage.setItem("kubedock-live-run-mode", mode);
+    setExecMode(mode);
+  };
+
   useEffect(() => {
     if (!open) return;
     setModeTab(defaultTab);
     setBranch(app.default_branch || "main");
-    if (defaultEnvCode) {
-      setEnvCode(defaultEnvCode);
-      const found = app.environments.find((e) => e.code === defaultEnvCode);
-      if (found) setDirectStrategy(found.strategy);
-    }
-    if (defaultImage) {
-      setDirectImage(defaultImage);
-      setPipelineImage(defaultImage);
-    }
-    setExecMode("mock");
+    const initialEnv = app.environments.find((env) => env.code === defaultEnvCode) || app.environments[0];
+    setEnvCode(initialEnv?.code || "dev");
+    setDirectStrategy(initialEnv?.strategy || "rolling");
+    setDirectImage(defaultImage ?? initialEnv?.current_image ?? "");
+    setPipelineImage(defaultImage || "nginx:1.27-alpine");
     setError("");
     setDirectLogs([]);
   }, [open, defaultTab, defaultEnvCode, defaultImage, app.code, app.default_branch, app.environments]);
 
   if (!open) return null;
 
-  const steps = app.pipeline_steps || [];
-  const needsCI = steps.some((s) => s.type === "container" || s.type === "kaniko_build");
-  const canRunLive = (!needsCI || runtimeStatus?.k8s_ci_ready) && runtimeStatus?.k8s_connected;
   const targets = modeTab === "direct" ? [envCode] : Array.from(new Set(
     steps.filter((s) => s.type === "k8s_deploy").map((s) => s.config?.env || "dev")
   ));
@@ -271,7 +281,7 @@ export default function TriggerRunModal({
                   <button
                     type="button"
                     disabled={!canRunLive || !steps.some((s) => s.type === "kaniko_build")}
-                    onClick={() => setExecMode("k8s_kaniko")}
+                    onClick={() => selectLiveMode("k8s_kaniko")}
                     className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${execMode === "k8s_kaniko" ? "border-amber-500 bg-amber-500/10" : "border-slate-800 bg-slate-900/50"}`}
                   >
                     <div className="text-xs font-semibold text-white">真实 Kaniko · {runtimeStatus?.local_registry_host || "localhost:5001"}</div>
@@ -280,7 +290,7 @@ export default function TriggerRunModal({
                   <button
                     type="button"
                     disabled={!canRunLive}
-                    onClick={() => setExecMode("k8s_live")}
+                    onClick={() => selectLiveMode("k8s_live")}
                     className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${
                       execMode === "k8s_live"
                         ? "border-emerald-500 bg-emerald-500/10"
@@ -373,6 +383,13 @@ export default function TriggerRunModal({
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   目标容器镜像（跳过重新编译，直接发布到 K8s）
                 </label>
+                {recentImages.length > 0 && (
+                  <select aria-label="选择最近构建制品" value="" onChange={(e) => setDirectImage(e.target.value)}
+                    className="mb-2 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white">
+                    <option value="" disabled>选择最近构建制品</option>
+                    {recentImages.map((image) => <option key={image} value={image}>{image}</option>)}
+                  </select>
+                )}
                 <input
                   value={directImage}
                   onChange={(e) => setDirectImage(e.target.value)}
@@ -422,7 +439,7 @@ export default function TriggerRunModal({
             <button
               type="button"
               onClick={handleDirectDeploy}
-              disabled={submitting}
+              disabled={submitting || !directImage.trim()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               {submitting ? (

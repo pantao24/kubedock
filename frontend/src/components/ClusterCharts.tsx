@@ -1,5 +1,7 @@
 "use client";
 
+import { formatCores, formatBytes, pct } from "@/lib/format";
+
 import React, { useMemo, useState } from "react";
 import {
   Area,
@@ -40,25 +42,6 @@ export interface ClusterChartsProps {
   onJumpStorage: () => void;
 }
 
-function formatCores(millis: number): string {
-  if (!millis) return "0m";
-  if (millis < 1000) return `${millis}m`;
-  return `${(millis / 1000).toFixed(2).replace(/\.?0+$/, "")} Core`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return "0 Mi";
-  const gi = bytes / (1024 * 1024 * 1024);
-  if (gi >= 1) return `${gi.toFixed(2).replace(/\.?0+$/, "")} Gi`;
-  const mi = bytes / (1024 * 1024);
-  return `${Math.round(mi)} Mi`;
-}
-
-function pct1(used: number, total: number): number {
-  if (!total || total <= 0) return 0;
-  return Math.min(100, Math.round((used / total) * 1000) / 10);
-}
-
 const TOOLTIP_STYLE: React.CSSProperties = {
   backgroundColor: "var(--kd-modal-surface)",
   border: "1px solid var(--kd-border-strong)",
@@ -83,8 +66,8 @@ export default function ClusterCharts({
   const cpuReq = Math.max(0, overview.cpu_requested_millis);
   const cpuLimExtra = Math.max(0, Math.min(cpuAlloc - cpuReq, overview.cpu_limit_millis - cpuReq));
   const cpuFree = Math.max(0, cpuAlloc - cpuReq - cpuLimExtra);
-  const cpuReqPct = pct1(cpuReq, cpuAlloc);
-  const cpuLimPct = pct1(overview.cpu_limit_millis, cpuAlloc);
+  const cpuReqPct = pct(cpuReq, cpuAlloc, 1);
+  const cpuLimPct = pct(overview.cpu_limit_millis, cpuAlloc, 1);
 
   const cpuPie = [
     { name: "已申请 (Request)", value: cpuReq || 0.001, raw: formatCores(cpuReq), color: "#2563eb" },
@@ -97,8 +80,8 @@ export default function ClusterCharts({
   const memReq = Math.max(0, overview.memory_requested_bytes);
   const memLimExtra = Math.max(0, Math.min(memAlloc - memReq, overview.memory_limit_bytes - memReq));
   const memFree = Math.max(0, memAlloc - memReq - memLimExtra);
-  const memReqPct = pct1(memReq, memAlloc);
-  const memLimPct = pct1(overview.memory_limit_bytes, memAlloc);
+  const memReqPct = pct(memReq, memAlloc, 1);
+  const memLimPct = pct(overview.memory_limit_bytes, memAlloc, 1);
 
   const memPie = [
     { name: "已申请 (Request)", value: memReq || 1, raw: formatBytes(memReq), color: "#0ea5e9" },
@@ -118,7 +101,7 @@ export default function ClusterCharts({
   }, [overview.pod_running, overview.pod_pending, overview.pod_succeeded, overview.pod_failed]);
 
   const podCap = overview.pod_capacity_total || 110;
-  const podCapPct = pct1(overview.pod_total, podCap);
+  const podCapPct = pct(overview.pod_total, podCap, 1);
 
   // 4. Live Telemetry Area Series (never fabricates fake spikes; uses real samples or flat baseline if only 1 sample)
   const trendData = useMemo(() => {
@@ -237,7 +220,12 @@ export default function ClusterCharts({
   return (
     <div className="space-y-4">
       {/* Row 1: Lens-style 3-Ring Cluster Resource Donuts */}
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div>
+        <span className="inline-flex rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs text-sky-300">
+          当前显示：配额分配率 Request/Limit
+        </span>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
         {/* CPU Donut */}
         <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
           <div className="flex items-center justify-between">
