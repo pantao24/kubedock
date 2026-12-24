@@ -24,6 +24,12 @@ interface GovernanceContextValue {
 const GovernanceContext = createContext<GovernanceContextValue | null>(null);
 const USER_STORAGE_KEY = "kubedock-demo-user";
 
+type AuthProviders = {
+  local_enabled: boolean;
+  demo_auth_enabled: boolean;
+  ldap_enabled: boolean;
+  oidc_providers: { id: string | number; name: string; authorize_url: string }[];
+};
 type AuthResponse = { user?: TeamMember; demo_auth_enabled: boolean; error?: string };
 
 async function requestSession(path: "me" | "login", username?: string, password?: string) {
@@ -42,6 +48,7 @@ async function requestSession(path: "me" | "login", username?: string, password?
 }
 
 export function GovernanceProvider({ children }: { children: React.ReactNode }) {
+  const [providers, setProviders] = useState<AuthProviders>();
   const [roles, setRoles] = useState<RoleDefinition[]>([]);
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [user, setUser] = useState<TeamMember | null>(null);
@@ -76,6 +83,15 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
     } finally {
       setBusy(false);
     }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_BASE}/auth/providers`, { cache: "no-store", signal: controller.signal })
+      .then(response => response.ok ? response.json() : undefined)
+      .then(data => { if (data && !controller.signal.aborted) setProviders(data); })
+      .catch(() => { /* Session discovery remains available on older servers. */ });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -185,6 +201,8 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
         {notice && <p role="status" className="text-xs text-emerald-300">{notice}</p>}
         {error && <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{error}</p>}
         {demo === null ? <button type="button" className="w-full rounded-lg border border-slate-700 py-2 text-xs text-slate-200 hover:bg-slate-800" onClick={() => location.reload()}>重新连接</button> : <>
+          {(demo || !providers || providers.local_enabled || providers.ldap_enabled) && <>
+          {providers?.ldap_enabled && !demo && <p className="text-xs text-slate-400">支持本地账号或公司 LDAP/AD 域账号</p>}
           <label className="block text-xs font-medium text-slate-300">用户名
             <input className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" name="username" autoComplete="username" required />
           </label>
@@ -192,6 +210,14 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
             <input className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" type="password" name="password" autoComplete="current-password" required />
           </label>}
           <button type="submit" className="w-full rounded-lg bg-sky-500 py-2.5 text-xs font-semibold text-white hover:bg-sky-400">登录控制台</button>
+          </>}
+          {!!providers?.oidc_providers?.length && <section aria-label="企业单点登录（SSO）" className="space-y-2 border-t border-slate-800 pt-4">
+            <h2 className="text-xs font-semibold text-slate-300">企业单点登录（SSO）</h2>
+            {providers.oidc_providers.map(provider => <a key={provider.id} href={provider.authorize_url}
+              className="block rounded-lg border border-slate-700 px-3 py-2.5 text-center text-sm font-medium text-sky-300 hover:bg-slate-800">
+              {provider.name}
+            </a>)}
+          </section>}
         </>}
       </form>
     </main>

@@ -120,7 +120,7 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
 
     const navItems: CommandItem[] = [...workbench, ...(canAdmin ? administration : [])].flatMap(
       ({ label: group, items }) => items.map(({ href, label }) => ({
-        id: href, group, title: label, subtitle: href, keywords: group.toLowerCase(),
+        id: href, group, title: label, subtitle: href, keywords: `${group} ${href}`.toLowerCase(),
         icon: LayoutGrid, action: () => go(href),
       })),
     );

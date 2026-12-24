@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useGovernance } from "./UserContext";
 import { RbacDialog } from "./RbacDialog";
 import { Heading, LoadState, Select, fieldClass, panel, primaryClass, secondaryClass, useWorkspaceData, useWorkspaceRequest } from "./WorkspaceData";
-import { scopeLabels, type IAMBinding, type IAMUser } from "@/lib/iam";
+import { scopeLabels, subjectLabels, type IAMBinding, type IAMGroup, type IAMUser, type ServiceAccount } from "@/lib/iam";
 import type { ClusterConfig, Project, Team } from "@/lib/types";
 
 const blank = { subject_type: "user", subject_id: "", role_id: "", scope_type: "global", scope_ref: "", reason: "" };
@@ -30,6 +30,8 @@ function Bindings({ data, error, missing, reload }: {
   const { roles, hasPermission, currentUser } = useGovernance();
   const manage = currentUser?.role === "platform_admin" || hasPermission("grant:manage") || hasPermission("iam:manage");
   const users = useWorkspaceData<{ users: IAMUser[] }>("iam/users");
+  const groups = useWorkspaceData<{ groups: IAMGroup[] }>("iam/groups");
+  const accounts = useWorkspaceData<{ service_accounts: ServiceAccount[] }>("iam/service-accounts");
   const teams = useWorkspaceData<{ teams: Team[] }>("teams");
   const projects = useWorkspaceData<{ projects: Project[] }>("projects");
   const clusters = useWorkspaceData<{ clusters: ClusterConfig[] }>("clusters");
@@ -41,9 +43,15 @@ function Bindings({ data, error, missing, reload }: {
   const [revoke, setRevoke] = useState<IAMBinding>();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
-  const subjectName = (row: IAMBinding) => row.subject_type === "user"
-    ? users.data?.users?.find(user => String(user.id) === row.subject_id)?.display_name || row.subject_id
-    : teams.data?.teams?.find(team => team.id === row.subject_id)?.name || row.subject_id;
+  const subjectOptions: Record<string, [string, string][]> = {
+    user: (users.data?.users || []).map(user => [String(user.id), `${user.display_name} · ${user.username}`]),
+    group: (groups.data?.groups || []).map(group => [String(group.id), `${group.name} · ${group.code}`]),
+    team: (teams.data?.teams || []).map(team => [team.id, team.name]),
+    service_account: (accounts.data?.service_accounts || []).map(account => [String(account.id), account.display_name || account.name]),
+  };
+  const subjectState = { user: users, group: groups, team: teams, service_account: accounts };
+  const selected = draft && subjectState[draft.subject_type as keyof typeof subjectState];
+  const subjectName = (row: IAMBinding) => subjectOptions[row.subject_type]?.find(([id]) => id === row.subject_id)?.[1] || row.subject_id;
   const visible = (data?.bindings || []).filter(row =>
     (!subject.trim() || [subjectName(row), row.subject_id].some(x => x.toLowerCase().includes(subject.trim().toLowerCase()))) &&
     (!scope || row.scope_type === scope) && (!role || row.role_id === role));
@@ -80,11 +88,10 @@ function Bindings({ data, error, missing, reload }: {
       {revoke && <p>撤销 {subjectName(revoke)} 的 {revoke.role_id} 授权？</p>}
       {draft && <>
         <Select label="主体类型" value={draft.subject_type} onChange={subject_type => setDraft({ ...draft, subject_type, subject_id: "" })}
-          options={[["user", "用户"], ["team", "团队"]]} />
+          options={Object.entries(subjectLabels)} />
         <Select label="主体" required value={draft.subject_id} onChange={subject_id => setDraft({ ...draft, subject_id })}
-          options={[["", "请选择"], ...(draft.subject_type === "user" ? (users.data?.users || []).map(user =>
-            [String(user.id), `${user.display_name} · ${user.username}`] as [string,string]) :
-            (teams.data?.teams || []).map(team => [team.id, team.name] as [string,string]))]} />
+          options={[["", "请选择"], ...subjectOptions[draft.subject_type]]} />
+        {selected && <LoadState error={selected.error} missing={selected.missing} loaded={!!selected.data} />}
         <Select label="角色" required value={draft.role_id} onChange={role_id => setDraft({ ...draft, role_id })}
           options={[["", "请选择"], ...roleOptions]} />
         <Select label="授权范围" value={draft.scope_type} onChange={scope_type => setDraft({ ...draft, scope_type, scope_ref: "" })}
@@ -109,7 +116,7 @@ function BindingTable({ rows, name, onRevoke }: { rows: IAMBinding[]; name?: (ro
   return <div className="overflow-x-auto"><table className="w-full min-w-[550px] text-left text-sm">
     <thead className="text-slate-400"><tr><th>主体</th><th>角色</th><th>范围</th><th>有效期</th>{onRevoke && <th>操作</th>}</tr></thead>
     <tbody className="divide-y divide-slate-800">{rows.map(row => <tr key={row.id}>
-      <td className="py-3">{row.subject_type === "user" ? "用户" : "团队"} · {name?.(row) || row.subject_id}</td>
+      <td className="py-3">{subjectLabels[row.subject_type] || row.subject_type} · {name?.(row) || row.subject_id}</td>
       <td>{row.role_id}</td><td>{scopeLabels[row.scope_type] || row.scope_type} {row.scope_ref}</td>
       <td>{row.expires_at ? new Date(row.expires_at).toLocaleString("zh-CN") : "永久"}</td>
       {onRevoke && <td><button className={secondaryClass} onClick={() => onRevoke(row)}>撤销</button></td>}

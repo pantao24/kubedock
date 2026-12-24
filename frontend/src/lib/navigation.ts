@@ -19,7 +19,10 @@ export const workbench = [
 
 export const administration = [
   { label: "身份与权限 (IAM)", items: [
-    { href: "/admin/iam/users", label: "用户与组" }, { href: "/admin/iam/sources", label: "身份源与同步" },
+    { href: "/admin/iam/users", label: "用户与组" },
+    { href: "/admin/iam/groups", label: "用户组管理" },
+    { href: "/admin/iam/tokens", label: "机器账号与 Token" },
+    { href: "/admin/iam/sources", label: "身份源与同步" },
     { href: "/admin/iam/roles", label: "角色管理" }, { href: "/admin/iam/permissions", label: "权限字典" },
     { href: "/admin/iam/bindings", label: "授权绑定" },
   ] },

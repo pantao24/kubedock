@@ -15,10 +15,10 @@ interface History {
   id: number; created_at: string; mode: string; status: string;
   added_count: number; updated_count: number; disabled_count: number;
 }
-const emptyConfig = { url: "", bind_dn: "", password: "", token: "", client_id: "", client_secret: "" };
+const emptyConfig = { url: "", bind_dn: "", password: "", token: "", client_id: "", client_secret: "", user_dn_template: "" };
 const configFields = {
   local: [],
-  ldap: [["url", "LDAP URL"], ["bind_dn", "Bind DN"], ["password", "绑定密码"]],
+  ldap: [["url", "LDAP URL"], ["bind_dn", "Bind DN"], ["password", "绑定密码"], ["user_dn_template", "登录用户 DN 模板（%s 为用户名）"]],
   oa_sync: [["url", "SCIM URL"], ["token", "访问令牌"]],
   oidc: [["url", "Issuer URL"], ["client_id", "Client ID"], ["client_secret", "Client Secret"]],
 } as const;
@@ -27,6 +27,7 @@ const secretFields = ["password", "token", "client_secret"];
 export default function Page() {
   const state = useWorkspaceData<{ identity_sources: Source[] }>(path);
   const send = useWorkspaceRequest();
+  const [copyNotice, setCopyNotice] = useState("");
   const [editor, setEditor] = useState<Source>();
   const [remove, setRemove] = useState<Source>();
   const [history, setHistory] = useState<Source>();
@@ -39,6 +40,7 @@ export default function Page() {
   const [sync, setSync] = useState<Source>();
   function open(kind: Kind, source?: Source) {
     setError("");
+    setCopyNotice("");
     setConfig(emptyConfig);
     setReplaceConfig(!source);
     setEditor(source || { id: 0, name: kinds[kind], source_type: kind, enabled: true, configured: false, sync_cron: "", auto_disable_missing: false });
@@ -52,11 +54,19 @@ export default function Page() {
       const url = source.id ? `${path}/${source.id}` : path;
       if (action === "save") {
         const { name, source_type, enabled, sync_cron, auto_disable_missing } = source;
-        await send(url, source.id ? "PUT" : "POST", {
-          name, source_type, enabled, sync_cron, auto_disable_missing,
-          ...(source_type !== "local" && replaceConfig ? { config } : {}),
-        });
-        setEditor(undefined);
+        if (source_type === "oidc" && !source.id) {
+          const created = await send<Source>(url, "POST", { name, source_type, enabled: false, sync_cron, auto_disable_missing });
+          setEditor({ ...created, enabled });
+          setNotice("已生成 Callback URL。完成企业身份平台配置后，保存连接配置。");
+        } else {
+          await send(url, source.id ? "PUT" : "POST", {
+            name, source_type, enabled, sync_cron, auto_disable_missing,
+            ...(source_type !== "local" && replaceConfig ? {
+              config: { ...config, ...(source_type === "oidc" && { redirect_uri: callback }) },
+            } : {}),
+          });
+          setEditor(undefined);
+        }
       } else if (action === "delete") {
         await send(url, "DELETE");
         setRemove(undefined);
@@ -73,6 +83,9 @@ export default function Page() {
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }
+  const callback = editor?.source_type === "oidc" && editor.id > 0
+    ? `${window.location.origin}/api/v1/auth/oidc/${editor.id}/callback`
+    : "";
   return <div className="space-y-5">
     <Heading title="身份源与同步" />
     <LoadState error={state.error} missing={state.missing} loaded={!!state.data} />
@@ -86,7 +99,10 @@ export default function Page() {
         {(state.data?.identity_sources || []).filter(source => source.source_type === kind).map(source =>
           <div key={source.id} className="space-y-2 border-t border-slate-800 pt-3">
             <p>{source.name} · {source.enabled ? "启用" : "停用"}</p>
-            <p className="text-xs text-slate-400">最近同步 {source.last_sync_at ? new Date(source.last_sync_at).toLocaleString("zh-CN") : "—"} {source.last_sync_status}</p>
+            {kind !== "local" && <p className="text-xs text-slate-400">
+              定时同步 {source.enabled && source.sync_cron ? source.sync_cron : "未启用"} · {source.auto_disable_missing ? "自动禁用移除账号" : "保留移除账号"}
+            </p>}
+            <p className="text-xs text-slate-400">上次同步 {source.last_sync_at ? new Date(source.last_sync_at).toLocaleString("zh-CN") : "—"} {source.last_sync_status || "暂无结果"}</p>
             <div className="flex flex-wrap gap-2">
               <button className={secondaryClass} disabled={busy} onClick={() => open(kind, source)}>编辑配置</button>
               <button className={secondaryClass} disabled={busy} onClick={() => void run("test", source)}>测试连接</button>
@@ -108,15 +124,25 @@ export default function Page() {
         <pre className="overflow-x-auto whitespace-pre-wrap text-xs">{JSON.stringify(preview.diff[key] || [], null, 2)}</pre>
       </details>)}
     </section>}
-    {editor && <RbacDialog title={kinds[editor.source_type] + " 配置"} busy={busy} error={error} submit="保存"
+    {editor && <RbacDialog title={kinds[editor.source_type] + " 配置"} busy={busy} error={error} submit={editor.source_type === "oidc" && !editor.id ? "生成 Callback URL" : "保存"}
       onClose={() => setEditor(undefined)} onSubmit={() => void run("save", editor)}>
       <label className="block">名称<input className={fieldClass} required value={editor.name}
         onChange={e => setEditor({ ...editor, name: e.target.value })} /></label>
       <label className="block"><input type="checkbox" checked={editor.enabled} onChange={e => setEditor({ ...editor, enabled: e.target.checked })} /> 启用</label>
+      {editor.source_type === "oidc" && <div className="space-y-2">
+        <label className="block">Callback URL
+          <input readOnly className={fieldClass} value={callback} placeholder="保存身份源后生成" />
+        </label>
+        <button type="button" disabled={!callback} className={secondaryClass} onClick={async () => {
+          try { await navigator.clipboard.writeText(callback); setCopyNotice("已复制"); }
+          catch { setCopyNotice("复制失败，请手动复制 Callback URL。"); }
+        }}>复制 Callback URL</button>
+        <span role="status" className="text-xs text-slate-400">{copyNotice}</span>
+      </div>}
       {editor.source_type !== "local" && <>
         {editor.id > 0 && <label className="block"><input type="checkbox" checked={replaceConfig}
           onChange={e => setReplaceConfig(e.target.checked)} /> 更新连接配置和凭据</label>}
-        {replaceConfig && configFields[editor.source_type].map(([key, label]) => <label key={key} className="block">{label}
+        {replaceConfig && (editor.source_type !== "oidc" || editor.id > 0) && configFields[editor.source_type].map(([key, label]) => <label key={key} className="block">{label}
           <input className={fieldClass} required={key === "url"} type={secretFields.includes(key) ? "password" : "text"}
             autoComplete="off" value={config[key]} onChange={e => setConfig({ ...config, [key]: e.target.value })} />
         </label>)}
