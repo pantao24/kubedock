@@ -91,6 +91,15 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
         },
       },
       {
+        id: "action:new-ticket",
+        group: "快捷操作",
+        title: "发起运维工单",
+        subtitle: "打开工单发起向导（按流程模板或业务事件自动匹配审批与执行流）",
+        keywords: "itsm ticket workflow new 发起 工单 审批 临时权限 运维脚本",
+        icon: Plus,
+        action: () => go("/itsm/tickets?new=1"),
+      },
+      {
         id: "action:toggle-theme",
         group: "快捷操作",
         title: theme === "dark" ? "切换到亮色主题（Light）" : "切换到暗色主题（Dark）",
@@ -105,6 +114,11 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
     ];
 
     const extraKeywords: Record<string, string> = {
+      "/itsm/tickets": "itsm ticket chg approval 工单 审批 待办 发起",
+      "/itsm/workflows": "itsm workflow flowable dag trigger binding 流程 编排 触发 绑定 网关 模板",
+      "/itsm/scripts": "itsm script ops shell python sandbox dry-run 脚本 运维 沙箱 干跑",
+      "/itsm/policies": "itsm policy approval 审批 策略 规则",
+      "/itsm/freeze": "itsm freeze calendar window 封网 变更日历 窗口",
       "/admin/iam/sources": "ldap ad oa scim oidc sso 飞书 钉钉 企微 企业微信 单点登录 身份源 同步 目录",
       "/admin/iam/users": "iam user member 用户 成员 账号",
       "/admin/system/integrations": "git registry harbor notify webhook 镜像仓库 连接器",

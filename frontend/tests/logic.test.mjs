@@ -269,3 +269,109 @@ test("buildSourceConfigPayload emits dedicated fields per identity source kind",
     },
   );
 });
+
+import {
+  buildInitialFormValues,
+  computeWorkflowGraphLayout,
+  eventOverlapsDay,
+  formatMatchConditions,
+  formatSlaRemaining,
+  getNodeVisualState,
+  parseMatchConditionsText,
+  validateDynamicForm,
+} from "../src/lib/itsmWorkflow.ts";
+
+test("ITSM navigation exposes all 5 workflow and change governance entries", () => {
+  const itsmGroup = workbench.find((g) => g.label === "工单与变更");
+  assert.ok(itsmGroup);
+  assert.deepEqual(
+    itsmGroup.items.map((item) => item.href),
+    ["/itsm/tickets", "/itsm/workflows", "/itsm/scripts", "/itsm/policies", "/itsm/freeze"],
+  );
+});
+
+test("getNodeVisualState maps execution and instance states to illuminated graph colors", () => {
+  const inst = { status: "waiting_approval", current_node_keys: ["approve_p0"] };
+  const execs = [
+    { id: 1, instance_id: 1, node_key: "start", node_type: "start", node_name: "发起", status: "succeeded", assignees: [], votes: [], started_at: "2026-12-24T00:00:00Z" },
+    { id: 2, instance_id: 1, node_key: "approve_p0", node_type: "approval", node_name: "P0审批", status: "waiting_approval", assignees: ["zhangwei"], votes: [], started_at: "2026-12-24T00:01:00Z" },
+    { id: 3, instance_id: 1, node_key: "freeze_check", node_type: "freeze_gate", node_name: "封网", status: "blocked_by_freeze", assignees: [], votes: [], started_at: "2026-12-24T00:02:00Z" },
+    { id: 4, instance_id: 1, node_key: "run_script", node_type: "script_task", node_name: "脚本", status: "failed", assignees: [], votes: [], started_at: "2026-12-24T00:03:00Z" },
+  ];
+  assert.equal(getNodeVisualState("start", inst, execs).visual, "succeeded");
+  assert.equal(getNodeVisualState("approve_p0", inst, execs).visual, "active");
+  assert.equal(getNodeVisualState("freeze_check", inst, execs).visual, "blocked");
+  assert.equal(getNodeVisualState("run_script", inst, execs).visual, "failed");
+  assert.equal(getNodeVisualState("notify_done", inst, execs).visual, "pending");
+});
+
+test("computeWorkflowGraphLayout layers branching gateway workflows topologically", () => {
+  const layout = computeWorkflowGraphLayout({
+    nodes: [
+      { key: "start", type: "start", name: "Start" },
+      { key: "gw", type: "gateway", name: "Gateway" },
+      { key: "b1", type: "approval", name: "Branch 1" },
+      { key: "b2", type: "approval", name: "Branch 2" },
+      { key: "join", type: "freeze_gate", name: "Freeze" },
+    ],
+    edges: [
+      { from: "start", to: "gw" },
+      { from: "gw", to: "b1", condition: 'form.tier == "P0"' },
+      { from: "gw", to: "b2", is_default: true },
+      { from: "b1", to: "join" },
+      { from: "b2", to: "join" },
+    ],
+  });
+  const byKey = new Map(layout.nodes.map((n) => [n.node.key, n]));
+  assert.equal(byKey.get("start").layer, 0);
+  assert.equal(byKey.get("gw").layer, 1);
+  assert.equal(byKey.get("b1").layer, 2);
+  assert.equal(byKey.get("b2").layer, 2);
+  assert.notEqual(byKey.get("b1").y, byKey.get("b2").y);
+  assert.equal(byKey.get("join").layer, 3);
+});
+
+test("dynamic form initialization and validation enforce required, number, and option constraints", () => {
+  const schema = [
+    { key: "app_code", label: "应用", type: "app_select", required: true, default: "order-api" },
+    { key: "ttl_hours", label: "时长", type: "number", required: true, default: 4 },
+    { key: "tier", label: "等级", type: "select", required: true, options: ["P0", "P1"] },
+    { key: "dry_run", label: "演练", type: "boolean" },
+  ];
+  const init = buildInitialFormValues(schema);
+  assert.deepEqual(init, { app_code: "order-api", ttl_hours: 4, tier: "P0", dry_run: false });
+  assert.equal(validateDynamicForm(schema, init).valid, true);
+
+  const bad = validateDynamicForm(schema, { app_code: "  ", ttl_hours: "abc", tier: "P9", dry_run: false });
+  assert.equal(bad.valid, false);
+  assert.match(bad.errors.app_code, /应用/);
+  assert.match(bad.errors.ttl_hours, /有效数字/);
+  assert.match(bad.errors.tier, /可选范围/);
+});
+
+test("parseMatchConditionsText parses key=value pairs, types, JSON objects, and flags invalid input", () => {
+  assert.deepEqual(parseMatchConditionsText("env=prod, tier=P0, replicas=3, force=true"), {
+    conditions: { env: "prod", tier: "P0", replicas: 3, force: true },
+  });
+  assert.deepEqual(parseMatchConditionsText('{"env":"prod","tier":"P0"}'), {
+    conditions: { env: "prod", tier: "P0" },
+  });
+  assert.equal(formatMatchConditions({ env: "prod", tier: "P0" }), "env=prod, tier=P0");
+  assert.ok(parseMatchConditionsText("missing_equals").error);
+  assert.ok(parseMatchConditionsText("{invalid json").error);
+});
+
+test("SLA countdown and calendar day overlap evaluate boundaries accurately", () => {
+  const now = Date.parse("2026-12-24T10:00:00Z");
+  const ok = formatSlaRemaining("2026-12-24T12:30:00Z", now, undefined, "waiting_approval");
+  assert.equal(ok.breached, false);
+  assert.match(ok.text, /2h 30m/);
+
+  const over = formatSlaRemaining("2026-12-24T09:15:00Z", now, undefined, "waiting_approval");
+  assert.equal(over.breached, true);
+  assert.match(over.text, /已超时 45m/);
+
+  const ev = { start_at: "2026-12-24T08:00:00Z", end_at: "2026-12-25T08:00:00Z" };
+  assert.equal(eventOverlapsDay(ev, new Date("2026-12-24T00:00:00Z")), true);
+  assert.equal(eventOverlapsDay(ev, new Date("2026-12-26T00:00:00Z")), false);
+});

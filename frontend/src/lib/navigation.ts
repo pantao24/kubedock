@@ -8,8 +8,11 @@ export const workbench = [
     { href: "/clusters", label: "K8s 集群" }, { href: "/infra/environments", label: "标准环境目录" },
   ] },
   { label: "工单与变更", items: [
-    { href: "/itsm/tickets", label: "统一工单池" }, { href: "/itsm/policies", label: "审批流策略" },
-    { href: "/itsm/freeze", label: "封网与变更窗口" },
+    { href: "/itsm/tickets", label: "统一工单池" },
+    { href: "/itsm/workflows", label: "流程编排与触发绑定" },
+    { href: "/itsm/scripts", label: "运维脚本库" },
+    { href: "/itsm/policies", label: "审批策略" },
+    { href: "/itsm/freeze", label: "变更日历与封网" },
   ] },
   { label: "资产中心 (CMDB)", items: [
     { href: "/cmdb/projects", label: "项目管理" }, { href: "/cmdb/teams", label: "部门与团队" },

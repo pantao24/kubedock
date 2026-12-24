@@ -1,12 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowRight,
+  CalendarClock,
   Check,
   CheckCircle2,
   Clock,
   FileDiff,
+  GitBranch,
+  Plus,
   RefreshCw,
   RotateCw,
   Search,
@@ -16,17 +21,28 @@ import {
 } from "lucide-react";
 import LegacyTickets from "@/components/LegacyTickets";
 import StatusBadge from "@/components/ui/StatusBadge";
+import StartTicketModal from "@/components/itsm/StartTicketModal";
+import { useGovernance } from "@/components/UserContext";
 import {
   Heading,
   LoadState,
   fieldClass,
+  primaryClass,
   secondaryClass,
   useWorkspaceData,
   useWorkspaceRequest,
 } from "@/components/WorkspaceData";
 import { ticketQuery } from "@/lib/workspace";
+import {
+  PRIORITY_META,
+  WORKFLOW_CATEGORIES,
+  WorkflowInstance,
+  formatDateTime,
+  formatSlaRemaining,
+  getCategoryMeta,
+} from "@/lib/itsmWorkflow";
 
-interface Ticket {
+interface LegacyTicket {
   ticket_id: string;
   title: string;
   category: string;
@@ -49,26 +65,64 @@ interface Ticket {
   app_code?: string;
 }
 
-const categoryLabels: Record<string, { label: string; cls: string }> = {
-  release_approval: {
-    label: "发布审批",
-    cls: "border-sky-500/25 bg-sky-500/10 text-sky-300",
-  },
-  k8s_change: {
-    label: "K8s 变更",
-    cls: "border-indigo-500/25 bg-indigo-500/10 text-indigo-300",
-  },
-};
-
-export default function Page() {
-  const [scope, setScope] = useState("pending_mine");
+export default function TicketsPage() {
+  const router = useRouter();
+  const { currentUser } = useGovernance();
+  const [scope, setScope] = useState("all");
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
-  const state = useWorkspaceData<{ tickets: Ticket[] }>(
+  const [showStartModal, setShowStartModal] = useState(false);
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("new") === "1") setShowStartModal(true);
+    }
+    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const legacyState = useWorkspaceData<{ tickets: LegacyTicket[] }>(
     "itsm/tickets?" + ticketQuery(scope, category, status, search),
   );
-  if (state.missing) return <LegacyTickets />;
+
+  const instanceQuery = useMemo(() => {
+    const q = new URLSearchParams();
+    if (scope === "created_by_me") q.set("scope", "created_by_me");
+    if (scope === "pending_mine" && !status) q.set("status", "waiting_approval");
+    if (status) q.set("status", status);
+    if (category) q.set("category", category);
+    if (search.trim()) q.set("q", search.trim());
+    q.set("limit", "100");
+    return q.toString();
+  }, [scope, category, status, search]);
+
+  const instancesState = useWorkspaceData<{ instances: WorkflowInstance[] }>(
+    "itsm/instances?" + instanceQuery,
+  );
+
+  if (legacyState.missing && instancesState.missing) return <LegacyTickets />;
+
+  const instances = useMemo(() => {
+    const raw = instancesState.data?.instances || [];
+    if (scope === "pending_mine" && currentUser) {
+      return raw.filter((inst) =>
+        ["waiting_approval", "blocked_by_freeze", "failed"].includes(inst.status),
+      );
+    }
+    return raw;
+  }, [instancesState.data, scope, currentUser]);
+
+  const legacyTickets = legacyState.data?.tickets || [];
+  const loaded = !!instancesState.data || !!legacyState.data;
+  const totalCount = instances.length + legacyTickets.length;
+
+  const reloadAll = () => {
+    instancesState.reload();
+    legacyState.reload();
+  };
 
   const selectClass =
     "h-8 rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs text-white outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20";
@@ -77,12 +131,22 @@ export default function Page() {
     <div className="space-y-5">
       <Heading
         title="统一工单池"
-        subtitle="集中处理生产发布审批、K8s 生产扩缩容与高危变更会签，完整保留 Diff 与审批审计链路。"
+        subtitle="融合新版统一流程工单（CHG）与生产发布、K8s 高危变更审批，支持一键发起自动化工单、可视化追踪与 SLA 监控。"
       >
-        <button type="button" className={secondaryClass} onClick={state.reload}>
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-          刷新队列
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={secondaryClass} onClick={reloadAll}>
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            刷新队列
+          </button>
+          <button
+            type="button"
+            className={primaryClass}
+            onClick={() => setShowStartModal(true)}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            发起工单
+          </button>
+        </div>
       </Heading>
 
       {/* Unified Scope + Filter Toolbar */}
@@ -93,9 +157,9 @@ export default function Page() {
           aria-label="工单范围"
         >
           {[
-            ["pending_mine", "待我审批"],
-            ["created_by_me", "我发起的"],
             ["all", "全部工单"],
+            ["pending_mine", "待我处理"],
+            ["created_by_me", "我发起的"],
           ].map(([key, label]) => (
             <button
               key={key}
@@ -121,8 +185,11 @@ export default function Page() {
             className={selectClass}
           >
             <option value="">全部类型</option>
-            <option value="release_approval">发布审批</option>
-            <option value="k8s_change">K8s 变更</option>
+            {WORKFLOW_CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
           </select>
 
           <select
@@ -132,18 +199,24 @@ export default function Page() {
             className={selectClass}
           >
             <option value="">全部状态</option>
-            <option value="pending">待审批</option>
-            <option value="approved">已通过</option>
-            <option value="rejected">已拒绝</option>
-            <option value="blocked_freeze">封网挂起</option>
+            <option value="waiting_approval">等待审批</option>
+            <option value="running">执行中</option>
+            <option value="blocked_by_freeze">封网挂起</option>
+            <option value="succeeded">已办结</option>
             <option value="failed">执行失败</option>
+            <option value="rejected">已驳回</option>
+            <option value="withdrawn">已撤回</option>
+            <option value="pending">待审批 (经典)</option>
           </select>
 
-          <div className="relative w-48">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" aria-hidden="true" />
+          <div className="relative w-52">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+              aria-hidden="true"
+            />
             <input
               aria-label="搜索工单"
-              placeholder="搜标题、应用或单号…"
+              placeholder="搜 CHG 单号、标题或应用…"
               className="h-8 w-full rounded-lg border border-slate-700 bg-slate-900 pr-3 pl-8 text-xs text-white placeholder:text-slate-500 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -152,30 +225,161 @@ export default function Page() {
         </div>
       </div>
 
-      <LoadState error={state.error} loaded={!!state.data} />
+      <LoadState error={instancesState.error || legacyState.error} loaded={loaded} />
 
-      {state.data && !state.data.tickets?.length && (
+      {loaded && totalCount === 0 && (
         <div className="kd-surface flex flex-col items-center justify-center rounded-xl border-dashed py-14 text-center">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400">
             <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
           </div>
           <p className="mt-3 text-sm font-medium text-white">当前筛选条件下暂无工单</p>
           <p className="mt-1 text-xs text-slate-400">
-            切换上方范围（如「全部工单」）或清空筛选条件可查看历史审批记录。
+            点击右上角「+ 发起工单」可按内置流程模板一键创建自动化审批工单。
           </p>
+          <button
+            type="button"
+            onClick={() => setShowStartModal(true)}
+            className={`${primaryClass} mt-4`}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            立即发起工单
+          </button>
         </div>
       )}
 
-      <div className="space-y-3.5">
-        {state.data?.tickets?.map((ticket) => (
-          <TicketCard key={ticket.ticket_id} ticket={ticket} reload={state.reload} />
-        ))}
-      </div>
+      {/* Workflow Instances (CHG-...) Section */}
+      {instances.length > 0 && (
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="kd-section-eyebrow">统一流程工单实例 ({instances.length})</span>
+            <Link
+              href="/itsm/workflows"
+              className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300"
+            >
+              <GitBranch className="h-3 w-3" aria-hidden="true" />
+              管理流程模板与触发绑定
+            </Link>
+          </div>
+          <div className="space-y-2.5">
+            {instances.map((inst) => (
+              <WorkflowInstanceRow key={inst.id} instance={inst} now={now} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Classic Release / K8s Tickets Section */}
+      {legacyTickets.length > 0 && (
+        <section className="space-y-2.5">
+          <div className="px-1">
+            <span className="kd-section-eyebrow">经典发布与 K8s 变更单 ({legacyTickets.length})</span>
+          </div>
+          <div className="space-y-3">
+            {legacyTickets.map((ticket) => (
+              <LegacyTicketCard key={ticket.ticket_id} ticket={ticket} reload={reloadAll} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {showStartModal && (
+        <StartTicketModal
+          onClose={() => setShowStartModal(false)}
+          onCreated={(detail) => {
+            setShowStartModal(false);
+            router.push(`/itsm/tickets/${detail.id}`);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function TicketCard({ ticket, reload }: { ticket: Ticket; reload: () => void }) {
+function WorkflowInstanceRow({ instance, now }: { instance: WorkflowInstance; now: number }) {
+  const cat = getCategoryMeta(instance.category);
+  const prio = PRIORITY_META[instance.priority] || PRIORITY_META.normal;
+  const sla = formatSlaRemaining(instance.sla_due_at, now, instance.finished_at, instance.status);
+
+  return (
+    <Link
+      href={`/itsm/tickets/${instance.id}`}
+      className="kd-surface-interactive group block rounded-xl p-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-300">
+              {instance.ticket_no}
+            </span>
+            <span className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${cat.badgeClass}`}>
+              {cat.label}
+            </span>
+            <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${prio.cls}`}>
+              {prio.label}
+            </span>
+            {instance.environment && (
+              <span className="rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                {instance.environment}
+              </span>
+            )}
+            <h2 className="truncate text-[14px] font-semibold tracking-tight text-white transition group-hover:text-sky-300">
+              {instance.title}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400">
+            <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+              <GitBranch className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              {instance.definition_code}@v{instance.definition_version}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <User className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              发起人 <strong className="font-medium text-slate-200">{instance.requester}</strong>
+            </span>
+            {instance.current_node_keys?.length > 0 && (
+              <span className="inline-flex items-center gap-1">
+                当前节点
+                <code className="kd-inline-code rounded px-1.5 py-0.5 font-mono text-[11px]">
+                  {instance.current_node_keys.join(", ")}
+                </code>
+              </span>
+            )}
+            {instance.planned_start_at && (
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400">
+                <CalendarClock className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                计划 {formatDateTime(instance.planned_start_at)}
+              </span>
+            )}
+            {sla && (
+              <span
+                className={`inline-flex items-center gap-1 font-mono text-[11px] font-medium ${
+                  sla.breached
+                    ? "text-rose-400"
+                    : sla.urgent
+                    ? "text-amber-300"
+                    : "text-slate-400"
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                {sla.text}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2.5">
+          <StatusBadge status={instance.status} />
+          <ArrowRight
+            className="h-4 w-4 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-sky-400"
+            aria-hidden="true"
+          />
+        </div>
+      </div>
+    </Link>
+  );
+}
+
+function LegacyTicketCard({ ticket, reload }: { ticket: LegacyTicket; reload: () => void }) {
   const send = useWorkspaceRequest();
   const [comment, setComment] = useState("");
   const [error, setError] = useState("");
@@ -193,10 +397,7 @@ function TicketCard({ ticket, reload }: { ticket: Ticket; reload: () => void }) 
   const approvedVotes = ticket.votes?.filter((vote) => vote.decision === "approve").length ?? 0;
   const reqVotes = ticket.required_approvals ?? 0;
   const progressPct = reqVotes > 0 ? Math.min(100, Math.round((approvedVotes / reqVotes) * 100)) : 0;
-  const catMeta = categoryLabels[ticket.category] || {
-    label: ticket.category,
-    cls: "border-slate-700 bg-slate-800/80 text-slate-300",
-  };
+  const catMeta = getCategoryMeta(ticket.category);
 
   async function decide(action: "approve" | "reject" | "retry") {
     setBusy(true);
@@ -220,11 +421,10 @@ function TicketCard({ ticket, reload }: { ticket: Ticket; reload: () => void }) 
       id={`ticket-${ticket.ticket_id}`}
       className="kd-surface scroll-mt-20 space-y-4 rounded-xl p-5"
     >
-      {/* Header Row */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <span className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${catMeta.cls}`}>
+            <span className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${catMeta.badgeClass}`}>
               {catMeta.label}
             </span>
             <h2 className="text-[15px] font-semibold tracking-tight text-white">
@@ -264,7 +464,6 @@ function TicketCard({ ticket, reload }: { ticket: Ticket; reload: () => void }) 
         <StatusBadge status={ticket.status} />
       </div>
 
-      {/* Summary & Payload Delta */}
       {(ticket.summary || ticket.payload?.base_replicas != null) && (
         <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/50 px-3.5 py-3 text-xs text-slate-300">
           {ticket.summary && <p className="leading-relaxed">{ticket.summary}</p>}
@@ -283,7 +482,6 @@ function TicketCard({ ticket, reload }: { ticket: Ticket; reload: () => void }) 
         </div>
       )}
 
-      {/* Approval Progress */}
       {reqVotes > 0 && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
@@ -301,7 +499,6 @@ function TicketCard({ ticket, reload }: { ticket: Ticket; reload: () => void }) 
         </div>
       )}
 
-      {/* K8s Change Diff */}
       {ticket.category === "k8s_change" && ticket.payload != null && (
         <details className="rounded-lg border border-slate-800 bg-slate-900/40">
           <summary className="inline-flex w-full cursor-pointer items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-sky-400 hover:text-sky-300">
@@ -314,7 +511,6 @@ function TicketCard({ ticket, reload }: { ticket: Ticket; reload: () => void }) 
         </details>
       )}
 
-      {/* Decision Bar */}
       {(ticket.can_approve || ticket.can_retry) && (
         <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3.5">
           {ticket.can_approve && (
