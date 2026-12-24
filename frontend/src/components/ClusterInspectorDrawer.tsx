@@ -15,8 +15,8 @@ import InspectorTerminalPanel from "@/components/cluster/inspector/InspectorTerm
 import InspectorYamlPanel from "@/components/cluster/inspector/InspectorYamlPanel";
 import ProductionApproval, { useToast } from "./ProductionApproval";
 import { deploymentApproval } from "./cluster/inspector/deploymentApproval";
-import type { ProductionChangeInput } from "@/lib/types";
-import { apiFetch, requiresApproval } from "@/lib/api";
+import type { DryRunApplyResult, ProductionChangeInput } from "@/lib/types";
+import { apiFetch, dryRunUpdateResourceYAML, requiresApproval } from "@/lib/api";
 import { canApplyKind, getActionDecision, hasGlobalPermission, systemNamespaces } from "@/lib/clusterPermissions";
 import {
   API_BASE,
@@ -52,6 +52,7 @@ import {
   RotateCcw,
   ScrollText,
   Server,
+  ShieldAlert,
   ShieldCheck,
   Terminal,
   Trash2,
@@ -81,6 +82,7 @@ interface Props {
   clusterPerms?: ClusterPermissionSummary | null;
   onClose: () => void;
   onToggleCordon: (nodeName: string, unschedulable: boolean) => void;
+  onOpenDrain?: (node: ClusterNodeInfo) => void;
   onOpenScale: (dep: ClusterDeploymentInfo) => void;
   onRestartDeployment: (dep: ClusterDeploymentInfo) => void;
   onDeletePod: (pod: ClusterPodInfo) => void;
@@ -94,6 +96,7 @@ export default function ClusterInspectorDrawer({
   clusterPerms,
   onClose,
   onToggleCordon,
+  onOpenDrain,
   onOpenScale,
   onRestartDeployment,
   onDeletePod,
@@ -110,6 +113,8 @@ export default function ClusterInspectorDrawer({
   const [yamlText, setYamlText] = useState("");
   const [yamlEditing, setYamlEditing] = useState(false);
   const [yamlSaving, setYamlSaving] = useState(false);
+  const [yamlDryRunning, setYamlDryRunning] = useState(false);
+  const [yamlDryRunResult, setYamlDryRunResult] = useState<DryRunApplyResult | null>(null);
   const [yamlLoading, setYamlLoading] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -136,6 +141,7 @@ export default function ClusterInspectorDrawer({
   const [tail, setTail] = useState(200);
   const [followLogs, setFollowLogs] = useState(true);
   const [previousLogs, setPreviousLogs] = useState(false);
+  const [noPreviousLog, setNoPreviousLog] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logStreamState, setLogStreamState] = useState<"idle" | "streaming" | "eof" | "error">("idle");
   const [logError, setLogError] = useState("");
@@ -149,6 +155,7 @@ export default function ClusterInspectorDrawer({
     setOriginalYAML("");
     setYamlText("");
     setYamlEditing(false);
+    setYamlDryRunResult(null);
     setCmEditing(false);
     setDeleteOpen(false);
     setDeleteConfirmName("");
@@ -157,6 +164,7 @@ export default function ClusterInspectorDrawer({
     setSecNewVal("");
     setLogLines([]);
     setLogError("");
+    setNoPreviousLog(false);
     setLogStreamState("idle");
     setPreviousLogs(false);
     setFollowLogs(target.kind === "Pod" ? target.data.phase === "Running" : false);
@@ -286,6 +294,7 @@ export default function ClusterInspectorDrawer({
 
     setLogLines([]);
     setLogError("");
+    setNoPreviousLog(false);
     setLogStreamState("streaming");
 
     const q = new URLSearchParams({
@@ -307,8 +316,14 @@ export default function ClusterInspectorDrawer({
         if (!res.ok || !res.body) {
           const data = await res.json().catch(() => ({}));
           if (!ctrl.signal.aborted) {
-            setLogStreamState("error");
-            setLogError(data.error || "无法打开容器日志流（容器可能尚未启动或无上一次崩溃日志）");
+            if (res.status === 404 && (data.code === "NO_PREVIOUS_CONTAINER" || data.has_previous === false)) {
+              setNoPreviousLog(true);
+              setLogStreamState("eof");
+              setLogError(data.error || "该容器尚未发生崩溃重启，暂无上一次终止容器的日志");
+            } else {
+              setLogStreamState("error");
+              setLogError(data.error || "无法打开容器日志流（容器可能尚未启动或无上一次崩溃日志）");
+            }
           }
           return;
         }
@@ -450,6 +465,32 @@ export default function ClusterInspectorDrawer({
     }
   };
 
+  const handleDryRunYAML = async () => {
+    if (!canApply || target.kind === "Node" || target.kind === "Pod" || target.kind === "Secret") return;
+    setYamlDryRunning(true);
+    setDrawerErr("");
+    try {
+      const result = await dryRunUpdateResourceYAML(
+        clusterId,
+        target.kind,
+        target.data.namespace,
+        target.data.name,
+        yamlText,
+      );
+      setYamlDryRunResult(result);
+    } catch (err) {
+      setYamlDryRunResult({
+        dry_run: true,
+        valid: false,
+        resources: [],
+        warnings: [],
+        error: err instanceof Error ? err.message : "Dry-Run 预检失败",
+      });
+    } finally {
+      setYamlDryRunning(false);
+    }
+  };
+
   const handleSaveYAML = async () => {
     if (!canApply || target.kind === "Node" || target.kind === "Pod") return;
     setYamlSaving(true);
@@ -473,6 +514,7 @@ export default function ClusterInspectorDrawer({
         return;
       }
       setYamlEditing(false);
+      setYamlDryRunResult(null);
       onResourceMutated(`已更新 ${data.kind} ${data.namespace}/${data.name}`, false);
       await loadYAML();
     } finally {
@@ -672,23 +714,35 @@ export default function ClusterInspectorDrawer({
             canDeleteResource) && (
             <div className="flex items-center gap-1.5">
               {target.kind === "Node" && canCordon && (
-                <button
-                  type="button"
-                  onClick={() => onToggleCordon(target.data.name, target.data.unschedulable)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
-                >
-                  {target.data.unschedulable ? (
-                    <>
-                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      恢复调度
-                    </>
-                  ) : (
-                    <>
-                      <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      禁止调度
-                    </>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onToggleCordon(target.data.name, target.data.unschedulable)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                  >
+                    {target.data.unschedulable ? (
+                      <>
+                        <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        恢复调度
+                      </>
+                    ) : (
+                      <>
+                        <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        禁止调度
+                      </>
+                    )}
+                  </button>
+                  {onOpenDrain && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDrain(target.data)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                      安全驱逐
+                    </button>
                   )}
-                </button>
+                </>
               )}
               {target.kind === "Deployment" && <ScaleButton decision={scale} onClick={() => onOpenScale(target.data)} />}
               {target.kind === "Deployment" && canRestart && (
@@ -849,9 +903,11 @@ export default function ClusterInspectorDrawer({
           {/* LIVE STREAMING LOGS TAB (POD ONLY) */}
           {activeTab === "logs" && canLogs && target.kind === "Pod" && (
             <InspectorLogsPanel
+              clusterId={clusterId}
               logStreamState={logStreamState}
               followLogs={followLogs}
               previousLogs={previousLogs}
+              noPreviousLog={noPreviousLog}
               target={target}
               container={container}
               setContainer={setContainer}
@@ -887,11 +943,15 @@ export default function ClusterInspectorDrawer({
               setYamlEditing={setYamlEditing}
               loadYAML={loadYAML}
               yamlSaving={yamlSaving}
+              yamlDryRunning={yamlDryRunning}
+              yamlDryRunResult={yamlDryRunResult}
+              handleDryRunYAML={handleDryRunYAML}
               handleSaveYAML={handleSaveYAML}
               handleCopy={handleCopy}
               yamlText={yamlText}
               copiedKey={copiedKey}
               setYamlText={setYamlText}
+              onClearDryRun={() => setYamlDryRunResult(null)}
               yamlLoading={yamlLoading}
             />
           )}

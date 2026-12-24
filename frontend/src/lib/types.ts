@@ -127,10 +127,22 @@ export interface YAMLDiffSummary {
   lines: DiffLine[];
 }
 
+export interface SemanticChange {
+  field: string;
+  category: string;
+  key?: string;
+  old_value: string;
+  new_value: string;
+  severity: "info" | "warning" | "high" | string;
+  masked?: boolean;
+  summary: string;
+}
+
 export interface YAMLPreviewResponse {
   rendered_yaml: string;
   live_yaml: string;
   diff: YAMLDiffSummary;
+  semantic_changes?: SemanticChange[];
 }
 
 export interface AppSummary {
@@ -186,6 +198,15 @@ export interface ReleaseRecord {
   diagnostic_summary?: string;
   canary_logs?: string;
   canary_preview_service?: string;
+  bluegreen_state?: string;
+  preview_color?: string;
+  preview_service?: string;
+  preview_image?: string;
+  previous_color?: string;
+  bluegreen_actor?: string;
+  bluegreen_changed_at?: string;
+  artifact_id?: number;
+  image_digest?: string;
   cluster?: string;
   namespace?: string;
   execution_mode?: string;
@@ -193,13 +214,28 @@ export interface ReleaseRecord {
   app_code: string;
   environment: string;
   strategy: Strategy;
-  action: "deploy" | "rollback";
+  action: "deploy" | "rollback" | "promote" | string;
   image: string;
   previous_image: string;
   active_color: string;
   status: string;
   rendered_yaml: string;
   created_at: string;
+}
+
+export interface PromoteArtifactResult {
+  mode: "released" | "waiting_approval";
+  artifact_id: number;
+  full_image: string;
+  image_digest?: string;
+  immutable_ref: string;
+  target_env: string;
+  strategy: Strategy;
+  execution_mode: string;
+  release?: ReleaseRecord;
+  approval?: ApprovalItem;
+  run?: PipelineRun;
+  message: string;
 }
 
 export interface PipelineRun {
@@ -752,6 +788,59 @@ export interface ClusterOverview {
   checked_at: string;
 }
 
+export interface NodeTaintInfo {
+  key: string;
+  value?: string;
+  effect: string;
+}
+
+export interface NodeConditionSummary {
+  type: string;
+  status: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface NodeDrainOptions {
+  ignore_daemonsets: boolean;
+  delete_empty_dir_data?: boolean;
+  grace_period_seconds?: number;
+  dry_run: boolean;
+}
+
+export interface DrainPodItem {
+  namespace: string;
+  name: string;
+  owner_kind?: string;
+  reason?: string;
+}
+
+export interface NodeDrainResult {
+  node_name: string;
+  cordoned: boolean;
+  dry_run: boolean;
+  evicted_pods: DrainPodItem[];
+  skipped_pods: DrainPodItem[];
+  errors: string[];
+}
+
+export interface DryRunResourceResult {
+  kind: string;
+  namespace?: string;
+  name: string;
+  action?: string;
+  valid: boolean;
+  error?: string;
+}
+
+export interface DryRunApplyResult {
+  dry_run: boolean;
+  valid: boolean;
+  resources: DryRunResourceResult[];
+  warnings: string[];
+  error?: string;
+}
+
 export interface ClusterNodeInfo {
   cpu_usage_millis?: number;
   memory_usage_bytes?: number;
@@ -763,6 +852,8 @@ export interface ClusterNodeInfo {
   unschedulable: boolean;
   roles: string[];
   labels?: Record<string, string>;
+  taints?: NodeTaintInfo[];
+  conditions?: NodeConditionSummary[];
   internal_ip: string;
   kubelet_version: string;
   os_image: string;
@@ -952,6 +1043,13 @@ export interface ClusterEventInfo {
   diagnosis: string;
   count: number;
   last_timestamp: string;
+}
+
+export interface ClusterEventsResponse {
+  events: ClusterEventInfo[];
+  warning_count: number;
+  normal_count: number;
+  total: number;
 }
 
 export const API_BASE =

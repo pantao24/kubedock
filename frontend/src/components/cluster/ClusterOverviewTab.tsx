@@ -5,11 +5,13 @@ import type { InspectedTarget } from "@/components/ClusterInspectorDrawer";
 import { hasGlobalPermission } from "@/lib/clusterPermissions";
 import {
   ClusterDetailResponse,
+  ClusterNodeInfo,
   ClusterPermissionSummary
 } from "@/lib/types";
 import {
   PauseCircle,
-  PlayCircle
+  PlayCircle,
+  ShieldAlert
 } from "lucide-react";
 import React from "react";
 
@@ -25,6 +27,7 @@ interface Props {
   setInspected: React.Dispatch<React.SetStateAction<{ target: InspectedTarget; tab: "overview" | "events" | "logs" | "terminal" | "yaml"; } | null>>;
   clusterPerms: ClusterPermissionSummary;
   handleToggleCordon: (nodeName: string, currentlyUnschedulable: boolean) => Promise<void>;
+  onOpenDrain: (node: ClusterNodeInfo) => void;
 }
 
 export default function ClusterOverviewTab({
@@ -39,6 +42,7 @@ export default function ClusterOverviewTab({
   setInspected,
   clusterPerms,
   handleToggleCordon,
+  onOpenDrain,
 }: Props) {
   return (
     <div className="space-y-5">
@@ -100,6 +104,26 @@ export default function ClusterOverviewTab({
                           {r}
                         </span>
                       ))}
+                      {(n.taints || []).map((t, idx) => {
+                        const text = t.value
+                          ? `${t.key}=${t.value}:${t.effect}`
+                          : `${t.key}:${t.effect}`;
+                        const style =
+                          t.effect === "NoExecute"
+                            ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                            : t.effect === "NoSchedule"
+                            ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                            : "border-indigo-500/30 bg-indigo-500/10 text-indigo-300";
+                        return (
+                          <span
+                            key={`${t.key}-${t.effect}-${idx}`}
+                            title={`污点 Taint: ${text}`}
+                            className={`max-w-[200px] truncate rounded border px-1.5 py-0.5 font-mono text-[10px] ${style}`}
+                          >
+                            {text}
+                          </span>
+                        );
+                      })}
                     </div>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
@@ -118,6 +142,17 @@ export default function ClusterOverviewTab({
                           已禁止调度 (Cordoned)
                         </span>
                       )}
+                      {(n.conditions || [])
+                        .filter((c) => c.type !== "Ready" && c.status === "True")
+                        .map((c) => (
+                          <span
+                            key={c.type}
+                            title={c.message || c.reason || c.type}
+                            className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] text-rose-300"
+                          >
+                            {c.type}
+                          </span>
+                        ))}
                     </div>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-300">
@@ -159,27 +194,37 @@ export default function ClusterOverviewTab({
                     onClick={(e) => e.stopPropagation()}
                   >
                     {hasGlobalPermission(clusterPerms, "cluster:node_cordon") ? (
-                      <button
-                        type="button"
-                        onClick={() => handleToggleCordon(n.name, n.unschedulable)}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                          n.unschedulable
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                            : "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
-                        }`}
-                      >
-                        {n.unschedulable ? (
-                          <>
-                            <PlayCircle className="h-3.5 w-3.5" />
-                            恢复调度
-                          </>
-                        ) : (
-                          <>
-                            <PauseCircle className="h-3.5 w-3.5" />
-                            禁止调度
-                          </>
-                        )}
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCordon(n.name, n.unschedulable)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                            n.unschedulable
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                              : "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                          }`}
+                        >
+                          {n.unschedulable ? (
+                            <>
+                              <PlayCircle className="h-3.5 w-3.5" />
+                              恢复调度
+                            </>
+                          ) : (
+                            <>
+                              <PauseCircle className="h-3.5 w-3.5" />
+                              禁止调度
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenDrain(n)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/20"
+                        >
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                          安全驱逐 (Drain)
+                        </button>
+                      </div>
                     ) : (
                       <span className="text-[11px] text-slate-500">仅管理员可操作</span>
                     )}

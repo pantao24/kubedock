@@ -13,6 +13,7 @@ import {
   ClusterJobInfo,
   ClusterNamespaceInfo,
   ClusterNetworkConfig,
+  ClusterNodeInfo,
   ClusterPermissionSummary,
   ClusterPodInfo,
   ClusterStatefulSetInfo,
@@ -61,11 +62,15 @@ export function useClusterConsole(clusterId: string, clusterPerms: ClusterPermis
   const [pods, setPods] = useState<ClusterPodInfo[]>([]);
   const [networkCfg, setNetworkCfg] = useState<ClusterNetworkConfig | null>(null);
   const [events, setEvents] = useState<ClusterEventInfo[]>([]);
+  const [eventCounts, setEventCounts] = useState({ warning: 0, normal: 0, total: 0 });
 
   const [selectedNs, setSelectedNs] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [onlyUnhealthy, setOnlyUnhealthy] = useState<boolean>(false);
-  const [onlyWarnings, setOnlyWarnings] = useState<boolean>(false);
+  const [eventTypeFilter, setEventTypeFilter] = useState<"all" | "Warning" | "Normal">("all");
+  const [eventKindFilter, setEventKindFilter] = useState<string>("all");
+  const [eventQuery, setEventQuery] = useState<string>("");
+  const [debouncedEventQuery, setDebouncedEventQuery] = useState<string>("");
 
   const [loading, setLoading] = useState<boolean>(true);
   const [tabLoading, setTabLoading] = useState<boolean>(false);
@@ -84,6 +89,12 @@ export function useClusterConsole(clusterId: string, clusterPerms: ClusterPermis
     tab: "overview" | "events" | "logs" | "terminal" | "yaml";
   } | null>(null);
   const [scaleModal, setScaleModal] = useState<ClusterDeploymentInfo | null>(null);
+  const [drainModalNode, setDrainModalNode] = useState<ClusterNodeInfo | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedEventQuery(eventQuery.trim()), 220);
+    return () => window.clearTimeout(timer);
+  }, [eventQuery]);
 
   const loadOverview = useCallback(
     async (silent = false) => {
@@ -144,15 +155,28 @@ export function useClusterConsole(clusterId: string, clusterPerms: ClusterPermis
           const data = await res.json().catch(() => ({}));
           if (res.ok) setNetworkCfg(data);
         } else if (activeTab === "events") {
-          const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/events${q}`);
+          const params = new URLSearchParams({ limit: "100" });
+          if (ns && ns !== "all") params.set("namespace", ns);
+          if (eventTypeFilter !== "all") params.set("type", eventTypeFilter);
+          if (eventKindFilter !== "all") params.set("kind", eventKindFilter);
+          if (debouncedEventQuery) params.set("q", debouncedEventQuery);
+          const res = await apiFetch(`${API_BASE}/clusters/${clusterId}/events?${params.toString()}`);
           const data = await res.json().catch(() => ({}));
-          if (res.ok) setEvents(data.events || []);
+          if (res.ok) {
+            const list: ClusterEventInfo[] = data.events || [];
+            setEvents(list);
+            setEventCounts({
+              warning: typeof data.warning_count === "number" ? data.warning_count : list.filter((e) => e.type === "Warning").length,
+              normal: typeof data.normal_count === "number" ? data.normal_count : list.filter((e) => e.type !== "Warning").length,
+              total: typeof data.total === "number" ? data.total : list.length,
+            });
+          }
         }
       } finally {
         setTabLoading(false);
       }
     },
-    [clusterId, detail?.live]
+    [clusterId, detail?.live, eventTypeFilter, eventKindFilter, debouncedEventQuery]
   );
 
   useEffect(() => {
@@ -290,9 +314,7 @@ export function useClusterConsole(clusterId: string, clusterPerms: ClusterPermis
     });
   }, [pods, searchQuery, onlyUnhealthy]);
 
-  const filteredEvents = useMemo(() => {
-    return events.filter((e) => !onlyWarnings || e.type === "Warning");
-  }, [events, onlyWarnings]);
+  const filteredEvents = events;
 
   const filteredServices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -367,12 +389,13 @@ export function useClusterConsole(clusterId: string, clusterPerms: ClusterPermis
     networkSubTab, setNetworkSubTab, configSubTab, setConfigSubTab, autoRefresh,
     setAutoRefresh, detail, namespaces, deployments, statefulsets,
     daemonsets, jobs, cronjobs, pods, networkCfg,
-    events, selectedNs, setSelectedNs, searchQuery, setSearchQuery,
-    onlyUnhealthy, setOnlyUnhealthy, onlyWarnings, setOnlyWarnings, loading,
+    events, eventCounts, selectedNs, setSelectedNs, searchQuery, setSearchQuery,
+    onlyUnhealthy, setOnlyUnhealthy, eventTypeFilter, setEventTypeFilter,
+    eventKindFilter, setEventKindFilter, eventQuery, setEventQuery, loading,
     tabLoading, notice, setNotice, showApplyYAML, setShowApplyYAML,
     showCreateCM, setShowCreateCM, showCreateSecret, setShowCreateSecret, showCreatePVC,
     setShowCreatePVC, showCreateNS, setShowCreateNS, inspected, setInspected,
-    scaleModal, setScaleModal, loadTabData, handleResourceMutated, handleRefresh,
+    scaleModal, setScaleModal, drainModalNode, setDrainModalNode, loadOverview, loadTabData, handleResourceMutated, handleRefresh,
     handleProbe, handleToggleCordon, handleRestartDeployment, handleDeletePod, filteredDeployments,
     filteredPods, filteredEvents, filteredServices, filteredIngresses, filteredConfigMaps,
     filteredSecrets, filteredPVCs, ov,

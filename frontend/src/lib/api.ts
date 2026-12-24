@@ -1,4 +1,13 @@
-import { API_BASE, ReleaseRecord, type ChangeRequest, type ProductionChangeInput } from "./types";
+import {
+  API_BASE,
+  type ChangeRequest,
+  type DryRunApplyResult,
+  type NodeDrainOptions,
+  type NodeDrainResult,
+  type ProductionChangeInput,
+  type PromoteArtifactResult,
+  type ReleaseRecord,
+} from "./types";
 
 // Support both the same-origin proxy and explicitly configured API origins.
 export async function apiFetch(url: string, options: RequestInit = {}) {
@@ -79,6 +88,115 @@ export function promoteCanary(id: number, body: CanaryPromotion, headers: Record
 
 export function abortCanary(id: number, reason: string, headers: Record<string, string>) {
   return updateCanary(id, "abort", { reason }, headers);
+}
+
+export async function controlBlueGreen(
+  id: number,
+  action: "cutover" | "rollback" | "cleanup",
+  reason: string,
+  headers: Record<string, string>,
+): Promise<ReleaseRecord> {
+  const response = await apiFetch(`${API_BASE}/releases/${id}/bluegreen/${action}`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(reason.trim() ? { reason: reason.trim() } : {}),
+  });
+  if (!response.ok) throw await responseError(response, "蓝绿发布操作失败");
+  return response.json();
+}
+
+export async function promoteArtifact(
+  appCode: string,
+  artifactId: number,
+  payload: { target_env: string; reason?: string },
+  headers: Record<string, string>,
+): Promise<PromoteArtifactResult> {
+  const response = await apiFetch(
+    `${API_BASE}/apps/${encodeURIComponent(appCode)}/artifacts/${artifactId}/promote`,
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target_env: payload.target_env,
+        reason: payload.reason?.trim() || "",
+      }),
+    },
+  );
+  if (!response.ok) throw await responseError(response, "制品晋级失败");
+  return response.json();
+}
+
+export async function drainClusterNode(
+  clusterId: string | number,
+  nodeName: string,
+  opts: NodeDrainOptions,
+): Promise<NodeDrainResult> {
+  const response = await apiFetch(
+    `${API_BASE}/clusters/${clusterId}/nodes/${encodeURIComponent(nodeName)}/drain`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts),
+    },
+  );
+  if (!response.ok) throw await responseError(response, "节点驱逐请求失败");
+  return response.json();
+}
+
+export async function dryRunClusterYAML(
+  clusterId: string | number,
+  yaml: string,
+  defaultNamespace: string,
+): Promise<DryRunApplyResult> {
+  const response = await apiFetch(`${API_BASE}/clusters/${clusterId}/apply?dry_run=true`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ yaml, default_namespace: defaultNamespace, dry_run: true }),
+  });
+  if (!response.ok) throw await responseError(response, "YAML Dry-Run 预检失败");
+  return response.json();
+}
+
+export async function dryRunUpdateResourceYAML(
+  clusterId: string | number,
+  kind: string,
+  namespace: string,
+  name: string,
+  yaml: string,
+): Promise<DryRunApplyResult> {
+  const response = await apiFetch(
+    `${API_BASE}/clusters/${clusterId}/resources/${encodeURIComponent(kind)}/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/yaml?dry_run=true`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ yaml, dry_run: true }),
+    },
+  );
+  if (!response.ok) throw await responseError(response, "资源 YAML Dry-Run 预检失败");
+  return response.json();
+}
+
+export async function downloadPodLogFile(url: string, fallbackFilename: string): Promise<void> {
+  const response = await apiFetch(url);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    if (response.status === 404 && body?.code === "NO_PREVIOUS_CONTAINER") {
+      throw new Error(body.error || "该容器尚未发生崩溃重启，暂无上一次终止容器的日志");
+    }
+    throw new Error(body?.error || `下载日志失败（HTTP ${response.status}）`);
+  }
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
 export function requiresApproval(response: Response, body: { approval_required?: boolean; code?: string; kind?: string }, kind: ProductionChangeInput["kind"]) {

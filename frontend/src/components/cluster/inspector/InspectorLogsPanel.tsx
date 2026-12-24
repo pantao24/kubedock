@@ -1,5 +1,8 @@
-import { ClusterPodInfo } from "@/lib/types";
+import { API_BASE, ClusterPodInfo } from "@/lib/types";
+import { downloadPodLogFile } from "@/lib/api";
+import { useToast } from "@/components/ui/ToastProvider";
 import {
+  Download,
   History,
   PauseCircle,
   PlayCircle,
@@ -7,13 +10,15 @@ import {
   RefreshCw,
   Trash2
 } from "lucide-react";
-import React from "react";
+import React, { useState } from "react";
 import LogViewer from "@/components/ui/LogViewer";
 
 interface Props {
+  clusterId: string;
   logStreamState: "idle" | "streaming" | "eof" | "error";
   followLogs: boolean;
   previousLogs: boolean;
+  noPreviousLog: boolean;
   target: { kind: "Pod"; data: ClusterPodInfo; };
   container: string;
   setContainer: React.Dispatch<React.SetStateAction<string>>;
@@ -28,9 +33,11 @@ interface Props {
 }
 
 export default function InspectorLogsPanel({
+  clusterId,
   logStreamState,
   followLogs,
   previousLogs,
+  noPreviousLog,
   target,
   container,
   setContainer,
@@ -43,6 +50,32 @@ export default function InspectorLogsPanel({
   logLines,
   logError,
 }: Props) {
+  const toast = useToast();
+  const [downloading, setDownloading] = useState(false);
+
+  const handleDownloadFullLog = async () => {
+    setDownloading(true);
+    try {
+      const q = new URLSearchParams({
+        download: "true",
+        previous: previousLogs ? "true" : "false",
+        timestamps: "true",
+      });
+      if (container) q.set("container", container);
+      const url = `${API_BASE}/clusters/${clusterId}/pods/${encodeURIComponent(
+        target.data.namespace,
+      )}/${encodeURIComponent(target.data.name)}/logs?${q.toString()}`;
+      await downloadPodLogFile(
+        url,
+        `${target.data.name}-${container || "all"}${previousLogs ? "-previous" : ""}.log`,
+      );
+      toast("success", `已开始下载 ${target.data.name} 完整日志`);
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "下载完整日志失败");
+    } finally {
+      setDownloading(false);
+    }
+  };
   return (
     <div className="flex h-full flex-col gap-3">
       {/* Row 1: Stream controls */}
@@ -113,15 +146,25 @@ export default function InspectorLogsPanel({
           <button
             type="button"
             onClick={() => setPreviousLogs((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
               previousLogs
-                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                ? "border-amber-500/45 bg-amber-500/15 text-amber-300"
                 : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
             }`}
-            title="查看容器上一次崩溃退出前的日志"
+            title="查看容器上一次崩溃退出前的日志 (previous=true)"
           >
             <History className="h-3 w-3" />
-            崩溃前
+            上次崩溃日志 (Previous)
+          </button>
+          <button
+            type="button"
+            disabled={downloading || noPreviousLog}
+            onClick={() => void handleDownloadFullLog()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-white disabled:opacity-50"
+            title="下载完整日志文件 (download=true)"
+          >
+            <Download className="h-3 w-3" />
+            {downloading ? "下载中..." : "下载完整日志"}
           </button>
           <button
             type="button"
@@ -142,10 +185,17 @@ export default function InspectorLogsPanel({
         </div>
       </div>
 
-      {logError && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          {logError}
+      {noPreviousLog ? (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200">
+          <History className="h-4 w-4 shrink-0 text-amber-400" />
+          <span>{logError || "该容器尚未发生崩溃重启，暂无上一次终止容器的日志。"}</span>
         </div>
+      ) : (
+        logError && (
+          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            {logError}
+          </div>
+        )
       )}
 
       <LogViewer key={`${target.data.namespace}/${target.data.name}/${container}`}

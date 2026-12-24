@@ -9,15 +9,18 @@ import { apiFetch, responseError } from "@/lib/api";
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   Check,
   Copy,
   FileCode2,
   GitCompare,
   Globe,
   KeyRound,
+  Lock,
   Plus,
   Save,
   Server,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import {
@@ -26,6 +29,7 @@ import {
   EnvState,
   EnvVarSpec,
   ManifestConfig,
+  SemanticChange,
   Strategy,
   YAMLPreviewResponse,
 } from "@/lib/types";
@@ -605,6 +609,84 @@ export default function K8sConfigEditor({ app, onUpdated , onDirtyChange }: Prop
               {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? "已复制" : "复制 YAML"}
             </button>
+          </div>
+
+          {/* Semantic Diff Summary Card */}
+          <div className="mb-3 rounded-xl border border-slate-800 bg-slate-900/50 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                <span className="text-xs font-semibold tracking-tight text-white">
+                  本次变更摘要 (Semantic Changes)
+                </span>
+              </div>
+              {preview?.semantic_changes && preview.semantic_changes.length > 0 ? (
+                <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-300">
+                  {preview.semantic_changes.length} 项语义变更
+                </span>
+              ) : (
+                <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                  无语义差异
+                </span>
+              )}
+            </div>
+
+            {preview?.semantic_changes && preview.semantic_changes.length > 0 ? (
+              <ul className="mt-2.5 space-y-1.5">
+                {preview.semantic_changes.map((chg: SemanticChange, idx: number) => {
+                  const categoryLabel: Record<string, string> = {
+                    image: "镜像",
+                    scaling: "副本",
+                    resources: "配额",
+                    env: "环境变量",
+                    ingress: "Ingress",
+                    strategy: "策略",
+                  };
+                  const sevStyle =
+                    chg.severity === "high"
+                      ? "border-rose-500/35 bg-rose-500/10 text-rose-300"
+                      : chg.severity === "warning"
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                      : "border-sky-500/30 bg-sky-500/10 text-sky-300";
+                  return (
+                    <li
+                      key={`${chg.field}-${chg.key || idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-950/60 px-2.5 py-2 text-[11px]"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${sevStyle}`}
+                        >
+                          {categoryLabel[chg.category] || chg.category}
+                        </span>
+                        <span className="font-medium text-slate-200">
+                          {chg.summary}
+                        </span>
+                        {chg.masked && (
+                          <span className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">
+                            <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                            已脱敏
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                        <span className="max-w-[140px] truncate rounded bg-rose-500/10 px-1.5 py-0.5 text-rose-300" title={chg.old_value || "(空)"}>
+                          {chg.old_value || "(空)"}
+                        </span>
+                        <ArrowRight className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
+                        <span className="max-w-[160px] truncate rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300" title={chg.new_value || "(已删除)"}>
+                          {chg.new_value || "(已删除)"}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="mt-2 text-[11px] text-slate-400">
+                当前配置与线上运行态一致；调整副本数、资源配额、策略、Ingress 或环境变量后，将在此结构化高亮展示变更影响（敏感密钥自动脱敏）。
+              </p>
+            )}
           </div>
 
           <div className="flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-3 font-mono text-xs leading-5">

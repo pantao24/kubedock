@@ -79,6 +79,80 @@ export default function InspectorNodePanel({ target }: Props) {
         </div>
       </div>
 
+      {/* Node Taints */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="font-semibold text-white">节点污点 (Taints)</span>
+          <span className="font-mono text-[10px] text-slate-500">
+            {target.data.taints?.length || 0} 项
+          </span>
+        </div>
+        {target.data.taints && target.data.taints.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {target.data.taints.map((t, idx) => {
+              const style =
+                t.effect === "NoExecute"
+                  ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                  : t.effect === "NoSchedule"
+                  ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                  : "border-indigo-500/30 bg-indigo-500/10 text-indigo-300";
+              return (
+                <span
+                  key={`${t.key}-${t.effect}-${idx}`}
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] ${style}`}
+                >
+                  {t.value ? `${t.key}=${t.value}:${t.effect}` : `${t.key}:${t.effect}`}
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="text-[11px] text-slate-500">该节点未配置任何污点（所有工作负载均可调度）。</div>
+        )}
+      </div>
+
+      {/* Node Health Conditions */}
+      {target.data.conditions && target.data.conditions.length > 0 && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+          <div className="mb-2 font-semibold text-white">节点健康条件 (Conditions)</div>
+          <div className="space-y-1.5">
+            {target.data.conditions.map((c) => {
+              const healthy =
+                c.type === "Ready" ? c.status === "True" : c.status === "False";
+              return (
+                <div
+                  key={c.type}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        healthy ? "bg-emerald-500" : "bg-rose-500"
+                      }`}
+                    />
+                    <span className="font-mono font-medium text-slate-200">{c.type}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {c.reason && (
+                      <span className="font-mono text-[10px] text-slate-500">{c.reason}</span>
+                    )}
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                        healthy
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      {c.status}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {target.data.labels && Object.keys(target.data.labels).length > 0 && (
         <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
           <div className="mb-2 font-semibold text-white">节点 Labels</div>

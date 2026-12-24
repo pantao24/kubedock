@@ -1,5 +1,6 @@
 "use client";
 
+import BlueGreenControls from "@/components/BlueGreenControls";
 import CanaryControls from "@/components/CanaryControls";
 import StatusBadge, { getStatus } from "@/components/ui/StatusBadge";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
@@ -143,7 +144,11 @@ export default function ReleaseDetailPage() {
                 {STRATEGY_META[detail.strategy]?.name || detail.strategy}
               </span>
               <span className="text-xs text-slate-400">
-                {detail.action === "rollback" ? "版本回滚" : "正常发布"}
+                {detail.action === "rollback"
+                  ? "版本回滚"
+                  : detail.action === "promote"
+                  ? "制品晋级"
+                  : "正常发布"}
               </span>
             </div>
           </div>
@@ -175,6 +180,24 @@ export default function ReleaseDetailPage() {
           <span className="break-all font-semibold text-emerald-300">{detail.image}</span>
         </div>
       </section>
+
+      {(detail.strategy === "blue_green" || detail.bluegreen_state) && (
+        <BlueGreenControls
+          key={`bg-${detail.id}`}
+          release={detail}
+          onUpdate={async (record) => {
+            setDetail((previous) =>
+              previous?.id === record.id ? { ...record, diagnostic: previous.diagnostic } : previous,
+            );
+            await apiFetch(`${API_BASE}/releases/${record.id}`, { cache: "no-store" })
+              .then((response) => (response.ok ? response.json() : null))
+              .then((fresh) => {
+                if (fresh) setDetail((previous) => (previous?.id === record.id ? fresh : previous));
+              })
+              .catch(() => {});
+          }}
+        />
+      )}
 
       {(detail.strategy === "canary" || detail.canary_state) && (
         <CanaryControls

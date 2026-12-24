@@ -19,6 +19,7 @@ import ClusterNetworkTab from "@/components/cluster/ClusterNetworkTab";
 import ClusterOverviewTab from "@/components/cluster/ClusterOverviewTab";
 import ClusterStorageTab from "@/components/cluster/ClusterStorageTab";
 import ClusterWorkloadsTab from "@/components/cluster/ClusterWorkloadsTab";
+import NodeDrainModal from "@/components/cluster/NodeDrainModal";
 import { rbacRequest } from "@/lib/api";
 import { hasGlobalPermission } from "@/lib/clusterPermissions";
 import { ClusterPermissionSummary } from "@/lib/types";
@@ -106,12 +107,13 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
     networkSubTab, setNetworkSubTab, configSubTab, setConfigSubTab, autoRefresh,
     setAutoRefresh, detail, namespaces, deployments, statefulsets,
     daemonsets, jobs, cronjobs, pods, networkCfg,
-    events, selectedNs, setSelectedNs, searchQuery, setSearchQuery,
-    onlyUnhealthy, setOnlyUnhealthy, onlyWarnings, setOnlyWarnings, loading,
+    events, eventCounts, selectedNs, setSelectedNs, searchQuery, setSearchQuery,
+    onlyUnhealthy, setOnlyUnhealthy, eventTypeFilter, setEventTypeFilter,
+    eventKindFilter, setEventKindFilter, eventQuery, setEventQuery, loading,
     tabLoading, notice, setNotice, showApplyYAML, setShowApplyYAML,
     showCreateCM, setShowCreateCM, showCreateSecret, setShowCreateSecret, showCreatePVC,
     setShowCreatePVC, showCreateNS, setShowCreateNS, inspected, setInspected,
-    scaleModal, setScaleModal, loadTabData, handleResourceMutated, handleRefresh,
+    scaleModal, setScaleModal, drainModalNode, setDrainModalNode, loadOverview, loadTabData, handleResourceMutated, handleRefresh,
     handleProbe, handleToggleCordon, handleRestartDeployment, handleDeletePod, filteredDeployments,
     filteredPods, filteredEvents, filteredServices, filteredIngresses, filteredConfigMaps,
     filteredSecrets, filteredPVCs, ov,
@@ -315,6 +317,7 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
               setInspected={setInspected}
               clusterPerms={clusterPerms}
               handleToggleCordon={handleToggleCordon}
+              onOpenDrain={(node) => setDrainModalNode(node)}
             />
           )}
 
@@ -419,8 +422,14 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
               selectedNs={selectedNs}
               setSelectedNs={setSelectedNs}
               namespaces={namespaces}
-              onlyWarnings={onlyWarnings}
-              setOnlyWarnings={setOnlyWarnings}
+              eventTypeFilter={eventTypeFilter}
+              setEventTypeFilter={setEventTypeFilter}
+              eventKindFilter={eventKindFilter}
+              setEventKindFilter={setEventKindFilter}
+              eventQuery={eventQuery}
+              setEventQuery={setEventQuery}
+              eventCounts={eventCounts}
+              loading={tabLoading}
               filteredEvents={filteredEvents}
             />
           )}
@@ -435,10 +444,27 @@ function ClusterConsole({ clusterId, clusterPerms, reloadPermissions }: {
         clusterPerms={clusterPerms}
         onClose={() => setInspected(null)}
         onToggleCordon={handleToggleCordon}
+        onOpenDrain={(node) => {
+          setInspected(null);
+          setDrainModalNode(node);
+        }}
         onOpenScale={setScaleModal}
         onRestartDeployment={handleRestartDeployment}
         onDeletePod={handleDeletePod}
         onResourceMutated={handleResourceMutated}
+      />
+
+      <NodeDrainModal
+        clusterId={clusterId}
+        node={drainModalNode}
+        onClose={() => setDrainModalNode(null)}
+        onDrained={async (res) => {
+          setNotice({
+            kind: res.errors.length > 0 ? "err" : "ok",
+            text: `节点 ${res.node_name} 安全驱逐完成：已驱逐 ${res.evicted_pods.length} 个 Pod，跳过 ${res.skipped_pods.length} 个 Pod`,
+          });
+          await loadOverview(false);
+        }}
       />
 
       {/* Production Create Resource Modals */}

@@ -4,6 +4,10 @@ const statuses = {
   succeeded: ["成功", "success"],
   running: ["进行中", "info"],
   waiting_promote: ["灰度观察中", "warning"],
+  deploying_preview: ["部署预览版中", "info"],
+  waiting_cutover: ["待切流验证", "warning"],
+  cutover_done: ["观察期（已切流）", "info"],
+  cleaned_up: ["已收尾完成", "success"],
   paused: ["已暂停", "warning"],
   waiting_approval: ["等待审批", "warning"],
   failed: ["失败", "error"],
@@ -33,7 +37,11 @@ export default function StatusBadge({ status, weight }: { status: string; weight
     );
   }
   const [label, tone] = getStatus(status);
-  const pulse = status === "running" || status === "waiting_promote";
+  const pulse =
+    status === "running" ||
+    status === "waiting_promote" ||
+    status === "deploying_preview" ||
+    status === "waiting_cutover";
   return (
     <span className={`kd-tone-${tone} kd-tinted inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap`}>
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full bg-current ${pulse ? "animate-pulse" : ""}`} aria-hidden="true" />

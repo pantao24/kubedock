@@ -1,27 +1,33 @@
 "use client";
+import BlueGreenControls from "@/components/BlueGreenControls";
+import Modal from "@/components/ui/Modal";
 import StatusBadge from "@/components/ui/StatusBadge";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { useToast } from "@/components/ui/ToastProvider";
 
 import { formatPodUsage } from "@/components/cluster/format";
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
 
-import { apiFetch, getRollbackImageDiff, rollbackRelease } from "@/lib/api";
+import { apiFetch, downloadPodLogFile, getRollbackImageDiff, promoteArtifact, rollbackRelease } from "@/lib/api";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  ArrowUpRight,
   Building2,
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Edit3,
   ExternalLink,
   GitFork,
   Hammer,
+  History,
   Package,
   Play,
   PlayCircle,
@@ -42,6 +48,7 @@ import {
   AppWebhookInfo,
   Artifact,
   PipelineRun,
+  PromoteArtifactResult,
   ReleaseRecord,
   STRATEGY_META,
   Swimlane,
@@ -62,6 +69,8 @@ type WorkbenchTab = "environments" | "runs" | "artifacts" | "ci" | "cd";
 
 export default function AppWorkbenchPage() {
   const confirm = useConfirm();
+  const toast = useToast();
+  const router = useRouter();
   const params = useParams<{ code: string }>();
   const code = params?.code || "";
   const { actorHeaders, refreshGovernance } = useGovernance();
@@ -107,7 +116,22 @@ export default function AppWorkbenchPage() {
   const [syncFeedback,setSyncFeedback]=useState("");
   const [syncingDrift,setSyncingDrift]=useState(false);
   const [loadingStatus, setLoadingStatus] = useState(false);
-  const [podLogs, setPodLogs] = useState<{ pod: string; text: string } | null>(null);
+  const [podLogs, setPodLogs] = useState<{
+    pod: string;
+    text: string;
+    previous: boolean;
+    noPrevious?: boolean;
+    loading?: boolean;
+  } | null>(null);
+  const [downloadingLog, setDownloadingLog] = useState(false);
+
+  // Artifact Promotion Modal state
+  const [promoteTarget, setPromoteTarget] = useState<Artifact | null>(null);
+  const [promoteEnvCode, setPromoteEnvCode] = useState<string>("");
+  const [promoteReason, setPromoteReason] = useState<string>("");
+  const [promoting, setPromoting] = useState(false);
+  const [promoteError, setPromoteError] = useState("");
+  const [lastPromotion, setLastPromotion] = useState<PromoteArtifactResult | null>(null);
 
   // Trigger / Direct Deploy Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -243,18 +267,95 @@ export default function AppWorkbenchPage() {
     if (tab === "environments") void loadWorkloadStatus();
   }, [tab, loadWorkloadStatus]);
 
-  const handleViewPodLogs = async (podName: string) => {
+  const handleViewPodLogs = async (podName: string, previous = false) => {
     const id = ++logRequest.current;
+    setPodLogs({ pod: podName, text: "", previous, loading: true, noPrevious: false });
     try {
-      const res = await apiFetch(`${selection.base}/pods/${encodeURIComponent(podName)}/logs?tail=80`);
+      const q = new URLSearchParams({ tail: "100", previous: previous ? "true" : "false", timestamps: "true" });
+      const res = await apiFetch(`${selection.base}/pods/${encodeURIComponent(podName)}/logs?${q.toString()}`);
       const data = await res.json().catch(() => ({}));
       if (current.current !== selection || id !== logRequest.current) return;
+      if (res.status === 404 && data?.code === "NO_PREVIOUS_CONTAINER") {
+        setPodLogs({
+          pod: podName,
+          text: "",
+          previous,
+          noPrevious: true,
+          loading: false,
+        });
+        return;
+      }
       setPodLogs({
         pod: podName,
         text: res.ok ? data.logs || "(容器暂无日志输出)" : data.error || "读取日志失败",
+        previous,
+        noPrevious: false,
+        loading: false,
       });
     } catch {
-      if (current.current === selection && id === logRequest.current) setPodLogs({ pod: podName, text: "读取日志失败，请重试。" });
+      if (current.current === selection && id === logRequest.current) {
+        setPodLogs({ pod: podName, text: "读取日志失败，请重试。", previous, loading: false });
+      }
+    }
+  };
+
+  const handleDownloadEnvPodLog = async () => {
+    if (!podLogs) return;
+    setDownloadingLog(true);
+    try {
+      const q = new URLSearchParams({
+        download: "true",
+        previous: podLogs.previous ? "true" : "false",
+        timestamps: "true",
+      });
+      await downloadPodLogFile(
+        `${selection.base}/pods/${encodeURIComponent(podLogs.pod)}/logs?${q.toString()}`,
+        `${podLogs.pod}${podLogs.previous ? "-previous" : ""}.log`,
+      );
+      toast("success", `已开始下载 ${podLogs.pod} 完整日志`);
+    } catch (err) {
+      toast("error", err instanceof Error ? err.message : "下载日志失败");
+    } finally {
+      setDownloadingLog(false);
+    }
+  };
+
+  const openPromoteModal = (art: Artifact) => {
+    setPromoteTarget(art);
+    const preferredEnv =
+      app?.environments.find((e) => e.code !== "dev")?.code ||
+      app?.environments[0]?.code ||
+      "";
+    setPromoteEnvCode(preferredEnv);
+    setPromoteReason("");
+    setPromoteError("");
+  };
+
+  const handleConfirmPromote = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!app || !promoteTarget || !promoteEnvCode) return;
+    setPromoting(true);
+    setPromoteError("");
+    try {
+      const result = await promoteArtifact(
+        app.code,
+        promoteTarget.id,
+        { target_env: promoteEnvCode, reason: promoteReason },
+        actorHeaders(),
+      );
+      setPromoteTarget(null);
+      setLastPromotion(result);
+      toast("success", result.message || `制品 ${promoteTarget.tag} 晋级请求已提交`);
+      await Promise.all([loadApp(), loadWorkloadStatus(), refreshGovernance()]);
+      if (result.mode === "released" && result.release?.id) {
+        router.push(`/releases/${result.release.id}`);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "制品晋级失败";
+      setPromoteError(message);
+      toast("error", message);
+    } finally {
+      setPromoting(false);
     }
   };
 
@@ -362,6 +463,12 @@ export default function AppWorkbenchPage() {
   const latestRealImage = artifacts.find((artifact) => artifact.execution_mode !== "mock")?.full_image;
   const envReleases = releases.filter((r) => r.environment === focusedEnv?.code);
   const activeCanary = envReleases.find((r) => r.canary_state === "waiting_promote");
+  const activeBlueGreen = envReleases.find(
+    (r) =>
+      r.bluegreen_state === "waiting_cutover" ||
+      r.bluegreen_state === "cutover_done" ||
+      r.bluegreen_state === "deploying_preview",
+  );
 
   return (
     <div className="space-y-5">
@@ -818,6 +925,30 @@ export default function AppWorkbenchPage() {
             </div>
           )}
 
+          {activeBlueGreen && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-mono text-slate-400">
+                  当前环境存在进行中的蓝绿发布 · Release #{activeBlueGreen.id}
+                </span>
+                <Link
+                  href={`/releases/${activeBlueGreen.id}`}
+                  className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                >
+                  查看发布单详情
+                  <ExternalLink className="h-3 w-3" />
+                </Link>
+              </div>
+              <BlueGreenControls
+                compact
+                release={activeBlueGreen}
+                onUpdate={async () => {
+                  await Promise.all([loadApp(), loadWorkloadStatus()]);
+                }}
+              />
+            </div>
+          )}
+
           {/* Live K8s Pods Card */}
           <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -881,18 +1012,65 @@ export default function AppWorkbenchPage() {
             )}
 
             {podLogs && (
-              <div className="mt-4 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-mono font-medium text-sky-400">容器日志 · {podLogs.pod}</span>
-                  <button
-                    type="button"
-                    onClick={() => setPodLogs(null)}
-                    className="rounded-md px-2 py-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
-                  >
-                    关闭
-                  </button>
+              <div className="mt-4 space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/40 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-medium text-sky-400">
+                      容器日志 · {podLogs.pod}
+                    </span>
+                    <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300">
+                      {podLogs.previous ? "上次崩溃前遗言日志 (Previous)" : "当前容器运行日志"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={podLogs.loading}
+                      onClick={() => void handleViewPodLogs(podLogs.pod, !podLogs.previous)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                        podLogs.previous
+                          ? "border-amber-500/45 bg-amber-500/15 text-amber-300"
+                          : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-white"
+                      }`}
+                    >
+                      <History className="h-3 w-3" />
+                      上次崩溃日志 (Previous)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingLog || podLogs.noPrevious}
+                      onClick={() => void handleDownloadEnvPodLog()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-white disabled:opacity-50"
+                    >
+                      <Download className="h-3 w-3" />
+                      {downloadingLog ? "下载中..." : "下载完整日志"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPodLogs(null)}
+                      className="rounded-md px-2 py-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                    >
+                      关闭
+                    </button>
+                  </div>
                 </div>
-                <LogViewer key={podLogs.pod} lines={podLogs.text.split(/\r?\n/)} filename={`${podLogs.pod}.log`} />
+
+                {podLogs.noPrevious ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200">
+                    <History className="h-4 w-4 shrink-0 text-amber-400" />
+                    <span>该容器尚未发生崩溃重启，暂无上一次终止容器的日志。</span>
+                  </div>
+                ) : podLogs.loading ? (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-6 text-center text-xs text-slate-400">
+                    正在读取容器日志...
+                  </div>
+                ) : (
+                  <LogViewer
+                    key={`${podLogs.pod}-${podLogs.previous ? "prev" : "curr"}`}
+                    lines={podLogs.text.split(/\r?\n/)}
+                    filename={`${podLogs.pod}${podLogs.previous ? "-previous" : ""}.log`}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -983,13 +1161,56 @@ export default function AppWorkbenchPage() {
 
       {/* TAB 3: Artifacts & Promote */}
       {tab === "artifacts" && (
-        <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
-          <div className="mb-4">
-            <h3 className="text-sm font-semibold text-white">不可变镜像制品库</h3>
-            <p className="mt-0.5 text-xs text-slate-400">
-              一次构建、多环境晋级：选中任意历史镜像即可直接部署到 Dev 或 Prod，无需重新编译。
-            </p>
+        <div className="kd-surface rounded-2xl p-5">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold tracking-tight text-white">不可变镜像制品库</h3>
+              <p className="mt-0.5 text-xs text-slate-400">
+                一次构建、多环境晋级：直接复用带 Digest 的不可变制品跨环境晋级发布，受控环境自动触发审批红线。
+              </p>
+            </div>
           </div>
+
+          {lastPromotion && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
+              <div className="space-y-0.5">
+                <div className="font-medium text-white">{lastPromotion.message}</div>
+                <div className="font-mono text-[11px] text-sky-300/80">
+                  不可变引用：{lastPromotion.immutable_ref} · 目标环境：{lastPromotion.target_env}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {lastPromotion.release?.id && (
+                  <Link
+                    href={`/releases/${lastPromotion.release.id}`}
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-400"
+                  >
+                    查看发布单 #{lastPromotion.release.id}
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Link>
+                )}
+                {lastPromotion.run?.id && (
+                  <Link
+                    href={`/runs/${lastPromotion.run.id}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25"
+                  >
+                    查看审批流水线 #{lastPromotion.run.run_number}
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Link>
+                )}
+                {lastPromotion.mode === "waiting_approval" && (
+                  <Link
+                    href="/itsm/tickets"
+                    className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    前往审批中心
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Link>
+                )}
+              </div>
+            </div>
+          )}
+
           {artifacts.length === 0 ? (
             <p className="py-10 text-center text-xs text-slate-500">暂无镜像制品。</p>
           ) : (
@@ -1000,13 +1221,17 @@ export default function AppWorkbenchPage() {
                   className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-xs"
                 >
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono font-semibold text-emerald-300">
                         {art.tag}
                       </span>
                       <span className="font-mono text-white">{art.full_image}</span>
                       <ExecutionModeBadge mode={art.execution_mode} />
-                      {art.build_context === "demo-context" && <span>示例构建上下文</span>}
+                      {art.build_context === "demo-context" && (
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                          示例构建上下文
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 font-mono text-[11px] text-slate-500">
                       {art.digest} · {art.branch} ({art.commit})
@@ -1014,6 +1239,7 @@ export default function AppWorkbenchPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <button
+                      type="button"
                       onClick={() => handleCopyArtifact(art)}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
                     >
@@ -1025,12 +1251,12 @@ export default function AppWorkbenchPage() {
                       {copiedId === art.id ? "已复制" : "复制"}
                     </button>
                     <button
-                      disabled={art.execution_mode === "mock"}
-                      onClick={() => openTriggerModal("direct", focusedEnv?.code, art.full_image)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500 hover:text-white"
+                      type="button"
+                      onClick={() => openPromoteModal(art)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-400"
                     >
                       <Rocket className="h-3.5 w-3.5" />
-                      {art.execution_mode === "mock" ? "演练制品不可部署" : "一键部署 / 晋级"}
+                      晋级发布
                     </button>
                   </div>
                 </div>
@@ -1108,6 +1334,130 @@ export default function AppWorkbenchPage() {
           setSelectedEnvCode(created.code);
         }}
       />
+
+      {promoteTarget && (
+        <Modal
+          title="制品跨环境晋级发布"
+          description="复用不可变镜像 Digest 晋级至目标环境，受控生产环境将自动触发审批与封网校验。"
+          icon={<Rocket className="h-4 w-4 text-sky-400" />}
+          size="md"
+          busy={promoting}
+          onClose={() => setPromoteTarget(null)}
+        >
+          <form onSubmit={handleConfirmPromote} className="flex flex-col">
+            <div className="space-y-4 p-5 text-xs">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono font-semibold text-emerald-300">
+                    {promoteTarget.tag}
+                  </span>
+                  <span className="break-all font-mono text-white">
+                    {promoteTarget.full_image}
+                  </span>
+                </div>
+                <div className="mt-1.5 break-all font-mono text-[11px] text-slate-400">
+                  Digest: {promoteTarget.digest || "—"} · {promoteTarget.branch} ({promoteTarget.commit})
+                </div>
+              </div>
+
+              {promoteError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-rose-200"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{promoteError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  目标已启用环境
+                </label>
+                <div className="space-y-2">
+                  {app.environments.map((env) => {
+                    const selected = promoteEnvCode === env.code;
+                    return (
+                      <label
+                        key={env.code}
+                        className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition ${
+                          selected
+                            ? "border-sky-500 bg-sky-500/10 text-white"
+                            : "border-slate-800 bg-slate-900/50 text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="radio"
+                            name="promote_target_env"
+                            value={env.code}
+                            checked={selected}
+                            onChange={() => setPromoteEnvCode(env.code)}
+                            className="accent-sky-500"
+                          />
+                          <div>
+                            <div className="font-medium">
+                              {env.name}{" "}
+                              <span className="font-mono text-[11px] text-slate-400">
+                                ({env.code})
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-400">
+                              {env.cluster} / {env.namespace} ·{" "}
+                              {STRATEGY_META[env.strategy]?.short || env.strategy}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                            env.require_approve
+                              ? "border-amber-500/35 bg-amber-500/10 text-amber-300"
+                              : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          }`}
+                        >
+                          {env.require_approve ? "需审批放行" : "直通发布"}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  发布备注 / 变更说明（选填）
+                </label>
+                <textarea
+                  rows={3}
+                  value={promoteReason}
+                  onChange={(e) => setPromoteReason(e.target.value)}
+                  placeholder="例如：QA 回归通过，晋级至生产环境执行蓝绿预览验证"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 p-2.5 text-xs text-white outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+              <button
+                type="button"
+                disabled={promoting}
+                onClick={() => setPromoteTarget(null)}
+                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={promoting || !promoteEnvCode}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                {promoting ? "正在提交晋级..." : "确认晋级发布"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }

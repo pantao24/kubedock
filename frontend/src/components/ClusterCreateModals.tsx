@@ -1,13 +1,15 @@
 "use client";
 
 import Modal from "@/components/ui/Modal";
-import { apiFetch } from "@/lib/api";
-import { API_BASE, ClusterNamespaceInfo, ClusterPermissionSummary } from "@/lib/types";
+import { apiFetch, dryRunClusterYAML } from "@/lib/api";
+import { API_BASE, ClusterNamespaceInfo, ClusterPermissionSummary, DryRunApplyResult } from "@/lib/types";
 import {
   AlertCircle,
+  CheckCircle2,
   Eye,
   EyeOff,
   FileCode2,
+  FlaskConical,
   FolderOpen,
   HardDrive,
   KeyRound,
@@ -167,11 +169,14 @@ export function ApplyYAMLModal({
   const [activeTpl, setActiveTpl] = useState("deployment");
   const [yamlText, setYamlText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [dryRunning, setDryRunning] = useState(false);
+  const [dryRunResult, setDryRunResult] = useState<DryRunApplyResult | null>(null);
   const [err, setErr] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setErr("");
+    setDryRunResult(null);
     setDefaultNs(initialNs);
     const tpls = buildTemplates(initialNs);
     const first = Object.keys(tpls).find((kind) => canApplyKind(clusterPerms, initialNs, kind)) ?? "";
@@ -182,6 +187,26 @@ export function ApplyYAMLModal({
   if (!open) return null;
 
   const templates = buildTemplates(defaultNs);
+
+  const handleDryRun = async () => {
+    if (!nsOptions.includes(defaultNs) || !yamlText.trim()) return;
+    setDryRunning(true);
+    setErr("");
+    try {
+      const res = await dryRunClusterYAML(clusterId, yamlText, defaultNs);
+      setDryRunResult(res);
+    } catch (error) {
+      setDryRunResult({
+        dry_run: true,
+        valid: false,
+        resources: [],
+        warnings: [],
+        error: error instanceof Error ? error.message : "Dry-Run 预检失败，请检查语法或权限",
+      });
+    } finally {
+      setDryRunning(false);
+    }
+  };
 
   const handleApply = async () => {
     if (!nsOptions.includes(defaultNs)) return;
@@ -211,8 +236,8 @@ export function ApplyYAMLModal({
       title="通过 YAML 创建 / 更新 K8s 资源"
       icon={<FileCode2 className="h-4 w-4 text-sky-400" />}
       size="2xl"
-      description="仅显示当前空间可用模板。提交时将按清单中的实际资源和命名空间再次校验权限。"
-      busy={saving}
+      description="支持 Server-Side Dry-Run 预检校验后再正式下发。提交时将按清单中的实际资源和命名空间再次校验权限。"
+      busy={saving || dryRunning}
       onClose={onClose}
     >
       <div className="flex min-h-0 flex-col overflow-auto">
@@ -222,6 +247,7 @@ export function ApplyYAMLModal({
             onChange={(e) => {
               const next = e.target.value;
               setDefaultNs(next);
+              setDryRunResult(null);
               // Only replace untouched generated templates. User-provided YAML is authoritative.
               const nextTemplates = buildTemplates(next);
               const kind = canApplyKind(clusterPerms, next, activeTpl)
@@ -241,6 +267,7 @@ export function ApplyYAMLModal({
                 setActiveTpl(key);
                 setYamlText(tpl.yaml);
                 setErr("");
+                setDryRunResult(null);
               }}
               className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
                 activeTpl === key
@@ -260,32 +287,115 @@ export function ApplyYAMLModal({
               <span>{err}</span>
             </div>
           )}
-          <p className="text-xs text-slate-400">YAML 中的 metadata.namespace 优先于默认命名空间，请在下发前核对。</p>
+
+          {dryRunResult && (
+            <div
+              className={`space-y-2 rounded-xl border p-3.5 text-xs ${
+                dryRunResult.valid
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                  : "border-rose-500/35 bg-rose-500/10 text-rose-200"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                <span className="inline-flex items-center gap-1.5">
+                  {dryRunResult.valid ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  ) : (
+                    <AlertCircle className="h-4 w-4 text-rose-400" />
+                  )}
+                  {dryRunResult.valid
+                    ? "Server-Side Dry-Run 预检通过（未修改集群状态）"
+                    : "Server-Side Dry-Run 预检未通过"}
+                </span>
+                {dryRunResult.resources?.length > 0 && (
+                  <span className="font-mono text-[11px] opacity-80">
+                    共校验 {dryRunResult.resources.length} 个资源
+                  </span>
+                )}
+              </div>
+
+              {dryRunResult.error && (
+                <p className="font-mono text-[11px] text-rose-200">{dryRunResult.error}</p>
+              )}
+
+              {dryRunResult.resources?.length > 0 && (
+                <div className="space-y-1">
+                  {dryRunResult.resources.map((item, idx) => (
+                    <div
+                      key={`${item.kind}-${item.namespace}-${item.name}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 font-mono text-[11px]"
+                    >
+                      <span className="text-slate-200">
+                        {item.kind} {item.namespace ? `${item.namespace}/` : ""}{item.name}
+                      </span>
+                      <span className={item.valid ? "text-emerald-300" : "text-rose-300"}>
+                        {item.valid
+                          ? item.action === "created"
+                            ? "预计创建 (created)"
+                            : "预计更新 (updated)"
+                          : item.error || "校验失败"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {dryRunResult.warnings?.length > 0 && (
+                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-amber-200">
+                  {dryRunResult.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <p className="text-xs text-slate-400">YAML 中的 metadata.namespace 优先于默认命名空间，建议先点击「Dry-Run 预检」核对资源变更。</p>
           <textarea
             value={yamlText}
-            onChange={(e) => setYamlText(e.target.value)}
+            onChange={(e) => {
+              setYamlText(e.target.value);
+              setDryRunResult(null);
+            }}
             rows={18}
             spellCheck={false}
-            className="min-h-[340px] w-full flex-1 rounded-xl border border-slate-700 bg-[#070b14] p-4 font-mono text-xs leading-5 text-slate-200"
+            className="min-h-[320px] w-full flex-1 rounded-xl border border-slate-700 bg-[#070b14] p-4 font-mono text-xs leading-5 text-slate-200"
           />
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-5 py-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            disabled={saving || dryRunning || !nsOptions.includes(defaultNs) || !yamlText.trim()}
+            onClick={() => void handleDryRun()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3.5 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-50"
           >
-            取消
+            <FlaskConical className="h-3.5 w-3.5" />
+            {dryRunning ? "Dry-Run 预检中..." : "Dry-Run 预检"}
           </button>
-          <button
-            type="button"
-            disabled={saving || !nsOptions.includes(defaultNs) || !yamlText.trim()}
-            onClick={handleApply}
-            className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
-          >
-            {saving ? "下发中..." : "立即 Apply 到集群"}
-          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={saving || dryRunning}
+              onClick={onClose}
+              className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={saving || dryRunning || !nsOptions.includes(defaultNs) || !yamlText.trim()}
+              onClick={handleApply}
+              className="rounded-lg bg-sky-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-400 disabled:opacity-50"
+            >
+              {saving
+                ? "下发中..."
+                : dryRunResult?.valid
+                ? "预检通过 · 立即 Apply"
+                : "立即 Apply 到集群"}
+            </button>
+          </div>
         </div>
       </div>
     </Modal>

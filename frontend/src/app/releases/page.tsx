@@ -187,6 +187,11 @@ function ReleasesListContent() {
                       {rel.environment}{rel.cluster && ` · ${rel.cluster} / ${rel.namespace}`}
                     </span>
                     {rel.canary_state === "waiting_promote" && <StatusBadge status={rel.canary_state} weight={rel.canary_weight} />}
+                    {(rel.bluegreen_state === "waiting_cutover" ||
+                      rel.bluegreen_state === "cutover_done" ||
+                      rel.bluegreen_state === "deploying_preview") && (
+                      <StatusBadge status={rel.bluegreen_state} />
+                    )}
                     <ExecutionModeBadge mode={rel.execution_mode} />
                     <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-xs text-indigo-300">
                       {STRATEGY_META[rel.strategy]?.short || rel.strategy}
@@ -195,10 +200,16 @@ function ReleasesListContent() {
                       className={`rounded px-2 py-0.5 text-xs ${
                         rel.action === "rollback"
                           ? "bg-amber-500/15 text-amber-300"
+                          : rel.action === "promote"
+                          ? "bg-sky-500/15 text-sky-300"
                           : "bg-emerald-500/15 text-emerald-300"
                       }`}
                     >
-                      {rel.action === "rollback" ? "回滚" : "发布"}
+                      {rel.action === "rollback"
+                        ? "回滚"
+                        : rel.action === "promote"
+                        ? "晋级"
+                        : "发布"}
                     </span>
                   </div>
                   <div className="font-mono text-xs text-slate-400">
@@ -211,7 +222,12 @@ function ReleasesListContent() {
                     href={`/releases/${rel.id}`}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-white"
                   >
-                    {rel.canary_state === "waiting_promote" ? "管理灰度" : "诊断与快照"}
+                    {rel.canary_state === "waiting_promote"
+                      ? "管理灰度"
+                      : rel.bluegreen_state === "waiting_cutover" ||
+                        rel.bluegreen_state === "cutover_done"
+                      ? "管理蓝绿"
+                      : "诊断与快照"}
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Link>
                   <button
