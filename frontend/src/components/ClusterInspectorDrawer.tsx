@@ -587,19 +587,19 @@ export default function ClusterInspectorDrawer({
       onClick={(event) => {
         if (!pinnedOpen && event.target === event.currentTarget) onClose();
       }}
-      className="fixed inset-y-0 right-0 left-auto z-50 m-0 h-dvh max-h-none w-full max-w-2xl overflow-visible border-l border-slate-700 bg-[#0d1425] text-slate-200 shadow-2xl backdrop:bg-[var(--kd-modal-backdrop)] backdrop:backdrop-blur-xs"
+      className="fixed inset-y-0 right-0 left-auto z-50 m-0 h-dvh max-h-none w-full max-w-2xl overflow-visible border-l border-slate-700/80 bg-[#0d1425] text-slate-200 shadow-2xl backdrop:bg-[var(--kd-modal-backdrop)] backdrop:backdrop-blur-xs"
     >
       <div className="flex h-full flex-col">
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-300">
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-300">
                 <TitleIcon className="h-3 w-3" aria-hidden="true" />
                 {target.kind === "PersistentVolumeClaim" ? "PVC" : target.kind}
               </span>
               {target.kind !== "Node" && (
-                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                <span className="rounded-md border border-slate-800 bg-slate-900/70 px-2 py-0.5 font-mono text-[10px] text-slate-400">
                   {target.data.namespace}
                 </span>
               )}

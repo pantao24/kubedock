@@ -1,12 +1,8 @@
 "use client";
 import { useToast } from "@/components/ui/ToastProvider";
-import { responseError } from "@/lib/api";
+import { responseError, apiFetch } from "@/lib/api";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
-
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
-
-import { apiFetch } from "@/lib/api";
-
 import LogViewer from "@/components/ui/LogViewer";
 import StatusBadge from "@/components/ui/StatusBadge";
 import React, { useEffect, useState } from "react";
@@ -15,6 +11,7 @@ import { useParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Ban,
   Check,
   CheckCircle2,
@@ -41,34 +38,40 @@ function stepAppearance(status: StepStatus | string) {
   switch (status) {
     case "succeeded":
       return {
-        ring: "border-emerald-500/60 bg-emerald-500/10 text-emerald-300",
+        border: "border-emerald-500/40 bg-emerald-500/[0.06]",
+        bar: "bg-emerald-500",
         icon: <CheckCircle2 className="h-4 w-4 text-emerald-400" />,
       };
     case "running":
       return {
-        ring: "border-sky-500/70 bg-sky-500/15 text-sky-200 shadow-lg shadow-sky-500/10",
+        border: "border-sky-500/50 bg-sky-500/[0.08]",
+        bar: "bg-sky-500",
         icon: <Loader2 className="h-4 w-4 animate-spin text-sky-400" />,
       };
     case "waiting_approval":
       return {
-        ring: "border-amber-400/80 bg-amber-500/15 text-amber-200 shadow-lg shadow-amber-500/10",
+        border: "border-amber-500/50 bg-amber-500/[0.08]",
+        bar: "bg-amber-500",
         icon: <ShieldAlert className="h-4 w-4 text-amber-400" />,
       };
     case "failed":
     case "rejected":
       return {
-        ring: "border-rose-500/70 bg-rose-500/15 text-rose-200",
+        border: "border-rose-500/45 bg-rose-500/[0.07]",
+        bar: "bg-rose-500",
         icon: <XCircle className="h-4 w-4 text-rose-400" />,
       };
     case "canceled":
     case "skipped":
       return {
-        ring: "border-slate-700 bg-slate-800/50 text-slate-400",
+        border: "border-slate-800 bg-slate-900/50 opacity-75",
+        bar: "bg-slate-600",
         icon: <Ban className="h-4 w-4 text-slate-400" />,
       };
     default:
       return {
-        ring: "border-slate-700/80 bg-slate-900/70 text-slate-300",
+        border: "border-slate-800 bg-slate-900/60",
+        bar: "bg-slate-600",
         icon: <Clock className="h-4 w-4 text-slate-400" />,
       };
   }
@@ -130,7 +133,8 @@ export default function RunDetailPage() {
     if (!runId || !selectedStep) return;
     setLogs([]);
     const es = new EventSource(
-      `${API_BASE}/runs/${runId}/steps/${selectedStep}/logs/stream`, { withCredentials: true }
+      `${API_BASE}/runs/${runId}/steps/${selectedStep}/logs/stream`,
+      { withCredentials: true },
     );
     es.onmessage = (ev) => {
       try {
@@ -145,7 +149,6 @@ export default function RunDetailPage() {
     };
     return () => es.close();
   }, [runId, selectedStep]);
-
 
   const handleApprove = async (stepKey: string, approved: boolean) => {
     setActionError("");
@@ -165,7 +168,14 @@ export default function RunDetailPage() {
   };
 
   const handleCancel = async () => {
-    if (!await confirm({ title: "中止流水线", target: `运行单 #${runId}`, warning: "正在执行的流水线将收到中止请求。" })) return;
+    if (
+      !(await confirm({
+        title: "中止流水线",
+        target: `运行单 #${runId}`,
+        warning: "正在执行的流水线将收到中止请求。",
+      }))
+    )
+      return;
     setCanceling(true);
     try {
       const res = await apiFetch(`${API_BASE}/runs/${runId}/cancel`, { method: "POST", headers: actorHeaders() });
@@ -186,11 +196,11 @@ export default function RunDetailPage() {
 
   if (notFound) {
     return (
-      <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-10 text-center">
+      <div className="kd-surface rounded-xl p-10 text-center">
         <p className="text-sm text-slate-300">未找到流水线运行 #{runId}。</p>
         <Link
           href="/runs"
-          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-white"
+          className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-sky-500 px-4 text-xs font-medium text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" /> 返回流水线列表
         </Link>
@@ -200,8 +210,10 @@ export default function RunDetailPage() {
 
   if (!run) {
     return (
-      <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-10 text-center text-sm text-slate-400">
-        正在连接实时 DAG 流...
+      <div className="kd-surface animate-pulse space-y-4 rounded-xl p-6" role="status">
+        <div className="kd-skeleton h-5 w-52" />
+        <div className="kd-skeleton h-28 w-full" />
+        <div className="kd-skeleton h-64 w-full" />
       </div>
     );
   }
@@ -215,76 +227,80 @@ export default function RunDetailPage() {
   const sortedLayers = Array.from(layersMap.entries()).sort((a, b) => a[0] - b[0]);
 
   return (
-    <div className="space-y-6">
-      {/* Run Actions */}
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleShare}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:border-sky-500 hover:text-white"
-          >
-            {copiedLink ? (
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
-            ) : (
-              <Share2 className="h-3.5 w-3.5" />
-            )}
-            {copiedLink ? "已复制审批链接" : "复制分享/审批链接"}
-          </button>
-          {["running", "waiting_approval"].includes(run.status) && (
-            <button
-              onClick={handleCancel}
-              disabled={canceling}
-              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
-            >
-              中止流水线
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Run Summary Banner */}
+    <div className="space-y-5">
       {actionError && (
-        <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
           <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
           <span>{actionError}</span>
         </div>
       )}
-      <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
+
+      {/* Run Summary Header */}
+      <section className="kd-surface rounded-xl p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-semibold text-white">
+              <h1 className="font-mono text-xl font-semibold tracking-tight text-white">
                 {run.app_code} · Run #{run.run_number}
               </h1>
               <StatusBadge status={run.status} />
               <ExecutionModeBadge mode={run.execution_mode} />
-              <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-xs text-indigo-300">
-                生产策略：{STRATEGY_META[run.strategy]?.name || run.strategy}
+              <span className="rounded-md border border-indigo-500/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
+                {STRATEGY_META[run.strategy]?.name || run.strategy}
               </span>
             </div>
-            <p className="mt-1.5 font-mono text-xs text-slate-400">
-              分支：{run.branch} · Commit：{run.commit || "未指定"} {run.artifact?.build_context === "demo-context" && "· 示例构建上下文"}
-              {run.artifact ? ` · 制品镜像：${run.artifact.full_image}` : ""}
+            <p className="font-mono text-xs text-slate-400">
+              分支 {run.branch} · Commit {run.commit || "未指定"}
+              {run.artifact?.build_context === "demo-context" ? " · 示例构建上下文" : ""}
+              {run.artifact ? ` · 制品 ${run.artifact.full_image}` : ""}
             </p>
           </div>
-          <Link
-            href={`/apps/${run.app_code}`}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs text-slate-300 hover:border-sky-500 hover:text-white"
-          >
-            打开应用工作台 →
-          </Link>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleShare}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/60 px-3 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:text-white"
+            >
+              {copiedLink ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Share2 className="h-3.5 w-3.5" />
+              )}
+              {copiedLink ? "已复制链接" : "复制分享链接"}
+            </button>
+            {["running", "waiting_approval"].includes(run.status) && (
+              <button
+                type="button"
+                onClick={handleCancel}
+                disabled={canceling}
+                className="inline-flex h-8 items-center rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                中止流水线
+              </button>
+            )}
+            <Link
+              href={`/apps/${run.app_code}`}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900/60 px-3 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:text-white"
+            >
+              应用工作台 →
+            </Link>
+          </div>
         </div>
       </section>
 
-      {/* Full-Width Visual DAG Graph */}
-      <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5 shadow-xl">
-        <div className="mb-4 flex items-center gap-2">
-          <Layers className="h-5 w-5 text-sky-400" />
-          <h2 className="font-semibold text-white">实时 DAG 拓扑执行图</h2>
-          <span className="text-xs text-slate-400">（点击任意节点在下方查看该步骤实时日志）</span>
+      {/* Precision Visual DAG Topology Graph */}
+      <section className="kd-surface rounded-xl p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-sky-400" aria-hidden="true" />
+            <h2 className="text-sm font-semibold tracking-tight text-white">DAG 流水线拓扑图</h2>
+          </div>
+          <span className="text-[11px] text-slate-400">点击任意节点查看实时步骤日志</span>
         </div>
+
         <div className="overflow-x-auto pb-2">
-          <div className="flex min-w-max items-center gap-5">
+          <div className="flex min-w-max items-center gap-3">
             {sortedLayers.map(([layerIdx, layerSteps], colIdx) => (
               <React.Fragment key={layerIdx}>
                 <div className="flex flex-col gap-3">
@@ -292,60 +308,76 @@ export default function RunDetailPage() {
                     const ui = stepAppearance(step.status);
                     const isSelected = selectedStep === step.key;
                     return (
-                      <div key={step.key} className={`w-56 rounded-xl border p-3.5 ${ui.ring}`}>
-                      <button type="button" aria-pressed={isSelected}
-                        onClick={() => {
-                          setSelectedStep(step.key);
-                          setBottomTab("logs");
-                        }}
-                        className={`w-full rounded-md text-left transition ${
-                          isSelected ? "ring-2 ring-sky-400" : "hover:border-slate-500"
+                      <div
+                        key={step.key}
+                        className={`relative w-56 overflow-hidden rounded-xl border transition-all ${ui.border} ${
+                          isSelected ? "ring-2 ring-sky-500/70" : "hover:border-slate-600"
                         }`}
                       >
-                        <span className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium uppercase tracking-wider opacity-75">
-                            {step.type}
-                          </span>
-                          {ui.icon}
-                        </span>
-                        <span className="mt-1.5 block text-sm font-semibold text-white">{step.name}</span>
-                        <span className="mt-2 flex items-center justify-between text-xs opacity-80">
-                          <StatusBadge status={step.status} />
-                          {step.depends_on?.length > 0 && (
-                            <span className="truncate font-mono text-[10px] opacity-70">
-                              ← {step.depends_on.join(", ")}
+                        <div className={`h-0.5 w-full ${ui.bar}`} />
+                        <div className="p-3.5">
+                          <button
+                            type="button"
+                            aria-pressed={isSelected}
+                            onClick={() => {
+                              setSelectedStep(step.key);
+                              setBottomTab("logs");
+                            }}
+                            className="w-full text-left"
+                          >
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[10px] font-medium tracking-wider text-slate-400 uppercase">
+                                {step.type}
+                              </span>
+                              {ui.icon}
                             </span>
+                            <span className="mt-1.5 block text-[13px] font-semibold text-white">
+                              {step.name}
+                            </span>
+                            <span className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+                              <StatusBadge status={step.status} />
+                              {step.depends_on?.length > 0 && (
+                                <span className="truncate font-mono text-[10px] text-slate-500">
+                                  ← {step.depends_on.join(", ")}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+
+                          {step.status === "waiting_approval" && (
+                            <div className="mt-3 flex gap-2 border-t border-slate-800/80 pt-2.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleApprove(step.key, true);
+                                }}
+                                className="inline-flex h-7 flex-1 items-center justify-center rounded-md bg-emerald-500 text-xs font-medium text-white transition hover:bg-emerald-400"
+                              >
+                                审批通过
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleApprove(step.key, false);
+                                }}
+                                className="inline-flex h-7 flex-1 items-center justify-center rounded-md bg-rose-600 text-xs font-medium text-white transition hover:bg-rose-500"
+                              >
+                                拒绝
+                              </button>
+                            </div>
                           )}
-                        </span>
-                      </button>
-                        {step.status === "waiting_approval" && (
-                          <div className="mt-3 flex gap-2">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleApprove(step.key, true);
-                              }}
-                              className="flex-1 rounded-md bg-emerald-500 px-2 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-                            >
-                              审批通过
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleApprove(step.key, false);
-                              }}
-                              className="flex-1 rounded-md bg-rose-500/80 px-2 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
-                            >
-                              拒绝
-                            </button>
-                          </div>
-                        )}
+                        </div>
                       </div>
                     );
                   })}
                 </div>
                 {colIdx < sortedLayers.length - 1 && (
-                  <div className="select-none text-slate-600">──▶</div>
+                  <div className="flex items-center text-slate-500/70 select-none" aria-hidden="true">
+                    <span className="h-px w-4 bg-current" />
+                    <ArrowRight className="-ml-1 h-3.5 w-3.5" />
+                  </div>
                 )}
               </React.Fragment>
             ))}
@@ -354,37 +386,43 @@ export default function RunDetailPage() {
       </section>
 
       {/* Live SSE Log Terminal + Rendered YAML */}
-      <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5 shadow-xl">
-        <div className="mb-4 flex items-center gap-2 border-b border-slate-800 pb-3">
+      <section className="kd-surface rounded-xl p-5">
+        <div className="mb-4 flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-3">
           <button
+            type="button"
             onClick={() => setBottomTab("logs")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
               bottomTab === "logs"
                 ? "bg-sky-500/15 text-sky-300"
-                : "text-slate-400 hover:text-white"
+                : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
             }`}
           >
-            <Terminal className="h-4 w-4" />
-            实时步骤日志 ({selectedStep || "-"})
+            <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+            实时步骤日志 (<span className="font-mono">{selectedStep || "—"}</span>)
           </button>
           <button
+            type="button"
             onClick={() => setBottomTab("yaml")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
               bottomTab === "yaml"
                 ? "bg-sky-500/15 text-sky-300"
-                : "text-slate-400 hover:text-white"
+                : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
             }`}
           >
-            <FileCode2 className="h-4 w-4" />
-            本次发布渲染的 K8s YAML
+            <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+            渲染 K8s YAML
           </button>
         </div>
 
         {bottomTab === "logs" ? (
-          <LogViewer key={selectedStep} lines={logs} filename={`run-${runId}-${selectedStep}.log`}
-            empty="等待该步骤产生日志…" />
+          <LogViewer
+            key={selectedStep}
+            lines={logs}
+            filename={`run-${runId}-${selectedStep}.log`}
+            empty="等待该步骤产生实时日志…"
+          />
         ) : (
-          <pre className="h-80 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-xs text-emerald-300">
+          <pre className="kd-code-surface h-80 overflow-auto rounded-xl border p-4 font-mono text-xs leading-relaxed text-emerald-300">
             {run.rendered_yaml || "流水线执行到 K8s 部署步骤后将在此展示完整 YAML 快照。"}
           </pre>
         )}

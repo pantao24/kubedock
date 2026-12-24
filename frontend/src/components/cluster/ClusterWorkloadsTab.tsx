@@ -104,11 +104,11 @@ export default function ClusterWorkloadsTab({
       </div>
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-800 bg-[#0f1629] p-3">
+      <div className="kd-surface flex flex-wrap items-center gap-2.5 rounded-xl px-4 py-3">
         <select
           value={selectedNs}
           onChange={(e) => setSelectedNs(e.target.value)}
-          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+          className="h-8 rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs text-white outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
         >
           <option value="all">全部命名空间 ({namespaces.length})</option>
           {namespaces.map((ns) => (
@@ -118,12 +118,12 @@ export default function ClusterWorkloadsTab({
           ))}
         </select>
         <div className="relative min-w-[220px] flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="按 Deployment / Pod 名称、镜像或节点筛选..."
-            className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-3 text-xs text-white"
+            placeholder="按 Deployment / Pod 名称、镜像或节点筛选…"
+            className="h-8 w-full rounded-lg border border-slate-700 bg-slate-900 pr-3 pl-8 text-xs text-white placeholder:text-slate-500 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
           />
         </div>
         <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
@@ -131,7 +131,7 @@ export default function ClusterWorkloadsTab({
             type="checkbox"
             checked={onlyUnhealthy}
             onChange={(e) => setOnlyUnhealthy(e.target.checked)}
-            className="rounded border-slate-700"
+            className="h-3.5 w-3.5 accent-blue-600"
           />
           仅看异常实例
         </label>

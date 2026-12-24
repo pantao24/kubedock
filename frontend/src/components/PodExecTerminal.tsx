@@ -383,7 +383,7 @@ export default function PodExecTerminal({
         notify(id);
       }} />}
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-1.5 text-xs font-medium text-white">
             <Terminal className="h-3.5 w-3.5 text-sky-400" />
@@ -466,7 +466,7 @@ export default function PodExecTerminal({
       {/* xterm.js viewport */}
       <div
         onClick={() => termRef.current?.focus()}
-        className={`relative ${fullscreen ? "min-h-0" : "min-h-[420px]"} flex-1 overflow-hidden rounded-xl border border-slate-800 bg-[#070b14] p-2.5`}
+        className={`kd-code-surface relative ${fullscreen ? "min-h-0" : "min-h-[420px]"} flex-1 overflow-hidden rounded-xl border p-3 shadow-inner`}
       >
         <div ref={hostRef} className="h-full w-full" />
       </div>

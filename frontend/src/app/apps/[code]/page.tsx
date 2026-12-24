@@ -744,9 +744,71 @@ export default function AppWorkbenchPage() {
             {!!driftReport?.drifts?.length&&<div className="mt-4 overflow-x-auto rounded-xl border border-slate-800"><table className="w-full text-left text-xs"><thead className="bg-slate-900/60 text-slate-400"><tr><th className="px-4 py-3">配置项</th><th className="px-4 py-3">平台期望配置</th><th className="px-4 py-3">线上集群实际值</th></tr></thead><tbody>{driftReport.drifts.map((d,i)=><tr key={`${d.field}-${i}`} className="border-t border-slate-800"><td className="px-4 py-3 font-medium text-white">{d.label}<div className="mt-1 font-normal text-slate-400">{d.summary}</div></td><td className="px-4 py-3 font-mono text-emerald-300">{d.desired}</td><td className="px-4 py-3 font-mono text-amber-300">{d.actual}</td></tr>)}</tbody></table></div>}
           </section>
 
-          <section className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
-            <div className="mb-4"><h3 className="text-sm font-semibold text-white">实时 K8s 资源拓扑图</h3><p className="mt-1 text-xs text-slate-400">Ingress → Service → Deployment → Pod</p></div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">{["Ingress","Service","Deployment","Pod"].map((kind,index)=>{const nodes=driftReport?.resources?.filter(n=>n.kind===kind)||[];return <div key={kind} className="relative min-h-28 rounded-xl border border-slate-800 bg-slate-900/40 p-3"><div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">{kind}</div>{nodes.length?nodes.map(n=>{const color=n.status==="Healthy"||n.status==="Synced"?"bg-emerald-400":n.status==="OutOfSync"?"bg-amber-400":"bg-rose-400";const Card = n.kind === "Pod" ? "button" : "div"; return <Card key={n.id} onClick={n.kind === "Pod" ? () => handleViewPodLogs(n.name) : undefined} className={`mb-2 block w-full rounded-lg border border-slate-800 bg-[#0f1629] p-3 text-left ${kind==="Pod"?"cursor-pointer hover:border-sky-500":"cursor-default"}`}><div className="flex items-center justify-between gap-2"><span className="flex min-w-0 items-center gap-2 truncate text-xs font-semibold text-white"><i className={`h-2 w-2 shrink-0 rounded-full ${color}`}/>{n.name}</span><span className="text-[10px] text-slate-400">{n.status}</span></div><div className="mt-2 break-all text-[11px] text-slate-300">{n.detail}</div>{kind==="Pod"&&<div className="mt-2 text-[10px] text-sky-300">点此查看容器日志</div>}</Card>}):<div className="rounded-lg border border-dashed border-slate-800 p-3 text-xs text-slate-500">未发现资源</div>}{index<3&&<span className="absolute -right-3 top-1/2 z-10 hidden text-slate-500 md:block">→</span>}</div>})}</div>
+          <section className="kd-surface rounded-xl p-5">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold tracking-tight text-white">实时 K8s 资源拓扑图</h3>
+                <p className="mt-0.5 font-mono text-[11px] text-slate-400">Ingress → Service → Deployment → Pod</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              {["Ingress", "Service", "Deployment", "Pod"].map((kind, index) => {
+                const nodes = driftReport?.resources?.filter((n) => n.kind === kind) || [];
+                return (
+                  <div key={kind} className="relative min-h-28 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                        {kind}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500">{nodes.length}</span>
+                    </div>
+                    {nodes.length ? (
+                      <div className="space-y-2">
+                        {nodes.map((n) => {
+                          const color =
+                            n.status === "Healthy" || n.status === "Synced"
+                              ? "bg-emerald-500"
+                              : n.status === "OutOfSync"
+                              ? "bg-amber-500"
+                              : "bg-rose-500";
+                          const Card = n.kind === "Pod" ? "button" : "div";
+                          return (
+                            <Card
+                              key={n.id}
+                              onClick={n.kind === "Pod" ? () => handleViewPodLogs(n.name) : undefined}
+                              className={`block w-full rounded-lg border border-slate-800 bg-[#0f1629] p-2.5 text-left transition ${
+                                kind === "Pod" ? "cursor-pointer hover:border-sky-500/50" : "cursor-default"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex min-w-0 items-center gap-1.5 truncate font-mono text-xs font-semibold text-white">
+                                  <i className={`h-1.5 w-1.5 shrink-0 rounded-full ${color}`} />
+                                  {n.name}
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] text-slate-400">{n.status}</span>
+                              </div>
+                              <div className="mt-1.5 break-all font-mono text-[11px] text-slate-400">{n.detail}</div>
+                              {kind === "Pod" && (
+                                <div className="mt-1.5 text-[10px] font-medium text-sky-400">查看容器日志 →</div>
+                              )}
+                            </Card>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-dashed border-slate-800 p-3 text-center text-xs text-slate-500">
+                        未发现资源
+                      </div>
+                    )}
+                    {index < 3 && (
+                      <span className="pointer-events-none absolute -right-2.5 top-1/2 z-10 hidden -translate-y-1/2 text-xs text-slate-500 md:block">
+                        →
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </section>
 
           {activeCanary && (
@@ -819,12 +881,13 @@ export default function AppWorkbenchPage() {
             )}
 
             {podLogs && (
-              <div className="mt-4 rounded-xl border border-slate-800 bg-[#070b14] p-4">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-mono text-sky-300">容器日志 · {podLogs.pod}</span>
+              <div className="mt-4 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-mono font-medium text-sky-400">容器日志 · {podLogs.pod}</span>
                   <button
+                    type="button"
                     onClick={() => setPodLogs(null)}
-                    className="text-slate-400 hover:text-white"
+                    className="rounded-md px-2 py-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
                   >
                     关闭
                   </button>

@@ -250,26 +250,26 @@ export default function Page() {
           return (
             <div
               key={item.kind}
-              className={`flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0f1629] p-4 transition ${accent.border}`}
+              className={`kd-surface-interactive flex flex-col justify-between rounded-xl p-4 ${accent.border}`}
             >
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
-                  <div className={`flex h-9 w-9 items-center justify-center rounded-xl ${accent.iconBg}`}>
+                  <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${accent.iconBg}`}>
                     <Icon className="h-4.5 w-4.5" aria-hidden="true" />
                   </div>
-                  <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${accent.badge}`}>
+                  <span className={`kd-num rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${accent.badge}`}>
                     {count > 0 ? `已接入 ${count}（启用 ${enabledCount}）` : "未接入"}
                   </span>
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-white">{item.title}</h2>
+                  <h2 className="text-sm font-semibold tracking-tight text-white">{item.title}</h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-400">{item.description}</p>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {item.highlights.map((tag) => (
                     <span
                       key={tag}
-                      className="rounded-md border border-slate-800 bg-slate-900/80 px-2 py-0.5 text-[10px] text-slate-300"
+                      className="rounded-md border border-slate-800 bg-slate-900/60 px-2 py-0.5 text-[10px] text-slate-300"
                     >
                       {tag}
                     </span>

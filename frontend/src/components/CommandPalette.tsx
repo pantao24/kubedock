@@ -3,32 +3,18 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Bell,
   Box,
-  Building2,
   CornerDownLeft,
-  FileSearch,
-  FolderKanban,
-  GitBranch,
-  GitFork,
-  History,
-  KeyRound,
-  Layers,
   LayoutGrid,
   Moon,
-  Package,
-  PlayCircle,
   Plus,
   Search,
   Server,
-  ShieldCheck,
   Sun,
-  Users,
 } from "lucide-react";
 import { API_BASE, AppSummary, ClusterConfig } from "@/lib/types";
 import { apiFetch } from "@/lib/api";
 import { useTheme } from "@/components/ThemeProvider";
-
 import { administration, workbench } from "@/lib/navigation";
 
 interface CommandItem {
@@ -69,7 +55,7 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
       .then((d) => setApps(d.apps || []))
       .catch(() => {});
     apiFetch(`${API_BASE}/clusters`)
-      .then((r) => r.ok ? r.json() : { clusters: [] })
+      .then((r) => (r.ok ? r.json() : { clusters: [] }))
       .then((d) => setClusters(d.clusters || []))
       .catch(() => {});
   }, [open]);
@@ -108,7 +94,7 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
         id: "action:toggle-theme",
         group: "快捷操作",
         title: theme === "dark" ? "切换到亮色主题（Light）" : "切换到暗色主题（Dark）",
-        subtitle: "Modern Cloud Glass 双主题切换",
+        subtitle: "Refined Cloud Craft 亮/暗双主题即时切换",
         keywords: "theme light dark 主题 亮色 暗色 切换",
         icon: theme === "dark" ? Sun : Moon,
         action: () => {
@@ -125,27 +111,37 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
     };
 
     const navItems: CommandItem[] = [...workbench, ...(canAdmin ? administration : [])].flatMap(
-      ({ label: group, items }) => items.map(({ href, label }) => ({
-        id: href,
-        group,
-        title: label,
-        subtitle: href === "/admin/iam/sources" ? `${href} · 对接 LDAP / AD、OA（飞书/钉钉/企微/SCIM）、OIDC SSO` : href,
-        keywords: `${group} ${href} ${extraKeywords[href] || ""}`.toLowerCase(),
-        icon: LayoutGrid,
-        action: () => go(href),
-      })),
+      ({ label: group, items: groupItems }) =>
+        groupItems.map(({ href, label }) => ({
+          id: href,
+          group,
+          title: label,
+          subtitle:
+            href === "/admin/iam/sources"
+              ? `${href} · 对接 LDAP / AD、OA（飞书/钉钉/企微/SCIM）、OIDC SSO`
+              : href,
+          keywords: `${group} ${href} ${extraKeywords[href] || ""}`.toLowerCase(),
+          icon: LayoutGrid,
+          action: () => go(href),
+        })),
     );
 
     const clusterItems: CommandItem[] = clusters.map((cluster) => ({
       id: `cluster:${cluster.id}`,
-      group: "集群",
+      group: "K8s 集群",
       title: cluster.name,
-      subtitle: `/clusters/${cluster.id}`,
-      keywords: `k8s 集群 ${cluster.environment}`.toLowerCase(),
+      subtitle: `/clusters/${cluster.id} · ${cluster.environment}`,
+      keywords: `k8s 集群 ${cluster.environment} ${cluster.name}`.toLowerCase(),
       icon: Server,
       action: () => go(`/clusters/${cluster.id}`),
     }));
-    return [...appItems, ...clusterItems, ...quickItems.filter(item => item.id !== "action:create-app" || !!onOpenCreateApp), ...navItems];
+
+    return [
+      ...appItems,
+      ...clusterItems,
+      ...quickItems.filter((item) => item.id !== "action:create-app" || !!onOpenCreateApp),
+      ...navItems,
+    ];
   }, [apps, clusters, canAdmin, onClose, onOpenCreateApp, router, theme, toggleTheme]);
 
   const filtered = useMemo(() => {
@@ -155,7 +151,7 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
       (item) =>
         item.title.toLowerCase().includes(q) ||
         (item.subtitle || "").toLowerCase().includes(q) ||
-        item.keywords.includes(q)
+        item.keywords.includes(q),
     );
   }, [items, query]);
 
@@ -174,9 +170,7 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
         setSelectedIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setSelectedIndex((i) =>
-          filtered.length ? (i - 1 + filtered.length) % filtered.length : 0
-        );
+        setSelectedIndex((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0));
       } else if (e.key === "Enter") {
         e.preventDefault();
         filtered[selectedIndex]?.action();
@@ -192,21 +186,20 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-4 pt-[14vh] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-4 pt-[13vh] backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-700/80 bg-[#0d1425] shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1425] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Search Input */}
-        <div className="flex items-center gap-3 border-b border-slate-800 px-4 py-3">
-          <Search className="h-4 w-4 shrink-0 text-slate-400" />
+        <div className="flex items-center gap-3 border-b border-slate-800 px-4 py-3.5">
+          <Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索应用、集群或页面命令…"
+            placeholder="搜索应用、集群、工单或页面命令…"
             className="w-full bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none"
           />
           <kbd className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
@@ -214,11 +207,10 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
           </kbd>
         </div>
 
-        {/* Results */}
         <div className="max-h-[55vh] overflow-y-auto p-2">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-500">
-              没有匹配的命令或应用，换个关键词试试。
+            <div className="py-12 text-center text-xs text-slate-500">
+              没有匹配的命令或资源，换个关键词试试。
             </div>
           ) : (
             groups.map((groupName) => {
@@ -226,7 +218,7 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
               if (groupItems.length === 0) return null;
               return (
                 <div key={groupName} className="mb-2 last:mb-0">
-                  <div className="px-2.5 py-1.5 text-[10px] font-medium uppercase tracking-wider text-slate-500">
+                  <div className="px-2.5 py-1.5 text-[10px] font-medium tracking-wider text-slate-500 uppercase">
                     {groupName}
                   </div>
                   <div className="space-y-0.5">
@@ -240,23 +232,27 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
                           type="button"
                           onMouseEnter={() => setSelectedIndex(flatIndex)}
                           onClick={item.action}
-                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition ${
+                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
                             active
-                              ? "bg-slate-800 text-white"
+                              ? "bg-sky-500/15 text-white"
                               : "text-slate-300 hover:bg-slate-800/60"
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
-                            <Icon className="h-4 w-4 shrink-0 text-slate-400" />
+                            <Icon
+                              className={`h-4 w-4 shrink-0 ${
+                                active ? "text-sky-400" : "text-slate-400"
+                              }`}
+                            />
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 truncate font-medium">
                                 <span>{item.title}</span>
                                 {item.badge && (
                                   <span
-                                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                                       item.badge === "待认领"
-                                        ? "bg-rose-500/20 text-rose-300"
-                                        : "bg-indigo-500/20 text-indigo-300"
+                                        ? "bg-rose-500/15 text-rose-300"
+                                        : "bg-indigo-500/15 text-indigo-300"
                                     }`}
                                   >
                                     {item.badge}
@@ -264,14 +260,14 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
                                 )}
                               </div>
                               {item.subtitle && (
-                                <div className="truncate text-[11px] text-slate-500">
+                                <div className="truncate font-mono text-[11px] text-slate-500">
                                   {item.subtitle}
                                 </div>
                               )}
                             </div>
                           </div>
                           {active && (
-                            <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                           )}
                         </button>
                       );
@@ -283,8 +279,7 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
           )}
         </div>
 
-        {/* Footer Hints */}
-        <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900/60 px-4 py-2 text-[11px] text-slate-500">
+        <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900/50 px-4 py-2 text-[11px] text-slate-500">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <kbd className="rounded border border-slate-700 px-1 font-mono text-[10px]">↑↓</kbd>

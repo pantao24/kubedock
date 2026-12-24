@@ -185,46 +185,58 @@ export default function ClustersPage() {
       )}
 
       {/* KPI Row */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>已纳管集群</span>
+      <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="kd-surface rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              已纳管集群
+            </span>
             <Server className="h-3.5 w-3.5 text-slate-500" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
+          <div className="kd-num mt-2.5 flex items-baseline gap-2 font-mono">
             <span className="text-2xl font-semibold text-white">{clusters.length}</span>
             <span className="text-xs text-emerald-400">{connectedCount} 已连通</span>
           </div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>在线节点总数</span>
+        <div className="kd-surface rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+              在线节点总数
+            </span>
             <Cpu className="h-3.5 w-3.5 text-slate-500" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
+          <div className="kd-num mt-2.5 flex items-baseline gap-2 font-mono">
             <span className="text-2xl font-semibold text-white">{totalNodes}</span>
             <span className="text-xs text-slate-500">Nodes</span>
           </div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>绑定标准环境</span>
+        <div className="kd-surface rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
+              绑定标准环境
+            </span>
             <Layers className="h-3.5 w-3.5 text-slate-500" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
+          <div className="kd-num mt-2.5 flex items-baseline gap-2 font-mono">
             <span className="text-2xl font-semibold text-white">{envCatalog.length}</span>
-            <Link href="/infra/environments" className="text-xs text-sky-400 hover:underline">
+            <Link href="/infra/environments" className="font-sans text-xs text-sky-400 hover:underline">
               管理环境目录 →
             </Link>
           </div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>凭据安全策略</span>
+        <div className="kd-surface rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              凭据安全策略
+            </span>
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
           </div>
-          <div className="mt-2 text-xs font-medium text-slate-200">AES-256-GCM 静态加密</div>
-          <div className="mt-0.5 text-[11px] text-slate-500">仅允许内嵌证书/Token，禁用本地 exec 插件</div>
+          <div className="mt-2.5 font-mono text-xs font-semibold text-white">AES-256-GCM 静态加密</div>
+          <div className="mt-1 text-[11px] text-slate-500">仅允许内嵌证书/Token，禁用 exec 插件</div>
         </div>
       </div>
 
@@ -346,7 +358,7 @@ export default function ClustersPage() {
           return (
             <div
               key={c.id}
-              className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0f1629] p-5 transition hover:border-slate-700"
+              className="kd-surface-interactive flex flex-col justify-between rounded-xl p-5"
             >
               <div>
                 <div className="flex items-start justify-between gap-3">

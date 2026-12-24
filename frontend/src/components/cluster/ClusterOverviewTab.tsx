@@ -68,16 +68,16 @@ export default function ClusterOverviewTab({
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] text-slate-400">
+            <thead className="border-b border-slate-800 bg-slate-900/50 text-[11px] font-medium tracking-wider text-slate-400 uppercase">
               <tr>
-                <th className="px-4 py-2.5 font-medium">节点名称与角色</th>
-                <th className="px-4 py-2.5 font-medium">状态</th>
-                <th className="px-4 py-2.5 font-medium">IP / 架构 / 版本</th>
-                <th className="px-4 py-2.5 font-medium">CPU 申请 / 可分配</th>
-                <th className="px-4 py-2.5 font-medium">内存 申请 / 可分配</th>
-                <th className="px-4 py-2.5 font-medium">实时 CPU / 内存</th>
-                <th className="px-4 py-2.5 font-medium">Pods</th>
-                <th className="px-4 py-2.5 text-right font-medium">调度控制</th>
+                <th className="px-4 py-3 font-medium">节点名称与角色</th>
+                <th className="px-4 py-3 font-medium">状态</th>
+                <th className="px-4 py-3 font-medium">IP / 架构 / 版本</th>
+                <th className="px-4 py-3 font-medium">CPU 申请 / 可分配</th>
+                <th className="px-4 py-3 font-medium">内存 申请 / 可分配</th>
+                <th className="px-4 py-3 font-medium">实时 CPU / 内存</th>
+                <th className="px-4 py-3 font-medium">Pods</th>
+                <th className="px-4 py-3 text-right font-medium">调度控制</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">

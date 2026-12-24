@@ -5,11 +5,11 @@ import { AlertCircle } from "lucide-react";
 import type { ReactNode } from "react";
 
 export const fieldClass =
-  "mt-1.5 block w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:opacity-70";
+  "mt-1.5 block min-h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:opacity-60";
 export const primaryClass =
-  "inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-sky-500 px-3.5 text-xs font-medium text-white transition active:scale-[0.985] hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50";
 export const secondaryClass =
-  "inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 transition hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-50";
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/60 px-3 text-xs font-medium text-slate-300 transition active:scale-[0.985] hover:border-slate-600 hover:bg-slate-800 hover:text-white disabled:opacity-50";
 
 interface Props {
   title: string;
@@ -34,12 +34,12 @@ export function RbacDialog({ title, wide, busy, error, submit, onSubmit, onClose
       >
         <div className="space-y-4 overflow-y-auto px-5 py-4 text-xs text-slate-300">{children}</div>
         {error && (
-          <p role="alert" className="flex items-center gap-2 px-5 pb-3 text-xs text-rose-300">
-            <AlertCircle size={15} />
-            {error}
-          </p>
+          <div role="alert" className="mx-5 mb-3 flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
         )}
-        <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3.5">
           <button type="button" disabled={busy} className={secondaryClass} onClick={onClose}>
             {submit ? "取消" : "关闭"}
           </button>

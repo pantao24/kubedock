@@ -38,7 +38,11 @@ export interface ClusterChartsProps {
   history: ClusterMetricPoint[];
   autoRefresh: boolean;
   onToggleAutoRefresh: () => void;
-  onJumpWorkloads: (opts: { namespace?: string; onlyUnhealthy?: boolean; subTab?: "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods" }) => void;
+  onJumpWorkloads: (opts: {
+    namespace?: string;
+    onlyUnhealthy?: boolean;
+    subTab?: "deployments" | "statefulsets" | "daemonsets" | "jobs" | "pods";
+  }) => void;
   onJumpStorage: () => void;
 }
 
@@ -48,7 +52,14 @@ const TOOLTIP_STYLE: React.CSSProperties = {
   borderRadius: "10px",
   fontSize: "11px",
   color: "var(--kd-fg)",
-  boxShadow: "0 10px 30px rgba(2, 6, 23, 0.28)",
+  boxShadow: "var(--kd-modal-shadow)",
+  padding: "8px 10px",
+};
+
+const TOOLTIP_LABEL_STYLE: React.CSSProperties = {
+  color: "var(--kd-fg-muted)",
+  marginBottom: "4px",
+  fontFamily: "var(--font-mono)",
 };
 
 export default function ClusterCharts({
@@ -63,7 +74,7 @@ export default function ClusterCharts({
   const usageView = overview.metrics_available === true && !preferRequests;
   const [nsMetric, setNsMetric] = useState<"cpu" | "memory" | "pods">("cpu");
 
-  // 1. CPU Multi-Segment Donut (Request / Limit Headroom / Free)
+  // 1. CPU Multi-Segment Donut
   const cpuAlloc = Math.max(1, overview.cpu_allocatable_millis);
   const cpuReq = Math.max(0, overview.cpu_requested_millis);
   const cpuLimExtra = Math.max(0, Math.min(cpuAlloc - cpuReq, overview.cpu_limit_millis - cpuReq));
@@ -71,14 +82,36 @@ export default function ClusterCharts({
   const cpuReqPct = pct(cpuReq, cpuAlloc, 1);
   const cpuLimPct = pct(overview.cpu_limit_millis, cpuAlloc, 1);
 
-  const cpuPie = usageView ? [
-    { name: "实时用量", value: (overview.cpu_usage_millis ?? 0), raw: formatCores((overview.cpu_usage_millis ?? 0)), color: "#2563eb" },
-    { name: "剩余容量", value: Math.max(0, overview.cpu_capacity_millis - (overview.cpu_usage_millis ?? 0)), raw: formatCores(Math.max(0, overview.cpu_capacity_millis - (overview.cpu_usage_millis ?? 0))), color: "var(--kd-border-strong)" },
-  ] : [
-    { name: "已申请 (Request)", value: cpuReq || 0.001, raw: formatCores(cpuReq), color: "#2563eb" },
-    { name: "上限预留 (Limit)", value: cpuLimExtra, raw: formatCores(overview.cpu_limit_millis), color: "#60a5fa" },
-    { name: "空闲可分配", value: cpuFree, raw: formatCores(Math.max(0, cpuAlloc - cpuReq)), color: "var(--kd-border-strong)" },
-  ];
+  const cpuPie = usageView
+    ? [
+        {
+          name: "实时用量",
+          value: overview.cpu_usage_millis ?? 0,
+          raw: formatCores(overview.cpu_usage_millis ?? 0),
+          color: "#2563EB",
+        },
+        {
+          name: "剩余容量",
+          value: Math.max(0, overview.cpu_capacity_millis - (overview.cpu_usage_millis ?? 0)),
+          raw: formatCores(Math.max(0, overview.cpu_capacity_millis - (overview.cpu_usage_millis ?? 0))),
+          color: "var(--kd-chart-track)",
+        },
+      ]
+    : [
+        { name: "已申请 (Request)", value: cpuReq || 0.001, raw: formatCores(cpuReq), color: "#2563EB" },
+        {
+          name: "上限预留 (Limit)",
+          value: cpuLimExtra,
+          raw: formatCores(overview.cpu_limit_millis),
+          color: "#818CF8",
+        },
+        {
+          name: "空闲可分配",
+          value: cpuFree,
+          raw: formatCores(Math.max(0, cpuAlloc - cpuReq)),
+          color: "var(--kd-chart-track)",
+        },
+      ];
 
   // 2. Memory Multi-Segment Donut
   const memAlloc = Math.max(1, overview.memory_allocatable_bytes);
@@ -88,30 +121,52 @@ export default function ClusterCharts({
   const memReqPct = pct(memReq, memAlloc, 1);
   const memLimPct = pct(overview.memory_limit_bytes, memAlloc, 1);
 
-  const memPie = usageView ? [
-    { name: "实时用量", value: (overview.memory_usage_bytes ?? 0), raw: formatBytes((overview.memory_usage_bytes ?? 0)), color: "#0ea5e9" },
-    { name: "剩余容量", value: Math.max(0, overview.memory_capacity_bytes - (overview.memory_usage_bytes ?? 0)), raw: formatBytes(Math.max(0, overview.memory_capacity_bytes - (overview.memory_usage_bytes ?? 0))), color: "var(--kd-border-strong)" },
-  ] : [
-    { name: "已申请 (Request)", value: memReq || 1, raw: formatBytes(memReq), color: "#0ea5e9" },
-    { name: "上限预留 (Limit)", value: memLimExtra, raw: formatBytes(overview.memory_limit_bytes), color: "#38bdf8" },
-    { name: "空闲可分配", value: memFree, raw: formatBytes(Math.max(0, memAlloc - memReq)), color: "var(--kd-border-strong)" },
-  ];
+  const memPie = usageView
+    ? [
+        {
+          name: "实时用量",
+          value: overview.memory_usage_bytes ?? 0,
+          raw: formatBytes(overview.memory_usage_bytes ?? 0),
+          color: "#0EA5E9",
+        },
+        {
+          name: "剩余容量",
+          value: Math.max(0, overview.memory_capacity_bytes - (overview.memory_usage_bytes ?? 0)),
+          raw: formatBytes(Math.max(0, overview.memory_capacity_bytes - (overview.memory_usage_bytes ?? 0))),
+          color: "var(--kd-chart-track)",
+        },
+      ]
+    : [
+        { name: "已申请 (Request)", value: memReq || 1, raw: formatBytes(memReq), color: "#0EA5E9" },
+        {
+          name: "上限预留 (Limit)",
+          value: memLimExtra,
+          raw: formatBytes(overview.memory_limit_bytes),
+          color: "#38BDF8",
+        },
+        {
+          name: "空闲可分配",
+          value: memFree,
+          raw: formatBytes(Math.max(0, memAlloc - memReq)),
+          color: "var(--kd-chart-track)",
+        },
+      ];
 
   // 3. Pod Phase Donut
   const podPie = useMemo(() => {
     const items = [
-      { name: "Running", value: overview.pod_running, color: "#22c55e" },
-      { name: "Pending", value: overview.pod_pending, color: "#f59e0b" },
-      { name: "Succeeded", value: overview.pod_succeeded || 0, color: "#64748b" },
-      { name: "Failed", value: overview.pod_failed, color: "#ef4444" },
+      { name: "Running", value: overview.pod_running, color: "#10B981" },
+      { name: "Pending", value: overview.pod_pending, color: "#F59E0B" },
+      { name: "Succeeded", value: overview.pod_succeeded || 0, color: "#64748B" },
+      { name: "Failed", value: overview.pod_failed, color: "#F43F5E" },
     ].filter((x) => x.value > 0);
-    return items.length ? items : [{ name: "无运行 Pod", value: 1, color: "var(--kd-border-strong)" }];
+    return items.length ? items : [{ name: "无运行 Pod", value: 1, color: "var(--kd-chart-track)" }];
   }, [overview.pod_running, overview.pod_pending, overview.pod_succeeded, overview.pod_failed]);
 
   const podCap = overview.pod_capacity_total || 110;
   const podCapPct = pct(overview.pod_total, podCap, 1);
 
-  // Display the current reading until the first historical sample is available.
+  // 4. Trend Data
   const trendData = useMemo(() => {
     if (history.length) return history;
     return [
@@ -176,7 +231,7 @@ export default function ClusterCharts({
       ready: overview.deployment_ready_count ?? overview.deployment_count,
       total: overview.deployment_count,
       icon: Layers,
-      accent: "#2563eb",
+      accent: "#2563EB",
       onClick: () => onJumpWorkloads({ subTab: "deployments" }),
     },
     {
@@ -184,7 +239,7 @@ export default function ClusterCharts({
       ready: overview.statefulset_ready_count ?? 0,
       total: overview.statefulset_count ?? 0,
       icon: Database,
-      accent: "#0ea5e9",
+      accent: "#0EA5E9",
       onClick: () => onJumpWorkloads({ subTab: "statefulsets" }),
     },
     {
@@ -192,7 +247,7 @@ export default function ClusterCharts({
       ready: overview.daemonset_ready_count ?? 0,
       total: overview.daemonset_count ?? 0,
       icon: Shield,
-      accent: "#8b5cf6",
+      accent: "#6366F1",
       onClick: () => onJumpWorkloads({ subTab: "daemonsets" }),
     },
     {
@@ -200,7 +255,7 @@ export default function ClusterCharts({
       ready: overview.job_succeeded_count ?? 0,
       total: overview.job_count ?? 0,
       icon: Workflow,
-      accent: "#22c55e",
+      accent: "#10B981",
       onClick: () => onJumpWorkloads({ subTab: "jobs" }),
     },
     {
@@ -208,7 +263,7 @@ export default function ClusterCharts({
       ready: overview.cronjob_count ?? 0,
       total: overview.cronjob_count ?? 0,
       icon: Clock,
-      accent: "#f59e0b",
+      accent: "#F59E0B",
       onClick: () => onJumpWorkloads({ subTab: "jobs" }),
     },
     {
@@ -216,45 +271,75 @@ export default function ClusterCharts({
       ready: overview.pvc_bound_count ?? 0,
       total: overview.pvc_count ?? 0,
       icon: HardDrive,
-      accent: "#06b6d4",
+      accent: "#06B6D4",
       onClick: onJumpStorage,
     },
   ];
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3 text-xs">
-        <span className="rounded-md bg-sky-500/10 px-2 py-1 text-sky-300">
-          {usageView ? overview.metrics_source || "metrics-server" : "资源请求"}
-        </span>
-        {overview.metrics_available && (
-          <div aria-label="资源视图" className="flex gap-2">
-            <button type="button" aria-pressed={usageView} onClick={() => setPreferRequests(false)} className="rounded-md border border-slate-700 px-2 py-1 aria-pressed:bg-sky-600 aria-pressed:text-white">实时负载 Usage</button>
-            <button type="button" aria-pressed={!usageView} onClick={() => setPreferRequests(true)} className="rounded-md border border-slate-700 px-2 py-1 aria-pressed:bg-sky-600 aria-pressed:text-white">配额分配 Request</button>
-          </div>
-        )}
-        {!overview.metrics_available && <p className="text-slate-400">{overview.metrics_note || "实时指标不可用，当前显示配额分配率"}</p>}
+      {/* Unified Telemetry Mode Bar */}
+      <div className="kd-surface flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-0.5 font-medium text-sky-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+            {usageView
+              ? `实时负载 (${overview.metrics_source || "metrics-server"})`
+              : "配额分配率 (Request / Limit)"}
+          </span>
+          {!overview.metrics_available && (
+            <span className="text-[11px] text-slate-400">
+              {overview.metrics_note || "metrics-server 未就绪，当前展示资源配额视图"}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {overview.metrics_available && (
+            <div
+              aria-label="资源视图"
+              className="inline-flex rounded-lg border border-slate-800 bg-slate-900/70 p-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                aria-pressed={usageView}
+                onClick={() => setPreferRequests(false)}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  usageView ? "bg-slate-800 text-white shadow-2xs" : "text-slate-400 hover:text-white"
+                }`}
+              >
+                实时负载 Usage
+              </button>
+              <button
+                type="button"
+                aria-pressed={!usageView}
+                onClick={() => setPreferRequests(true)}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  !usageView ? "bg-slate-800 text-white shadow-2xs" : "text-slate-400 hover:text-white"
+                }`}
+              >
+                配额分配 Request
+              </button>
+            </div>
+          )}
+        </div>
       </div>
-      {/* Row 1: Lens-style 3-Ring Cluster Resource Donuts */}
-      <div>
-        <span className="inline-flex rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-xs text-sky-300">
-          当前显示：配额分配率 Request/Limit
-        </span>
-      </div>
+
+      {/* Row 1: 3 Precision Resource Donuts */}
       <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
         {/* CPU Donut */}
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
+        <div className="kd-surface rounded-xl p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <Cpu className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              <Cpu className="h-3.5 w-3.5 text-blue-500" aria-hidden="true" />
               CPU 资源水位
             </div>
             <span className="font-mono text-[11px] text-slate-400">
-              节点 {overview.ready_node_count}/{overview.node_count} Ready
+              {overview.ready_node_count}/{overview.node_count} Ready
             </span>
           </div>
-          <div className="mt-2 flex items-center gap-4">
-            <div className="relative h-32 w-32 shrink-0">
+          <div className="mt-3 flex items-center gap-4">
+            <div className="relative h-28 w-28 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -263,8 +348,8 @@ export default function ClusterCharts({
                     nameKey="name"
                     cx="50%"
                     cy="50%"
-                    innerRadius={40}
-                    outerRadius={56}
+                    innerRadius={37}
+                    outerRadius={50}
                     startAngle={90}
                     endAngle={-270}
                     strokeWidth={0}
@@ -281,35 +366,35 @@ export default function ClusterCharts({
                 </PieChart>
               </ResponsiveContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                <span className="kd-num font-mono text-base font-semibold text-white">
+                <span className="kd-num font-mono text-sm font-semibold text-white">
                   {usageView ? (overview.cpu_usage_pct ?? 0).toFixed(1) : cpuReqPct}%
                 </span>
-                <span className="text-[10px] text-slate-400">{usageView ? "实时用量" : "已申请"}</span>
+                <span className="text-[10px] text-slate-400">{usageView ? "实时" : "已申请"}</span>
               </div>
             </div>
             <div className="min-w-0 flex-1 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-slate-400">
-                  <span className="h-2 w-2 rounded-full bg-[#2563eb]" />
+                  <span className="h-2 w-2 rounded-full bg-[#2563EB]" />
                   {usageView ? "Usage" : "Request"}
                 </span>
                 <span className="kd-num font-mono font-medium text-white">
-                  {formatCores(usageView ? (overview.cpu_usage_millis ?? 0) : cpuReq)}
+                  {formatCores(usageView ? overview.cpu_usage_millis ?? 0 : cpuReq)}
                 </span>
               </div>
               {!usageView && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-400">
-                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#60a5fa]" />
-                  Limit
-                </span>
-                <span className="kd-num whitespace-nowrap font-mono text-slate-200">
-                  {formatCores(overview.cpu_limit_millis)} ({cpuLimPct}%)
-                </span>
-              </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-400">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#818CF8]" />
+                    Limit
+                  </span>
+                  <span className="kd-num whitespace-nowrap font-mono text-slate-300">
+                    {formatCores(overview.cpu_limit_millis)} ({cpuLimPct}%)
+                  </span>
+                </div>
               )}
               <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-1.5">
-                <span className="text-slate-400">{usageView ? "集群总容量" : "集群可分配"}</span>
+                <span className="text-slate-400">{usageView ? "总容量" : "可分配"}</span>
                 <span className="kd-num font-mono text-slate-300">
                   {formatCores(usageView ? overview.cpu_capacity_millis : overview.cpu_allocatable_millis)}
                 </span>
@@ -319,18 +404,18 @@ export default function ClusterCharts({
         </div>
 
         {/* Memory Donut */}
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
+        <div className="kd-surface rounded-xl p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <HardDrive className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              <HardDrive className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
               内存资源水位
             </div>
             <span className="font-mono text-[11px] text-slate-400">
               总量 {formatBytes(overview.memory_capacity_bytes)}
             </span>
           </div>
-          <div className="mt-2 flex items-center gap-4">
-            <div className="relative h-32 w-32 shrink-0">
+          <div className="mt-3 flex items-center gap-4">
+            <div className="relative h-28 w-28 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -339,8 +424,8 @@ export default function ClusterCharts({
                     nameKey="name"
                     cx="50%"
                     cy="50%"
-                    innerRadius={40}
-                    outerRadius={56}
+                    innerRadius={37}
+                    outerRadius={50}
                     startAngle={90}
                     endAngle={-270}
                     strokeWidth={0}
@@ -357,35 +442,35 @@ export default function ClusterCharts({
                 </PieChart>
               </ResponsiveContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                <span className="kd-num font-mono text-base font-semibold text-white">
+                <span className="kd-num font-mono text-sm font-semibold text-white">
                   {usageView ? (overview.memory_usage_pct ?? 0).toFixed(1) : memReqPct}%
                 </span>
-                <span className="text-[10px] text-slate-400">{usageView ? "实时用量" : "已申请"}</span>
+                <span className="text-[10px] text-slate-400">{usageView ? "实时" : "已申请"}</span>
               </div>
             </div>
             <div className="min-w-0 flex-1 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-slate-400">
-                  <span className="h-2 w-2 rounded-full bg-[#0ea5e9]" />
+                  <span className="h-2 w-2 rounded-full bg-[#0EA5E9]" />
                   {usageView ? "Usage" : "Request"}
                 </span>
                 <span className="kd-num font-mono font-medium text-white">
-                  {formatBytes(usageView ? (overview.memory_usage_bytes ?? 0) : memReq)}
+                  {formatBytes(usageView ? overview.memory_usage_bytes ?? 0 : memReq)}
                 </span>
               </div>
               {!usageView && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-400">
-                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#38bdf8]" />
-                  Limit
-                </span>
-                <span className="kd-num whitespace-nowrap font-mono text-slate-200">
-                  {formatBytes(overview.memory_limit_bytes)} ({memLimPct}%)
-                </span>
-              </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-400">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#38BDF8]" />
+                    Limit
+                  </span>
+                  <span className="kd-num whitespace-nowrap font-mono text-slate-300">
+                    {formatBytes(overview.memory_limit_bytes)} ({memLimPct}%)
+                  </span>
+                </div>
               )}
               <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-1.5">
-                <span className="text-slate-400">{usageView ? "集群总容量" : "集群可分配"}</span>
+                <span className="text-slate-400">{usageView ? "总容量" : "可分配"}</span>
                 <span className="kd-num font-mono text-slate-300">
                   {formatBytes(usageView ? overview.memory_capacity_bytes : overview.memory_allocatable_bytes)}
                 </span>
@@ -394,19 +479,19 @@ export default function ClusterCharts({
           </div>
         </div>
 
-        {/* Pod Phase Distribution Donut */}
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4">
+        {/* Pod Phase Donut */}
+        <div className="kd-surface rounded-xl p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
-              <Box className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-              Pod 状态与容量分布
+              <Box className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+              Pod 状态与容量
             </div>
             <span className="font-mono text-[11px] text-slate-400">
-              槽位 {overview.pod_total}/{podCap} ({podCapPct}%)
+              {overview.pod_total}/{podCap} ({podCapPct}%)
             </span>
           </div>
-          <div className="mt-2 flex items-center gap-4">
-            <div className="relative h-32 w-32 shrink-0">
+          <div className="mt-3 flex items-center gap-4">
+            <div className="relative h-28 w-28 shrink-0">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -415,8 +500,8 @@ export default function ClusterCharts({
                     nameKey="name"
                     cx="50%"
                     cy="50%"
-                    innerRadius={40}
-                    outerRadius={56}
+                    innerRadius={37}
+                    outerRadius={50}
                     startAngle={90}
                     endAngle={-270}
                     strokeWidth={0}
@@ -434,7 +519,7 @@ export default function ClusterCharts({
                 </PieChart>
               </ResponsiveContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                <span className="kd-num font-mono text-base font-semibold text-white">
+                <span className="kd-num font-mono text-sm font-semibold text-white">
                   {overview.pod_running}/{overview.pod_total}
                 </span>
                 <span className="text-[10px] text-emerald-400">Running</span>
@@ -444,45 +529,55 @@ export default function ClusterCharts({
               <button
                 type="button"
                 onClick={() => onJumpWorkloads({ subTab: "pods", onlyUnhealthy: false })}
-                className="flex w-full items-center justify-between rounded-md px-1.5 py-0.5 hover:bg-slate-800/60"
+                className="flex w-full items-center justify-between rounded-md px-1.5 py-0.5 transition hover:bg-slate-800/60"
               >
                 <span className="inline-flex items-center gap-1.5 text-slate-300">
                   <span className="h-2 w-2 rounded-full bg-emerald-500" />
                   Running
                 </span>
-                <span className="kd-num font-mono font-medium text-emerald-400">
-                  {overview.pod_running}
-                </span>
+                <span className="kd-num font-mono font-medium text-emerald-400">{overview.pod_running}</span>
               </button>
               <button
                 type="button"
                 onClick={() => onJumpWorkloads({ subTab: "pods", onlyUnhealthy: true })}
-                className="flex w-full items-center justify-between rounded-md px-1.5 py-0.5 hover:bg-slate-800/60"
+                className="flex w-full items-center justify-between rounded-md px-1.5 py-0.5 transition hover:bg-slate-800/60"
               >
                 <span className="inline-flex items-center gap-1.5 text-slate-300">
                   <span className="h-2 w-2 rounded-full bg-amber-500" />
                   Pending
                 </span>
-                <span className={`kd-num font-mono font-medium ${overview.pod_pending > 0 ? "text-amber-300" : "text-slate-400"}`}>
+                <span
+                  className={`kd-num font-mono font-medium ${
+                    overview.pod_pending > 0 ? "text-amber-300" : "text-slate-400"
+                  }`}
+                >
                   {overview.pod_pending}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => onJumpWorkloads({ subTab: "pods", onlyUnhealthy: true })}
-                className="flex w-full items-center justify-between rounded-md px-1.5 py-0.5 hover:bg-slate-800/60"
+                className="flex w-full items-center justify-between rounded-md px-1.5 py-0.5 transition hover:bg-slate-800/60"
               >
                 <span className="inline-flex items-center gap-1.5 text-slate-300">
                   <span className="h-2 w-2 rounded-full bg-rose-500" />
                   Failed
                 </span>
-                <span className={`kd-num font-mono font-medium ${overview.pod_failed > 0 ? "text-rose-300" : "text-slate-400"}`}>
+                <span
+                  className={`kd-num font-mono font-medium ${
+                    overview.pod_failed > 0 ? "text-rose-300" : "text-slate-400"
+                  }`}
+                >
                   {overview.pod_failed}
                 </span>
               </button>
               <div className="flex items-center justify-between border-t border-slate-800 px-1.5 pt-1.5 text-[11px] text-slate-400">
                 <span>告警事件</span>
-                <span className={`kd-num font-mono ${overview.warning_events > 0 ? "text-amber-300" : "text-emerald-400"}`}>
+                <span
+                  className={`kd-num font-mono ${
+                    overview.warning_events > 0 ? "text-amber-300" : "text-emerald-400"
+                  }`}
+                >
                   {overview.warning_events}
                 </span>
               </div>
@@ -491,38 +586,53 @@ export default function ClusterCharts({
         </div>
       </div>
 
-      {/* Row 2: KubeSphere Live Telemetry Area Chart + Top Namespaces Bar Chart */}
+      {/* Row 2: Live Telemetry Area Chart + Top Namespaces Bar Chart */}
       <div className="grid gap-4 lg:grid-cols-12">
-        {/* Live Telemetry Area Chart */}
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4 lg:col-span-7">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="kd-surface rounded-xl p-4 lg:col-span-7">
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
             <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Activity className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                实时资源申请率趋势（%）
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                  <span className={`h-1.5 w-1.5 rounded-full bg-emerald-400 ${autoRefresh ? "animate-pulse" : ""}`} />
-                  {autoRefresh ? "每 10s 实时采样" : "已暂停"}
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-white">
+                <Activity className="h-3.5 w-3.5 text-blue-500" aria-hidden="true" />
+                <span>{usageView ? "实时资源使用率趋势 (%)" : "实时资源申请率趋势 (%)"}</span>
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.25 text-[10px] font-medium text-emerald-300">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full bg-emerald-400 ${
+                      autoRefresh ? "animate-pulse" : ""
+                    }`}
+                  />
+                  {autoRefresh ? "10s 采样" : "已暂停"}
                 </span>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                {usageView ? "实线为 CPU 使用率，虚线为内存使用率" : "实线为 CPU 申请率，虚线为内存申请率"}，点线为 Pod 槽位占比（已采集 {history.length} 个真实快照）
-              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-3 rounded bg-[#2563EB]" />
+                  {usageView ? "CPU 使用率" : "CPU 申请率"}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-3 rounded bg-[#0EA5E9]" />
+                  {usageView ? "内存使用率" : "内存申请率"}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-3 rounded bg-[#10B981]" />
+                  Pod 槽位占比
+                </span>
+                <span className="font-mono text-[10px] text-slate-500">({history.length} 样本)</span>
+              </div>
             </div>
             <button
               type="button"
               onClick={onToggleAutoRefresh}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 hover:text-white"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900/60 px-2.5 text-[11px] font-medium text-slate-300 transition hover:text-white"
             >
               {autoRefresh ? (
                 <>
                   <Pause className="h-3 w-3" aria-hidden="true" />
-                  暂停刷新
+                  暂停
                 </>
               ) : (
                 <>
                   <Play className="h-3 w-3" aria-hidden="true" />
-                  恢复实时
+                  恢复
                 </>
               )}
             </button>
@@ -533,15 +643,15 @@ export default function ClusterCharts({
               <AreaChart data={trendData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                 <defs>
                   <linearGradient id="kdCpuGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#2563eb" stopOpacity={0.32} />
-                    <stop offset="95%" stopColor="#2563eb" stopOpacity={0.02} />
+                    <stop offset="5%" stopColor="#2563EB" stopOpacity={0.22} />
+                    <stop offset="95%" stopColor="#2563EB" stopOpacity={0.01} />
                   </linearGradient>
                   <linearGradient id="kdMemGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.25} />
-                    <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0.02} />
+                    <stop offset="5%" stopColor="#0EA5E9" stopOpacity={0.18} />
+                    <stop offset="95%" stopColor="#0EA5E9" stopOpacity={0.01} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--kd-border)" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--kd-chart-grid)" vertical={false} />
                 <XAxis
                   dataKey="label"
                   tick={{ fontSize: 10, fill: "var(--kd-fg-muted)" }}
@@ -557,23 +667,36 @@ export default function ClusterCharts({
                 />
                 <Tooltip
                   contentStyle={TOOLTIP_STYLE}
+                  labelStyle={TOOLTIP_LABEL_STYLE}
                   formatter={(value, name) => [`${value}%`, String(name)]}
                 />
                 <Area
                   type="monotone"
-                  dataKey={(point: ClusterMetricPoint) => usageView ? (point.metrics_available ? point.cpu_usage_pct ?? null : null) : point.cpu_request_pct}
+                  dataKey={(point: ClusterMetricPoint) =>
+                    usageView
+                      ? point.metrics_available
+                        ? point.cpu_usage_pct ?? null
+                        : null
+                      : point.cpu_request_pct
+                  }
                   name={usageView ? "CPU 使用率" : "CPU 申请率"}
                   dot={trendData.length <= 2}
-                  stroke="#2563eb"
+                  stroke="#2563EB"
                   strokeWidth={2}
                   fill="url(#kdCpuGrad)"
                   isAnimationActive={false}
                 />
                 <Area
                   type="monotone"
-                  dataKey="memory_request_pct"
-                  name="内存申请率"
-                  stroke="#0ea5e9"
+                  dataKey={(point: ClusterMetricPoint) =>
+                    usageView
+                      ? point.metrics_available
+                        ? point.memory_usage_pct ?? null
+                        : null
+                      : point.memory_request_pct
+                  }
+                  name={usageView ? "内存使用率" : "内存申请率"}
+                  stroke="#0EA5E9"
                   strokeWidth={2}
                   strokeDasharray="5 3"
                   fill="url(#kdMemGrad)"
@@ -583,7 +706,7 @@ export default function ClusterCharts({
                   type="monotone"
                   dataKey="pod_usage_pct"
                   name="Pod 槽位占比"
-                  stroke="#22c55e"
+                  stroke="#10B981"
                   strokeWidth={1.75}
                   strokeDasharray="2 2"
                   fill="none"
@@ -595,16 +718,14 @@ export default function ClusterCharts({
         </div>
 
         {/* Top Namespaces Horizontal Bar Chart */}
-        <div className="rounded-xl border border-slate-800 bg-[#0f1629] p-4 lg:col-span-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="kd-surface rounded-xl p-4 lg:col-span-5">
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
             <div>
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Server className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                命名空间资源申请排行 (Top 6)
+                <Server className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+                命名空间资源排行 (Top 6)
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                CPU 和内存按申请量排序，Pod 按数量排序
-              </p>
+              <p className="mt-1 text-[11px] text-slate-400">点击条形可下钻该命名空间工作负载</p>
             </div>
             <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/70 p-0.5 text-[11px]">
               {(
@@ -620,7 +741,7 @@ export default function ClusterCharts({
                   onClick={() => setNsMetric(m.id)}
                   className={`rounded-md px-2 py-0.5 font-medium transition ${
                     nsMetric === m.id
-                      ? "bg-sky-500 text-white"
+                      ? "bg-slate-800 text-white shadow-2xs"
                       : "text-slate-400 hover:text-white"
                   }`}
                 >
@@ -642,7 +763,7 @@ export default function ClusterCharts({
                   layout="vertical"
                   margin={{ top: 4, right: 16, left: 4, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--kd-border)" horizontal={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--kd-chart-grid)" horizontal={false} />
                   <XAxis
                     type="number"
                     tick={{ fontSize: 10, fill: "var(--kd-fg-muted)" }}
@@ -660,12 +781,15 @@ export default function ClusterCharts({
                   />
                   <Tooltip
                     contentStyle={TOOLTIP_STYLE}
-                    formatter={(_v, _n, item) => [item?.payload?.display ?? "", nsMetric === "pods" ? "Pods" : "Request"]}
+                    formatter={(_v, _n, item) => [
+                      item?.payload?.display ?? "",
+                      nsMetric === "pods" ? "Pods" : "Request",
+                    ]}
                   />
                   <Bar
                     dataKey="value"
-                    radius={[0, 6, 6, 0]}
-                    barSize={16}
+                    radius={[0, 5, 5, 0]}
+                    barSize={14}
                     isAnimationActive={false}
                     onClick={(entry) => {
                       const ns = (entry as { payload?: { namespace?: string } })?.payload?.namespace;
@@ -677,7 +801,9 @@ export default function ClusterCharts({
                     {nsBarData.map((entry, idx) => (
                       <Cell
                         key={idx}
-                        fill={entry.isSystem ? "#64748b" : nsMetric === "memory" ? "#0ea5e9" : "#2563eb"}
+                        fill={
+                          entry.isSystem ? "#64748B" : nsMetric === "memory" ? "#0EA5E9" : "#2563EB"
+                        }
                         className="cursor-pointer"
                       />
                     ))}
@@ -689,7 +815,7 @@ export default function ClusterCharts({
         </div>
       </div>
 
-      {/* Row 3: Lens Workload Health Matrix (6 clickable resource tiles) */}
+      {/* Row 3: 6-Tile Workload Health Matrix */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {workloadTiles.map((tile) => {
           const Icon = tile.icon;
@@ -700,19 +826,19 @@ export default function ClusterCharts({
               key={tile.label}
               type="button"
               onClick={tile.onClick}
-              className="group rounded-xl border border-slate-800 bg-[#0f1629] p-3 text-left transition hover:border-sky-500/40"
+              className="kd-surface-interactive group rounded-xl p-3.5 text-left"
             >
               <div className="flex items-center justify-between text-[11px] text-slate-400">
                 <span className="truncate font-medium group-hover:text-white">{tile.label}</span>
-                <Icon className="h-3.5 w-3.5 shrink-0 text-slate-500 group-hover:text-sky-400" />
+                <Icon className="h-3.5 w-3.5 shrink-0 text-slate-500 transition group-hover:text-sky-400" />
               </div>
               <div className="kd-num mt-2 flex items-baseline justify-between">
                 <span className="font-mono text-base font-semibold text-white">
                   {tile.ready}
-                  <span className="text-xs font-normal text-slate-400">/{tile.total}</span>
+                  <span className="text-xs font-normal text-slate-500">/{tile.total}</span>
                 </span>
                 <span
-                  className={`font-mono text-[10px] ${
+                  className={`font-mono text-[10px] font-medium ${
                     tile.total === 0
                       ? "text-slate-500"
                       : degraded
@@ -723,12 +849,12 @@ export default function ClusterCharts({
                   {tile.total === 0 ? "空闲" : degraded ? "待就绪" : "健康"}
                 </span>
               </div>
-              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-slate-800">
                 <div
-                  className="h-full rounded-full"
+                  className="h-full rounded-full transition-all"
                   style={{
                     width: `${tile.total === 0 ? 0 : ratio}%`,
-                    backgroundColor: degraded ? "#f59e0b" : tile.accent,
+                    backgroundColor: degraded ? "#F59E0B" : tile.accent,
                   }}
                 />
               </div>

@@ -14,6 +14,8 @@ const statuses = {
   queued: ["排队中", "info"],
   pending: ["待处理", "info"],
   rolled_back: ["已回滚", "warning"],
+  approved: ["已通过", "success"],
+  blocked_freeze: ["封网挂起", "error"],
 } as const;
 
 export function getStatus(status: string) {
@@ -22,7 +24,25 @@ export function getStatus(status: string) {
 
 export default function StatusBadge({ status, weight }: { status: string; weight?: number }) {
   const memberBadge = Object.hasOwn(STATUS_BADGE, status) ? STATUS_BADGE[status] : undefined;
-  if (memberBadge) return <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${memberBadge.cls}`}>{memberBadge.label}</span>;
+  if (memberBadge) {
+    return (
+      <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${memberBadge.cls}`}>
+        <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
+        {memberBadge.label}
+      </span>
+    );
+  }
   const [label, tone] = getStatus(status);
-  return <span className={`kd-tone-${tone} kd-tinted rounded-full px-2.5 py-0.5 text-xs font-medium`}>{label}{status === "waiting_promote" && weight !== undefined && `（${weight}%）`}</span>;
+  const pulse = status === "running" || status === "waiting_promote";
+  return (
+    <span className={`kd-tone-${tone} kd-tinted inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap`}>
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full bg-current ${pulse ? "animate-pulse" : ""}`} aria-hidden="true" />
+      <span>
+        {label}
+        {status === "waiting_promote" && weight !== undefined && (
+          <span className="font-mono"> · {weight}%</span>
+        )}
+      </span>
+    </span>
+  );
 }

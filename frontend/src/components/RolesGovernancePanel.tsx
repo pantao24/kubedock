@@ -116,7 +116,7 @@ export default function RolesGovernancePanel() {
         aria-label={item.label + (field === "rules" ? " 非生产或全局" : " 生产环境")}
         disabled={readOnly || saving}
         value={value ?? ""}
-        className={`w-full rounded-lg border px-2 py-2 text-xs font-medium outline-none focus:ring-2 focus:ring-sky-500/50 ${value ? states[value].style : "border-slate-700 bg-slate-900 text-slate-400"}`}
+        className={`h-8 w-full rounded-lg border px-2 text-xs font-medium outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 ${value ? states[value].style : "border-slate-700 bg-slate-900 text-slate-400"}`}
         onChange={(e) => {
           const next = { ...draft[field] };
           if (e.target.value) next[item.code] = e.target.value as ActionState;
@@ -124,18 +124,18 @@ export default function RolesGovernancePanel() {
           setDraft({ ...draft, [field]: next });
         }}
       >
-        <option className="bg-slate-900 text-white" value="">
+        <option value="">
           未授予（默认拒绝）
         </option>
-        <option className="bg-slate-900 text-white" value="allow">
+        <option value="allow">
           直接允许
         </option>
         {item.supports_approve && (
-          <option className="bg-slate-900 text-white" value="approve">
+          <option value="approve">
             需审批
           </option>
         )}
-        <option className="bg-slate-900 text-white" value="deny">
+        <option value="deny">
           显式禁止
         </option>
       </select>
@@ -251,7 +251,7 @@ export default function RolesGovernancePanel() {
             return (
               <article
                 key={role.code}
-                className="flex min-w-0 flex-col rounded-2xl border border-slate-800 bg-[#0f1629] p-5"
+                className="kd-surface-interactive flex min-w-0 flex-col rounded-xl p-5"
               >
                 <div className="flex items-start gap-3">
                   <div
@@ -376,11 +376,11 @@ export default function RolesGovernancePanel() {
           />
           <div className="max-h-[48dvh] overflow-auto rounded-xl border border-slate-800">
             <table className="w-full min-w-[570px] text-left">
-              <thead className="sticky top-0 z-10 bg-slate-900 text-slate-400">
+              <thead className="sticky top-0 z-10 border-b border-slate-800 bg-slate-900 text-[11px] font-medium tracking-wider text-slate-400 uppercase">
                 <tr>
-                  <th scope="col" className="px-4 py-2">操作与范围</th>
-                  <th scope="col" className="w-44 px-2 py-2">非生产 / 全局</th>
-                  <th scope="col" className="w-44 px-2 py-2">生产环境</th>
+                  <th scope="col" className="px-4 py-2.5">操作与范围</th>
+                  <th scope="col" className="w-44 px-2.5 py-2.5">非生产 / 全局</th>
+                  <th scope="col" className="w-44 px-2.5 py-2.5">生产环境</th>
                 </tr>
               </thead>
               {query && visibleGroups.length === 0 && (
