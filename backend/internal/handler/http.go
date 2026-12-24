@@ -53,7 +53,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) routes() {
-	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	s.registerPhase3()
 	s.mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /api/v1/auth/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -1009,13 +1009,14 @@ func (s *Server) handleUpdateAppDockerfile(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleUpdateAppPipeline(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	var req struct {
-		Steps []dag.StepDef `json:"steps"`
+		Steps          []dag.StepDef `json:"steps"`
+		BuildClusterID *int64        `json:"build_cluster_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	app, err := s.svc.UpdateAppPipeline(code, req.Steps)
+	app, err := s.svc.UpdateAppPipelineConfig(code, req.Steps, req.BuildClusterID, principal(r).Username)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
