@@ -1,10 +1,9 @@
 "use client";
 
+import Modal from "@/components/ui/Modal";
 import { apiFetch } from "@/lib/api";
 
-import React, { useEffect, useState } from "react";
-import Link from "next/link";
-import { AlertCircle, CheckCircle2, GitFork, Layers, Plus, X } from "lucide-react";
+import { useGovernance } from "@/components/UserContext";
 import {
   API_BASE,
   AppSummary,
@@ -12,7 +11,9 @@ import {
   EnvironmentTemplate,
   STRATEGY_META,
 } from "@/lib/types";
-import { useGovernance } from "@/components/UserContext";
+import { AlertCircle, CheckCircle2, GitFork, Layers, Plus } from "lucide-react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 
 interface Props {
   open: boolean;
@@ -70,29 +71,15 @@ export default function EnableEnvModal({ open, app, onClose, onEnabled }: Props)
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1425] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
-              <Layers className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-white">
-                启用部署环境 · {app.name}
-              </h2>
-              <p className="text-xs text-slate-400">
-                从运维维护的标准环境目录中直接启用，集群、Namespace 与审批红线自动继承
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+    <Modal
+      title={<>启用部署环境 · {app.name}</>}
+      description="从运维维护的标准环境目录中直接启用，集群、Namespace 与审批红线自动继承"
+      icon={<Layers className="h-4 w-4 text-sky-400" />}
+      size="xl"
+      busy={Boolean(busyCode)}
+      onClose={onClose}
+    >
+      <div className="flex min-h-0 flex-col overflow-auto">
 
         <div className="flex-1 space-y-3 overflow-y-auto p-6">
           {error && (
@@ -172,6 +159,6 @@ export default function EnableEnvModal({ open, app, onClose, onEnabled }: Props)
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

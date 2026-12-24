@@ -446,7 +446,7 @@ export default function ClustersPage() {
                   )}
                 </div>
                 {hasPermission("cluster:delete") && (
-                  <button
+                  <button aria-label="解绑集群"
                     type="button"
                     onClick={() => handleDelete(c)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"

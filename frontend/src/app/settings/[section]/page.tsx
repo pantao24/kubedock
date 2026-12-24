@@ -529,7 +529,7 @@ export default function SettingsSectionPage() {
                       <p className="mt-1.5 text-xs leading-5 text-slate-400">{tpl.description}</p>
                     </div>
                     {!tpl.is_protected && (
-                      <button
+                      <button aria-label="移除环境模板"
                         onClick={() =>
                           handleDelete(`${API_BASE}/environments/catalog/${tpl.code}`)
                         }
@@ -699,7 +699,7 @@ export default function SettingsSectionPage() {
                       连通测试
                     </button>
                   </div>
-                  <button
+                  <button aria-label="删除集群"
                     onClick={() => handleDelete(`${API_BASE}/clusters/${c.id}`)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                   >
@@ -848,7 +848,7 @@ export default function SettingsSectionPage() {
                       浏览镜像 Tag
                     </button>
                   </div>
-                  <button
+                  <button aria-label="删除镜像仓库"
                     onClick={() => handleDelete(`${API_BASE}/registries/${r.id}`)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                   >
@@ -985,7 +985,7 @@ export default function SettingsSectionPage() {
                     </div>
                     <div className="mt-1 font-mono text-xs text-slate-400">{g.base_url}</div>
                   </div>
-                  <button
+                  <button aria-label="删除 Git 凭据"
                     onClick={() => handleDelete(`${API_BASE}/git-credentials/${g.id}`)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                   >
@@ -1098,7 +1098,7 @@ export default function SettingsSectionPage() {
                     <Send className="h-3.5 w-3.5" />
                     发送测试消息
                   </button>
-                  <button
+                  <button aria-label="删除通知渠道"
                     onClick={() => handleDelete(`${API_BASE}/notifications/${n.id}`)}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                   >

@@ -11,8 +11,8 @@ import {
   type Team,
   type TeamMember,
 } from "@/lib/types";
-import { useGovernance } from "./UserContext";
-import { RbacDialog, fieldClass, primaryClass, secondaryClass } from "./RbacDialog";
+import { useGovernance } from "@/components/UserContext";
+import { RbacDialog, fieldClass, primaryClass, secondaryClass } from "@/components/RbacDialog";
 
 const presets = [
   [2, "2 小时"],
