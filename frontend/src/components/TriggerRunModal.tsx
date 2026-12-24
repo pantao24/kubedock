@@ -1,25 +1,25 @@
 "use client";
 
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
+import Modal from "@/components/ui/Modal";
 
 import { apiFetch } from "@/lib/api";
 
-import React, { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import {
-  AlertCircle,
-  Loader2,
-  Play,
-  Rocket,
-  X,
-} from "lucide-react";
+import { useGovernance } from "@/components/UserContext";
 import {
   API_BASE,
   AppSummary,
   STRATEGY_META,
   Strategy,
 } from "@/lib/types";
-import { useGovernance } from "@/components/UserContext";
+import {
+  AlertCircle,
+  Loader2,
+  Play,
+  Rocket
+} from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 
 interface Props {
   open: boolean;
@@ -160,23 +160,8 @@ export default function TriggerRunModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1425] shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
-          <div>
-            <h2 className="text-base font-semibold text-white">
-              运行与发布 · {app.name}
-            </h2>
-            <p className="mt-0.5 font-mono text-xs text-slate-400">{app.code}</p>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+    <Modal title={<>运行与发布 · {app.name}</>} description={app.code} size="lg" busy={submitting} onClose={onClose}>
+      <div className="flex min-h-0 flex-col overflow-auto">
 
         {/* Mode Switch */}
         <div className="grid grid-cols-2 gap-2 border-b border-slate-800 bg-slate-900/50 px-6 py-3">
@@ -435,6 +420,6 @@ export default function TriggerRunModal({
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

@@ -403,6 +403,7 @@ export default function PodExecTerminal({
             type="button"
             onClick={() => termRef.current?.clear()}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            aria-label="清空终端屏幕"
             title="清屏"
           >
             <Trash2 className="h-3 w-3" />
@@ -412,6 +413,7 @@ export default function PodExecTerminal({
             type="button"
             onClick={() => setFullscreen((v) => !v)}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            aria-label={fullscreen ? "退出终端全屏" : "全屏显示终端"}
             title={fullscreen ? "退出全屏" : "全屏终端"}
           >
             {fullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}

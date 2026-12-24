@@ -366,7 +366,7 @@ export default function PipelineEditor({ app, onSaved }: Props) {
                   </select>
                 </div>
                 <div className="flex items-end justify-end sm:col-span-1">
-                  <button
+                  <button aria-label="删除步骤"
                     onClick={() => handleRemoveStep(idx)}
                     disabled={steps.length <= 1}
                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400 disabled:opacity-30"
