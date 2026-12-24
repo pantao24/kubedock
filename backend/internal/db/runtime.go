@@ -29,9 +29,10 @@ type RuntimeStore interface {
 }
 
 type RuntimeSession struct {
-	Hash    string
-	UserID  int64
-	Expires time.Time
+	Hash     string
+	UserID   int64
+	Username string
+	Expires  time.Time
 }
 
 func (s *PostgresStore) SaveRun(ctx context.Context, id int64, app, status string, created time.Time, finished *time.Time, payload json.RawMessage, steps map[string]json.RawMessage) error {
@@ -95,7 +96,7 @@ func (s *PostgresStore) LoadSessions(ctx context.Context) ([]RuntimeSession, err
 	if _, err := s.pool.Exec(ctx, `DELETE FROM auth_sessions WHERE expires_at<=now()`); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT token_hash,user_id,expires_at FROM auth_sessions WHERE expires_at>now()`)
+	rows, err := s.pool.Query(ctx, `SELECT token_hash,user_id,username,expires_at FROM auth_sessions WHERE expires_at>now()`)
 	if err != nil {
 		return nil, err
 	}

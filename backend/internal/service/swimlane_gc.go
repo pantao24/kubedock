@@ -43,7 +43,7 @@ func (s *KubeDockService) ExtendSwimlane(actor, code string, days int) (*Swimlan
 		previous := *lane
 		lane.ExpiresAt = lane.ExpiresAt.Add(time.Duration(days) * swimlaneDay)
 		lane.TTLDays = int((lane.ExpiresAt.Sub(now) + swimlaneDay - 1) / swimlaneDay)
-		if err := s.flushScaleLocked(); err != nil {
+		if err := s.flushSnapshotLocked(); err != nil {
 			*lane = previous
 			return reject(ErrSwimlanePersistence)
 		}

@@ -84,7 +84,7 @@ export default function SwimlanesPage() {
   async function extendLane(code: string) {
     setExtending(true);
     try {
-      await rbacRequest(`swimlanes/${encodeURIComponent(code)}/extend`, "POST", { extend_days: 7 });
+      await rbacRequest<Swimlane>(`swimlanes/${encodeURIComponent(code)}/extend`, "POST", { extend_days: 7 });
       notify("泳道已续期 7 天");
       await loadAll();
     } catch (err) {

@@ -37,7 +37,7 @@ jobs:
         run: go test -race ./...
 
   frontend:
-    name: Frontend (typecheck & build)
+    name: Frontend (test, typecheck & build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -60,6 +60,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Unit tests
+        run: pnpm test
 
       - name: Typecheck
         run: pnpm typecheck

@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Modal from "./Modal";
 
-export default function ConfirmDialog({ title, busy, error, onConfirm, onClose }: {
+export default function ActionConfirmDialog({ title, busy, error, onConfirm, onClose }: {
   title: string;
   busy: boolean;
   error: string;

@@ -205,7 +205,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               KubeDock
             </span>
             <span hidden={iconsOnly} className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-              v0.9
+              v1.0
             </span>
           </Link>
         </div>

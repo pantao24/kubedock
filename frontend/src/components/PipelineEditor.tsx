@@ -101,10 +101,10 @@ export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ yaml: yamlDraft }),
       });
-      const result: { valid?: boolean; error?: string; errors?: string[]; steps?: StepDef[]; build_cluster_id?: number } =
+      const result: { error?: string; errors?: string[]; steps?: StepDef[]; build_cluster_id?: number } =
         await response.json().catch(() => ({}));
-      if (!response.ok || result.valid === false || !Array.isArray(result.steps)) {
-        throw new Error(result.error || result.errors?.join("；") || `YAML 流水线无效（HTTP ${response.status}）`);
+      if (!response.ok || Boolean(result.errors?.length) || !Array.isArray(result.steps)) {
+        throw new Error(result.errors?.join("；") || result.error || `YAML 流水线无效（HTTP ${response.status}）`);
       }
       setClusterId(result.build_cluster_id ?? 0);
       setValidation(null);
