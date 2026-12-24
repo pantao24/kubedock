@@ -2,13 +2,13 @@ package cd
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -315,77 +315,43 @@ func TestK8sDeployerBlueGreenAndRollback(t *testing.T) {
 }
 
 func TestK8sDeployerCanaryDeployAndCleanup(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	client := fake.NewSimpleClientset()
-	deployer := NewK8sDeployerFromClient(client, 5*time.Second, true)
-
-	manifest := DefaultManifestConfig()
-	manifest.EnableIngress = true
-	manifest.IngressHost = "pay.kubedock.local"
-	manifest.CanaryWeight = 20
-
-	_, err := deployer.Deploy(ctx, DeploySpec{
-		ReleaseID:    301,
-		AppCode:      "pay-api",
-		Namespace:    "prod-pay",
-		WorkloadName: "pay-api",
-		Image:        "ghcr.io/kubedock/pay-api:v3.1.0",
-		Strategy:     StrategyCanary,
-		Replicas:     3,
-		Manifest:     manifest,
-	}, nil)
-	if err != nil {
-		t.Fatalf("canary deploy failed: %v", err)
+	d := NewK8sDeployerFromClient(client, time.Second, true)
+	spec := DeploySpec{AppCode: "pay-api", WorkloadName: "pay-api", Namespace: "prod-pay", Image: "pay:v1", Strategy: StrategyRolling, Replicas: 3, Manifest: DefaultManifestConfig()}
+	spec.Manifest.EnableIngress = true
+	spec.Manifest.IngressHost = "pay.kubedock.local"
+	if _, err := d.Deploy(ctx, spec, nil); err != nil {
+		t.Fatal(err)
 	}
-
-	// Verify canary Deployment (1 replica) and canary Ingress (weight=20) were created during rollout.
-	var sawCanaryDeployment, sawCanaryIngress bool
-	for _, action := range client.Actions() {
-		createAct, ok := action.(k8stesting.CreateAction)
-		if !ok {
-			continue
-		}
-		switch obj := createAct.GetObject().(type) {
-		case *appsv1.Deployment:
-			if obj.Name == "pay-api-canary" && obj.Spec.Replicas != nil && *obj.Spec.Replicas == 1 {
-				sawCanaryDeployment = true
-			}
-		case *networkingv1.Ingress:
-			if obj.Name == "pay-api-canary" &&
-				obj.Annotations["nginx.ingress.kubernetes.io/canary"] == "true" &&
-				obj.Annotations["nginx.ingress.kubernetes.io/canary-weight"] == "20" {
-				sawCanaryIngress = true
+	spec.Strategy, spec.Image = StrategyCanary, "pay:v2"
+	if _, err := d.Deploy(ctx, spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	deps := client.AppsV1().Deployments(spec.Namespace)
+	primary, err := deps.Get(ctx, spec.WorkloadName, metav1.GetOptions{})
+	if err != nil || primary.Spec.Template.Spec.Containers[0].Image != "pay:v1" {
+		t.Fatalf("stable deployment changed: %v", err)
+	}
+	for _, weight := range []int{10, 30, 50} {
+		if weight != 10 {
+			if err := d.SetCanaryWeight(ctx, spec, weight); err != nil {
+				t.Fatal(err)
 			}
 		}
+		ing, err := client.NetworkingV1().Ingresses(spec.Namespace).Get(ctx, "pay-api-canary", metav1.GetOptions{})
+		if err != nil || ing.Annotations[canaryWeightAnnotation] != fmt.Sprint(weight) {
+			t.Fatalf("weight %d: %v", weight, err)
+		}
 	}
-	if !sawCanaryDeployment {
-		t.Fatal("expected pay-api-canary Deployment (1 replica) to be created during canary deploy")
+	if err := d.CleanupCanary(ctx, spec); err != nil {
+		t.Fatal(err)
 	}
-	if !sawCanaryIngress {
-		t.Fatal("expected pay-api-canary Ingress with nginx canary annotations to be created during canary deploy")
+	if _, err := deps.Get(ctx, "pay-api-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal(err)
 	}
-
-	// Verify primary Deployment was promoted to new image with full replicas.
-	primaryDep, err := client.AppsV1().Deployments("prod-pay").Get(ctx, "pay-api", metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("expected primary pay-api Deployment: %v", err)
-	}
-	if primaryDep.Spec.Template.Spec.Containers[0].Image != "ghcr.io/kubedock/pay-api:v3.1.0" {
-		t.Errorf("expected promoted image v3.1.0, got %s", primaryDep.Spec.Template.Spec.Containers[0].Image)
-	}
-	if *primaryDep.Spec.Replicas != 3 {
-		t.Errorf("expected primary replicas=3, got %d", *primaryDep.Spec.Replicas)
-	}
-
-	// Verify canary resources were cleaned up after promotion.
-	if _, err := client.AppsV1().Deployments("prod-pay").Get(ctx, "pay-api-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected pay-api-canary Deployment to be deleted, got err=%v", err)
-	}
-	if _, err := client.CoreV1().Services("prod-pay").Get(ctx, "pay-api-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected pay-api-canary Service to be deleted, got err=%v", err)
-	}
-	if _, err := client.NetworkingV1().Ingresses("prod-pay").Get(ctx, "pay-api-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected pay-api-canary Ingress to be deleted, got err=%v", err)
+	if _, err := client.NetworkingV1().Ingresses(spec.Namespace).Get(ctx, "pay-api-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal(err)
 	}
 }
 
@@ -829,6 +795,8 @@ func TestExclusiveServiceSelectorsAcrossStrategies(t *testing.T) {
 		t.Fatal("blue-green still matches rolling pods")
 	}
 	spec.Strategy = StrategyCanary
+	spec.Manifest.EnableIngress = true
+	spec.Manifest.IngressHost = "shop.local"
 	deploy()
 	var canary labels.Set
 	var preview labels.Selector
@@ -849,7 +817,7 @@ func TestExclusiveServiceSelectorsAcrossStrategies(t *testing.T) {
 		}
 	}
 	main := primary()
-	if canary[labelTrack] != "canary" || !main.Matches(stable) || main.Matches(canary) || main.Matches(green) || preview == nil || !preview.Matches(canary) || preview.Matches(stable) || preview.Matches(green) {
+	if canary[labelTrack] != "canary" || main.Matches(stable) || main.Matches(canary) || !main.Matches(green) || preview == nil || !preview.Matches(canary) || preview.Matches(stable) || preview.Matches(green) {
 		t.Fatalf("bad selectors %v %v", main, preview)
 	}
 }
@@ -860,9 +828,13 @@ func TestFailedCanaryCleanup(t *testing.T) {
 	m := DefaultManifestConfig()
 	m.EnableIngress = true
 	m.IngressHost = "shop.local"
-	_, err := d.Deploy(t.Context(), DeploySpec{AppCode: "shop", Namespace: "test", Image: "shop:v1", Strategy: StrategyCanary, Manifest: m}, nil)
+	spec := DeploySpec{AppCode: "shop", WorkloadName: "shop", Namespace: "test", Image: "shop:v1", Strategy: StrategyCanary, Manifest: m}
+	_, err := d.Deploy(t.Context(), spec, nil)
 	if err == nil || !strings.Contains(err.Error(), "超时") {
 		t.Fatalf("expected timeout, got %v", err)
+	}
+	if err := d.CleanupCanary(t.Context(), spec); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := client.AppsV1().Deployments("test").Get(t.Context(), "shop-canary", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatal(err)

@@ -94,6 +94,7 @@ func main() {
 		log.Print("[changes] unfinished requests require reconciliation")
 	}
 	stop()
+	go svc.MonitorCanaries(context.Background())
 	srv := handler.NewServer(svc, hub)
 	st := svc.RuntimeStatus()
 	log.Printf("KubeDock backend listening on http://localhost%s (mode=%s, postgres=%v, k8s=%v, oci=%v)",

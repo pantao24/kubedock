@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/kubedock/kubedock/internal/db"
+	"github.com/kubedock/kubedock/internal/engine/cd"
 	"github.com/kubedock/kubedock/internal/engine/dag"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestPostgresRuntimeRestart(t *testing.T) {
@@ -93,6 +95,13 @@ func TestPostgresRuntimeRestart(t *testing.T) {
 		if err = store.AppendStepLog(ctx, db.RuntimeLog{RunID: run.ID, StepKey: "build", Seq: seq, Level: "info", Message: "build log", CreatedAt: now}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	client := fake.NewSimpleClientset()
+	deployer := cd.NewK8sDeployerFromClient(client, time.Second, true)
+	s.AttachK8sDeployer(deployer, "fake", 1)
+	canary, err := s.DeployLiveToK8s(ctx, "order-api", "dev", "shop:v2", "zhangwei", cd.StrategyCanary)
+	if err != nil || canary.Release.CanaryState != canaryWaiting {
+		t.Fatalf("expected paused canary: %+v %v", canary, err)
 	}
 	raw, found, err := store.LoadState(ctx, controlPlaneStateKey)
 	if err != nil || !found || bytes.Contains(raw, []byte(token)) || !bytes.Contains(raw, []byte("encrypted_secrets")) {
@@ -179,4 +188,24 @@ func TestPostgresRuntimeRestart(t *testing.T) {
 	if _, err = last.gitAuthLocked(credential.ID, "https://github.com/project/private.git"); err == nil {
 		t.Fatal("deleted credential returned after restart")
 	}
+	last.AttachK8sDeployer(deployer, "fake", 1)
+	restoredCanary, err := last.GetRelease(canary.Release.ID)
+	if err != nil || restoredCanary.CanaryState != canaryWaiting || restoredCanary.CanaryWeight != 10 {
+		t.Fatalf("canary observation did not survive restart: %+v %v", restoredCanary, err)
+	}
+	final, err := last.ControlCanary(canary.Release.ID, "zhangwei", false, CanaryControl{Full: true})
+	if err != nil || final.CanaryState != "succeeded" || final.CanaryWeight != 100 {
+		t.Fatalf("could not promote restored canary: %+v %v", final, err)
+	}
+	finalStore := open()
+	defer finalStore.Close()
+	finalService := newTestService()
+	if err = finalService.AttachStore(ctx, finalStore, ""); err != nil {
+		t.Fatal(err)
+	}
+	env := findEnv(finalService.apps["order-api"], "dev")
+	if env.CurrentImage != "shop:v2" || env.CurrentReleaseID != final.ID {
+		t.Fatalf("stable release did not survive restart: %+v", env)
+	}
+
 }

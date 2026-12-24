@@ -197,7 +197,7 @@ func (s *Server) authorized(m service.TeamMember, pattern string, r *http.Reques
 		return err == nil && s.svc.CanAccessApp(m, run.AppCode, false) && (read || has("pipeline:run"))
 	case "releases":
 		if !read {
-			return strings.HasSuffix(path, "/rollback")
+			return strings.HasSuffix(path, "/rollback") || strings.HasSuffix(path, "/canary/promote") || strings.HasSuffix(path, "/canary/abort")
 		} // Service checks owner, environment and audits denied attempts.
 		if r.PathValue("id") == "" {
 			return true

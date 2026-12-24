@@ -49,6 +49,9 @@ func DefaultManifestConfig() ManifestConfig {
 }
 
 type DeploySpec struct {
+	CanaryTrafficMode  string
+	KeepCanaryPool     bool
+	RolloutTimeout     time.Duration
 	RegistryPullSecret *RegistryPullSecret `json:"-"`
 	ReleaseID          int64
 	AppCode            string
@@ -132,6 +135,12 @@ func RenderDeploymentYAML(spec DeploySpec, targetColor string) string {
 	}
 	routingLabel := "kubedock.io/track: stable"
 	deployName := name
+	secretName := name
+	if spec.Strategy == StrategyCanary && !spec.IsRollback {
+		name += "-canary"
+		deployName = name
+		routingLabel = "kubedock.io/track: canary"
+	}
 	if spec.Strategy == StrategyBlueGreen && targetColor != "" {
 		deployName = fmt.Sprintf("%s-%s", name, targetColor)
 		routingLabel = "color: " + targetColor
@@ -231,7 +240,7 @@ spec:
                 secretKeyRef:
                   name: %s-secret
                   key: %s
-`, ev.Key, name, ev.Key)
+`, ev.Key, secretName, ev.Key)
 		}
 	}
 
@@ -297,7 +306,7 @@ spec:
 	}
 
 	// Optional Ingress
-	if m.EnableIngress && strings.TrimSpace(m.IngressHost) != "" {
+	if m.EnableIngress && strings.TrimSpace(m.IngressHost) != "" && (spec.Strategy != StrategyCanary || spec.CanaryTrafficMode != "replica_ratio") {
 		host := strings.TrimSpace(m.IngressHost)
 		fmt.Fprintf(&b, `---
 apiVersion: networking.k8s.io/v1
@@ -306,7 +315,7 @@ metadata:
   name: %s
   namespace: %s
 `, name, namespace)
-		if spec.Strategy == StrategyCanary {
+		if spec.Strategy == StrategyCanary && !spec.IsRollback {
 			fmt.Fprintf(&b, `  annotations:
     nginx.ingress.kubernetes.io/canary: "true"
     nginx.ingress.kubernetes.io/canary-weight: "%d"
@@ -426,7 +435,11 @@ func (m *MockDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func
 		actionLabel = "Rolling back"
 	}
 
-	switch spec.Strategy {
+	strategy := spec.Strategy
+	if spec.IsRollback && strategy == StrategyCanary {
+		strategy = StrategyRolling
+	}
+	switch strategy {
 	case StrategyBlueGreen:
 		lines = []LogEntry{
 			{Level: "info", Message: fmt.Sprintf("[k8s-cd] %s %s/%s via Blue-Green (cluster=%s, port=%d)", actionLabel, spec.Namespace, spec.WorkloadName, spec.ClusterName, manifest.Port)},
@@ -439,11 +452,9 @@ func (m *MockDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func
 	case StrategyCanary:
 		lines = []LogEntry{
 			{Level: "info", Message: fmt.Sprintf("[k8s-cd] %s %s/%s via Canary (cluster=%s, initial weight=%d%%)", actionLabel, spec.Namespace, spec.WorkloadName, spec.ClusterName, manifest.CanaryWeight)},
-			{Level: "info", Message: fmt.Sprintf("[canary] Creating %s-canary (1 replica) with %s", spec.WorkloadName, spec.Image)},
-			{Level: "info", Message: fmt.Sprintf("[canary] Setting Ingress annotation nginx.ingress.kubernetes.io/canary-weight=%d%%", manifest.CanaryWeight)},
-			{Level: "info", Message: fmt.Sprintf("[k8s-watch] Canary pod Ready (0 restarts, %s 200 OK). Promoting %d%% -> 50%% -> 100%%...", manifest.HealthPath, manifest.CanaryWeight)},
-			{Level: "info", Message: fmt.Sprintf("[canary] Updating primary Deployment/%s to %s and cleaning up canary resources", spec.WorkloadName, spec.Image)},
-			{Level: "info", Message: "[k8s-cd] Canary promotion complete — 100% traffic on new release."},
+			{Level: "info", Message: fmt.Sprintf("[canary] Creating %s-canary with %s", spec.WorkloadName, spec.Image)},
+			{Level: "info", Message: fmt.Sprintf("[canary] 流量模式=%s，目标权重=%d%%", CanaryMode(manifest), manifest.CanaryWeight)},
+			{Level: "info", Message: "[canary] 金丝雀实例已就绪，等待手动推进。"},
 		}
 	default:
 		lines = []LogEntry{

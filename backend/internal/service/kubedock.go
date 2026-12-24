@@ -56,17 +56,20 @@ type AppSummary struct {
 }
 
 type EnvState struct {
-	Code           string            `json:"code"`
-	Name           string            `json:"name"`
-	Cluster        string            `json:"cluster"`
-	Namespace      string            `json:"namespace"`
-	Strategy       cd.Strategy       `json:"strategy"`
-	ActiveColor    string            `json:"active_color"`
-	CurrentImage   string            `json:"current_image"`
-	Replicas       int32             `json:"replicas"`
-	RequireApprove bool              `json:"require_approve"`
-	Manifest       cd.ManifestConfig `json:"manifest"`
-	LiveYAML       string            `json:"live_yaml"`
+	CurrentReleaseID int64             `json:"current_release_id,omitempty"`
+	AutoRollback     *bool             `json:"auto_rollback,omitempty"`
+	DeployTimeoutSec int               `json:"deploy_timeout_sec,omitempty"`
+	Code             string            `json:"code"`
+	Name             string            `json:"name"`
+	Cluster          string            `json:"cluster"`
+	Namespace        string            `json:"namespace"`
+	Strategy         cd.Strategy       `json:"strategy"`
+	ActiveColor      string            `json:"active_color"`
+	CurrentImage     string            `json:"current_image"`
+	Replicas         int32             `json:"replicas"`
+	RequireApprove   bool              `json:"require_approve"`
+	Manifest         cd.ManifestConfig `json:"manifest"`
+	LiveYAML         string            `json:"live_yaml"`
 }
 
 type EnvResourceSpec struct {
@@ -119,12 +122,14 @@ type CreateAppRequest struct {
 }
 
 type UpdateEnvConfigRequest struct {
-	Cluster        string            `json:"cluster"`
-	Namespace      string            `json:"namespace"`
-	Strategy       cd.Strategy       `json:"strategy"`
-	Replicas       int32             `json:"replicas"`
-	RequireApprove bool              `json:"require_approve"`
-	Manifest       cd.ManifestConfig `json:"manifest"`
+	AutoRollback     *bool             `json:"auto_rollback,omitempty"`
+	DeployTimeoutSec int               `json:"deploy_timeout_sec,omitempty"`
+	Cluster          string            `json:"cluster"`
+	Namespace        string            `json:"namespace"`
+	Strategy         cd.Strategy       `json:"strategy"`
+	Replicas         int32             `json:"replicas"`
+	RequireApprove   bool              `json:"require_approve"`
+	Manifest         cd.ManifestConfig `json:"manifest"`
 }
 
 type CreateEnvRequest struct {
@@ -184,8 +189,21 @@ type Artifact struct {
 }
 
 type ReleaseRecord struct {
-	Cluster   string `json:"cluster,omitempty"`
-	Namespace string `json:"namespace,omitempty"`
+	CanaryPreviewService string    `json:"canary_preview_service,omitempty"`
+	CanaryChangedAt      time.Time `json:"canary_changed_at,omitempty"`
+	CanaryState          string    `json:"canary_state,omitempty"`
+	CanaryWeight         int       `json:"canary_weight"`
+	CanarySteps          []int     `json:"canary_steps,omitempty"`
+	CanaryMode           string    `json:"canary_mode,omitempty"`
+	CanaryImage          string    `json:"canary_image,omitempty"`
+	StableImage          string    `json:"stable_image,omitempty"`
+	AutoRollback         *bool     `json:"auto_rollback,omitempty"`
+	DiagnosticSummary    string    `json:"diagnostic_summary,omitempty"`
+	CanaryLogs           string    `json:"canary_logs,omitempty"`
+	CanaryTarget         int       `json:"canary_target_weight,omitempty"`
+	CanaryActor          string    `json:"canary_actor,omitempty"`
+	Cluster              string    `json:"cluster,omitempty"`
+	Namespace            string    `json:"namespace,omitempty"`
 
 	ExecutionMode string      `json:"execution_mode,omitempty"`
 	ID            int64       `json:"id"`
@@ -226,6 +244,7 @@ type PipelineRun struct {
 }
 
 type KubeDockService struct {
+	canaryStarts map[int64]canaryStart
 	policies     []ApprovalPolicyRule
 	lastPolicyID int64
 	changes      db.ChangeStore
@@ -1257,6 +1276,9 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 		return nil, fmt.Errorf("environment %q not found", envCode)
 	}
 
+	if req.DeployTimeoutSec < 0 || req.DeployTimeoutSec > 86400 {
+		return nil, errors.New("deploy_timeout_sec 必须在 1 到 86400 秒之间")
+	}
 	namespace, cluster := strings.TrimSpace(req.Namespace), strings.TrimSpace(req.Cluster)
 	changesScope := (namespace != "" && namespace != env.Namespace) || (cluster != "" && cluster != env.Cluster)
 	if changesScope && !s.hasPermissionLocked(actor, "cluster:namespace_create") || req.RequireApprove != env.RequireApprove && !s.hasPermissionLocked(actor, "approval_policy:manage") {
@@ -1271,7 +1293,7 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 		"resource:edit_compute":       old.CPURequest != next.CPURequest || old.CPULimit != next.CPULimit || old.MemoryRequest != next.MemoryRequest || old.MemoryLimit != next.MemoryLimit,
 		"resource:edit_env":           !slices.Equal(old.EnvVars, next.EnvVars),
 		"resource:ingress_write":      old.EnableIngress != next.EnableIngress || old.IngressHost != next.IngressHost || old.IngressTLS != next.IngressTLS,
-		"resource:edit_workload_spec": old.Port != next.Port || old.HealthPath != next.HealthPath || old.CanaryWeight != next.CanaryWeight || req.Strategy != "" && req.Strategy != env.Strategy,
+		"resource:edit_workload_spec": req.AutoRollback != nil || req.DeployTimeoutSec != 0 || old.Port != next.Port || old.HealthPath != next.HealthPath || old.CanaryWeight != next.CanaryWeight || req.Strategy != "" && req.Strategy != env.Strategy,
 	}
 	authorized := false
 	for code, changed := range changes {
@@ -1284,7 +1306,7 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 	if !authorized {
 		return nil, errors.New("权限不足：不能修改该应用环境")
 	}
-	if s.activeEnv[appCode+":"+envCode] {
+	if s.busyLocked(s.envKeysLocked(appCode + ":" + envCode)) {
 		return nil, errors.New("环境正在操作，暂时不能修改配置")
 	}
 	if cluster != "" {
@@ -1300,6 +1322,12 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 		env.Replicas = req.Replicas
 	}
 	env.RequireApprove = req.RequireApprove
+	if req.AutoRollback != nil {
+		env.AutoRollback = req.AutoRollback
+	}
+	if req.DeployTimeoutSec != 0 {
+		env.DeployTimeoutSec = req.DeployTimeoutSec
+	}
 	req.Manifest.EnvVars = sanitizeEnvVars(req.Manifest.EnvVars)
 	env.Manifest = req.Manifest
 	s.persistAsyncLocked()
@@ -1455,7 +1483,7 @@ func (s *KubeDockService) DeleteEnvironment(appCode, envCode, actor string) erro
 	if !ok {
 		return fmt.Errorf("app %q not found", appCode)
 	}
-	if s.activeEnv[appCode+":"+envCode] {
+	if s.busyLocked(s.envKeysLocked(appCode + ":" + envCode)) {
 		return fmt.Errorf("环境 %s 正在执行发布或同步，不能删除", envCode)
 	}
 	if envCode == "prod" {
@@ -2047,6 +2075,12 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				Replicas:           env.Replicas,
 				Manifest:           env.Manifest,
 			}
+			if strategy == cd.StrategyCanary {
+				s.mu.Unlock()
+				return s.startCanary(ctx, activeDeployer, spec, mode, run, unlockWrite, func(entry cd.LogEntry) {
+					appendLog(step.Key, entry.Level, entry.Message)
+				})
+			}
 			s.mu.Unlock()
 			defer func() {
 				s.mu.Lock()
@@ -2073,6 +2107,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			if mode != "mock" {
 				env.Strategy = spec.Strategy
 				env.CurrentImage = spec.Image
+				env.CurrentReleaseID = relID
 				env.ActiveColor = res.NewActiveColor
 				env.LiveYAML = res.RenderedYAML
 			}
@@ -2266,7 +2301,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 			break
 		}
 	}
-	if target == nil {
+	if target == nil || (target.CanaryState != "" && target.CanaryState != "succeeded") {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("release %d not found", releaseID)
 	}
@@ -2358,6 +2393,7 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 	}
 	if mode != "mock" {
 		env.CurrentImage = target.Image
+		env.CurrentReleaseID = newRelID
 		env.ActiveColor = res.NewActiveColor
 		env.LiveYAML = res.RenderedYAML
 	}

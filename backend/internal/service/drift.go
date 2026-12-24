@@ -118,6 +118,9 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 			spec.ActiveColor = "green"
 		}
 	}
+	if spec.Strategy == cd.StrategyCanary {
+		spec.Strategy = cd.StrategyRolling
+	}
 	logs := []cd.LogEntry{}
 	res, err := deployer.Deploy(ctx, spec, func(l cd.LogEntry) { logs = append(logs, l) })
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/kubedock/kubedock/internal/engine/dag"
 	"github.com/kubedock/kubedock/internal/realtime"
 	"github.com/kubedock/kubedock/internal/service"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestRollbackForwardsActor(t *testing.T) {
@@ -72,5 +73,33 @@ func TestRunStreamSubscribesBeforeSnapshotFlush(t *testing.T) {
 	srv.ServeHTTP(w, req)
 	if !strings.Contains(recorder.Body.String(), "terminal-marker") {
 		t.Fatal("lost event during first flush")
+	}
+}
+
+func TestCanaryControlRoutes(t *testing.T) {
+	hub := realtime.NewHub()
+	svc := service.NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), hub)
+	srv := NewServer(svc, hub)
+	svc.AttachK8sDeployer(cd.NewK8sDeployerFromClient(fake.NewSimpleClientset(), time.Second, true), "fake", 1)
+	rel, err := svc.DeployLiveToK8s(t.Context(), "order-api", "dev", "shop:v2", "zhangwei", cd.StrategyCanary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("releases/%d/canary/", rel.Release.ID)
+	for _, tc := range []struct {
+		path, actor, body string
+		status            int
+		contains          string
+	}{
+		{"promote", "auditor", "", 403, "权限不足"},
+		{"promote", "zhangwei", `{"full":`, 400, "invalid canary request"},
+		{"promote", "zhangwei", "", 200, `"canary_weight":30`},
+		{"abort", "zhangwei", `{"reason":"stop"}`, 200, `"canary_state":"rolled_back"`},
+		{"promote", "zhangwei", `{"full":true}`, 409, "当前发布状态"},
+	} {
+		got := authRequest(srv, http.MethodPost, path+tc.path, tc.body, tc.actor, nil)
+		if got.Code != tc.status || !strings.Contains(got.Body.String(), tc.contains) {
+			t.Fatalf("%s %s: %d %s", tc.path, tc.actor, got.Code, got.Body.String())
+		}
 	}
 }

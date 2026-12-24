@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -193,6 +194,8 @@ func (s *Server) routes() {
 	s.route("POST /api/v1/runs/{id}/steps/{stepKey}/approve", s.handleApproveStep)
 	s.route("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
 	s.route("POST /api/v1/releases/{id}/rollback", s.handleRollbackRelease)
+	s.route("POST /api/v1/releases/{id}/canary/promote", s.handleCanaryControl(false))
+	s.route("POST /api/v1/releases/{id}/canary/abort", s.handleCanaryControl(true))
 }
 
 func (s *Server) handleListDockerfileTemplates(w http.ResponseWriter, r *http.Request) {
@@ -1702,4 +1705,38 @@ func (s *Server) handleUpdateAppRegistry(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleCanaryControl(abort bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid release id")
+			return
+		}
+		var req service.CanaryControl
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != io.EOF {
+			if err != nil || dec.Decode(new(any)) != io.EOF {
+				writeError(w, http.StatusBadRequest, "invalid canary request")
+				return
+			}
+		}
+		rec, err := s.svc.ControlCanary(id, principal(r).Username, abort, req)
+		if err != nil {
+			status := http.StatusBadRequest
+			switch {
+			case errors.Is(err, service.ErrCanaryPermission):
+				status = http.StatusForbidden
+			case errors.Is(err, service.ErrCanaryConflict):
+				status = http.StatusConflict
+			case errors.Is(err, service.ErrCanaryMissing):
+				status = http.StatusNotFound
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, rec)
+	}
 }

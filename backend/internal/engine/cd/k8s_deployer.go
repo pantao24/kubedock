@@ -294,6 +294,11 @@ func (d *K8sDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func(
 	if emitLog == nil {
 		emitLog = func(LogEntry) {}
 	}
+	if spec.RolloutTimeout > 0 {
+		configured := *d
+		configured.waitTimeout = spec.RolloutTimeout
+		d = &configured
+	}
 	if d.client == nil {
 		return nil, fmt.Errorf("kubernetes client is not initialized")
 	}
@@ -355,8 +360,12 @@ func (d *K8sDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func(
 	}
 
 	plainEnvs, secretEnvs := splitEnvVars(manifest.EnvVars)
+	configName := name
+	if spec.Strategy == StrategyCanary && !spec.IsRollback {
+		configName += "-canary"
+	}
 	if len(plainEnvs) > 0 {
-		if err := d.applyConfigMap(ctx, namespace, name, appLabel, plainEnvs); err != nil {
+		if err := d.applyConfigMap(ctx, namespace, configName, appLabel, plainEnvs); err != nil {
 			emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-cd] 更新 ConfigMap/%s-config 失败: %v", name, err)})
 			return nil, err
 		}
@@ -371,7 +380,11 @@ func (d *K8sDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func(
 		})
 	}
 
-	switch spec.Strategy {
+	strategy := spec.Strategy
+	if spec.IsRollback && strategy == StrategyCanary {
+		strategy = StrategyRolling
+	}
+	switch strategy {
 	case StrategyBlueGreen:
 		if err := d.deployBlueGreen(ctx, spec, name, appLabel, namespace, nextColor, plainEnvs, secretEnvs, emitLog); err != nil {
 			return nil, err
@@ -386,7 +399,7 @@ func (d *K8sDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func(
 		}
 	}
 
-	if !manifest.EnableIngress {
+	if strategy != StrategyCanary && !manifest.EnableIngress {
 		if err := deleteManaged(ctx, d.client.NetworkingV1().Ingresses(namespace), name, appLabel); err != nil {
 			return nil, fmt.Errorf("清理已禁用的 Ingress: %w", err)
 		}
@@ -405,6 +418,9 @@ func (d *K8sDeployer) deployRolling(
 	emitLog func(LogEntry),
 ) error {
 	dep := buildDeploymentObject(spec, name, name, appLabel, namespace, "", false, spec.Replicas, plainEnvs, secretEnvs)
+	if spec.KeepCanaryPool {
+		dep.Spec.Template.Labels[canaryPoolLabel] = canaryPool(spec)
+	}
 	created, err := d.applyDeployment(ctx, dep)
 	if err != nil {
 		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-cd] 应用 Deployment/%s 失败: %v", name, err)})
@@ -552,28 +568,30 @@ func (d *K8sDeployer) deployCanary(
 	emitLog func(LogEntry),
 ) error {
 	canaryName := fmt.Sprintf("%s-canary", name)
-	emitLog(LogEntry{
-		Level:   "info",
-		Message: fmt.Sprintf("[canary] 创建金丝雀版本 Deployment/%s（1 副本，权重=%d%%，镜像=%s）", canaryName, spec.Manifest.CanaryWeight, spec.Image),
-	})
 
 	if err := d.prepareStableService(ctx, namespace, name, appLabel, emitLog); err != nil {
 		return fmt.Errorf("prepare stable service: %w", err)
 	}
 
-	// Create/update canary Deployment (1 replica) and canary Service.
-	canaryDep := buildDeploymentObject(spec, name, canaryName, appLabel, namespace, "", true, 1, plainEnvs, secretEnvs)
-	if _, err := d.applyDeployment(ctx, canaryDep); err != nil {
-		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[canary] 创建金丝雀 Deployment/%s 失败: %v", canaryName, err)})
+	replicas, err := d.canaryReplicas(ctx, spec, spec.Manifest.CanaryWeight)
+	if err != nil {
 		return err
 	}
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := d.deleteWorkloadResources(cleanupCtx, namespace, canaryName, appLabel); err != nil {
-			emitLog(LogEntry{Level: "warn", Message: fmt.Sprintf("[canary] 清理临时金丝雀资源出现警告: %v", err)})
+	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[canary] 应用 Deployment/%s（%d 副本，目标权重=%d%%，镜像=%s）", canaryName, replicas, spec.Manifest.CanaryWeight, spec.Image)})
+	canaryDep := buildDeploymentObject(spec, canaryName, canaryName, appLabel, namespace, "", true, replicas, plainEnvs, secretEnvs)
+	// Secret references keep using the environment's existing secret.
+	for i := range canaryDep.Spec.Template.Spec.Containers {
+		for j := range canaryDep.Spec.Template.Spec.Containers[i].Env {
+			ev := &canaryDep.Spec.Template.Spec.Containers[i].Env[j]
+			if ev.ValueFrom != nil && ev.ValueFrom.SecretKeyRef != nil {
+				ev.ValueFrom.SecretKeyRef.Name = name + "-secret"
+			}
 		}
-	}()
+	}
+	canaryDep.Spec.Template.Labels[canaryPoolLabel] = canaryPool(spec)
+	if _, err := d.applyDeployment(ctx, canaryDep); err != nil {
+		return err
+	}
 	canarySelector := map[string]string{
 		"app":      appLabel,
 		labelTrack: "canary",
@@ -583,42 +601,34 @@ func (d *K8sDeployer) deployCanary(
 		return err
 	}
 
-	if spec.Manifest.EnableIngress && strings.TrimSpace(spec.Manifest.IngressHost) != "" {
-		if err := d.applyIngress(ctx, namespace, name, name, appLabel, spec.Manifest, false); err != nil {
-			emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[canary] 同步主 Ingress/%s 失败: %v", name, err)})
+	mode := spec.canaryMode()
+	if mode == "ingress_weight" {
+		// Leave the stable Ingress intact when it already exists.
+		if _, err := d.client.NetworkingV1().Ingresses(namespace).Get(ctx, name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+			if _, serviceErr := d.client.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{}); serviceErr == nil {
+				if err := d.applyIngress(ctx, namespace, name, name, appLabel, spec.Manifest, false); err != nil {
+					return err
+				}
+			} else if !apierrors.IsNotFound(serviceErr) {
+				return serviceErr
+			}
+		} else if err != nil {
 			return err
 		}
-		if err := d.applyIngress(ctx, namespace, canaryName, canaryName, appLabel, spec.Manifest, true); err != nil {
-			emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[canary] 同步金丝雀 Ingress/%s 失败: %v", canaryName, err)})
+		staging := spec.Manifest
+		staging.CanaryWeight = 0
+		if err := d.applyIngress(ctx, namespace, canaryName, canaryName, appLabel, staging, true); err != nil {
 			return err
 		}
-		emitLog(LogEntry{
-			Level:   "info",
-			Message: fmt.Sprintf("[canary] 已配置金丝雀 Ingress/%s（nginx.ingress.kubernetes.io/canary-weight=%d%%）", canaryName, spec.Manifest.CanaryWeight),
-		})
 	}
-
-	// Wait for canary pod to become Ready.
 	if err := d.waitForDeploymentReady(ctx, namespace, canaryName, emitLog); err != nil {
 		return err
 	}
-	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[canary] 金丝雀实例 %s 健康验证通过，开始全量升级主 Deployment/%s...", canaryName, name)})
-
-	// Promote primary Deployment to the new image.
-	primaryDep := buildDeploymentObject(spec, name, name, appLabel, namespace, "", false, spec.Replicas, plainEnvs, secretEnvs)
-	if _, err := d.applyDeployment(ctx, primaryDep); err != nil {
-		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[canary] 升级主 Deployment/%s 失败: %v", name, err)})
-		return err
-	}
-	if err := d.waitForDeploymentReady(ctx, namespace, name, emitLog); err != nil {
+	if err := d.ActivateCanary(ctx, spec, emitLog); err != nil {
 		return err
 	}
 
-	if err := d.applyService(ctx, namespace, name, appLabel, stableSelector(appLabel), spec.Manifest.Port); err != nil {
-		return err
-	}
-
-	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[k8s-cd] 金丝雀发布完成：100%% 流量已切换至 Deployment/%s 新版本。", name)})
+	emitLog(LogEntry{Level: "info", Message: "[canary] 金丝雀实例已就绪，等待手动推进。"})
 	return nil
 }
 
@@ -1054,6 +1064,7 @@ func (d *K8sDeployer) waitForDeploymentReady(ctx context.Context, namespace, dep
 
 	var lastReady int32 = -1
 	lastWarning := ""
+	lastFailure := ""
 
 	checkOnce := func() (done bool, err error) {
 		dep, err := d.client.AppsV1().Deployments(namespace).Get(waitCtx, deployName, metav1.GetOptions{})
@@ -1088,17 +1099,27 @@ func (d *K8sDeployer) waitForDeploymentReady(ctx context.Context, namespace, dep
 			selector := metav1.FormatLabelSelector(dep.Spec.Selector)
 			pods, listErr := d.client.CoreV1().Pods(namespace).List(waitCtx, metav1.ListOptions{LabelSelector: selector})
 			if listErr == nil {
+				failure := ""
+				warnMsg := ""
 				for i := range pods.Items {
 					summary := summarizePod(&pods.Items[i])
-					if !summary.Ready && summary.Reason != "" && summary.Reason != "ContainerCreating" && summary.Reason != "PodInitializing" && summary.Reason != "Running" {
-						warnMsg := fmt.Sprintf("[k8s-watch] Pod %s 异常（%s）：%s 建议：%s", summary.Name, summary.Reason, summary.Diagnosis, summary.Suggestion)
-						if warnMsg != lastWarning {
-							lastWarning = warnMsg
-							emitLog(LogEntry{Level: "warn", Message: warnMsg})
+					if dep.Labels[labelTrack] == "canary" && canaryFailure(summary) && failure == "" {
+						failure = summary.Name + "/" + summary.Reason
+						if failure == lastFailure {
+							return false, fmt.Errorf("金丝雀持续异常：%s", summary.Diagnosis)
 						}
-						break
+					}
+					if warnMsg == "" && !summary.Ready && summary.Reason != "" && summary.Reason != "ContainerCreating" && summary.Reason != "PodInitializing" && summary.Reason != "Running" {
+						warnMsg = fmt.Sprintf("[k8s-watch] Pod %s 异常（%s）：%s 建议：%s", summary.Name, summary.Reason, summary.Diagnosis, summary.Suggestion)
 					}
 				}
+				if warnMsg != "" && warnMsg != lastWarning {
+					lastWarning = warnMsg
+					emitLog(LogEntry{Level: "warn", Message: warnMsg})
+				}
+				lastFailure = failure
+			} else {
+				lastFailure = ""
 			}
 		}
 

@@ -758,13 +758,25 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 	}
 	s.mu.Unlock()
 
+	var logs []cd.LogEntry
+	if strat == cd.StrategyCanary {
+		err := s.startCanary(ctx, deployer, spec, "k8s_live", nil, unlockWrite, func(entry cd.LogEntry) { logs = append(logs, entry) })
+		if err != nil {
+			return nil, err
+		}
+		detail, err := s.GetRelease(relID)
+		if err != nil {
+			return nil, err
+		}
+		return &LiveDeployResult{Release: detail.ReleaseRecord, Logs: logs, LiveMode: true}, nil
+	}
+
 	defer func() {
 		s.mu.Lock()
 		unlockWrite()
 		s.mu.Unlock()
 	}()
 
-	var logs []cd.LogEntry
 	res, err := deployer.Deploy(ctx, spec, func(entry cd.LogEntry) {
 		logs = append(logs, entry)
 	})
@@ -783,6 +795,7 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 	}
 	env.Strategy = strat
 	env.CurrentImage = targetImage
+	env.CurrentReleaseID = relID
 	env.ActiveColor = res.NewActiveColor
 	env.LiveYAML = res.RenderedYAML
 	rec := ReleaseRecord{
