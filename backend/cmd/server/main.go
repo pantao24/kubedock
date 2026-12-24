@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/kubedock/kubedock/internal/db"
@@ -100,7 +103,29 @@ func main() {
 	log.Printf("KubeDock backend listening on http://localhost%s (mode=%s, postgres=%v, k8s=%v, oci=%v)",
 		addr, st.Mode, st.PostgresConnected, st.K8sConnected, st.OCIRegistryReady)
 
-	if err := http.ListenAndServe(addr, srv); err != nil {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	gcDone := make(chan struct{})
+	go func() {
+		defer close(gcDone)
+		svc.StartSwimlaneGC(ctx, 0)
+	}()
+	server := &http.Server{Addr: addr, Handler: srv}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		shutdownCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		defer stop()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("server shutdown: %v", err)
+		}
+	}()
+	err := server.ListenAndServe()
+	cancel()
+	<-stopped
+	<-gcDone
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
 }

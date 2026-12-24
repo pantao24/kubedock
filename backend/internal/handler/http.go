@@ -102,6 +102,7 @@ func (s *Server) routes() {
 	s.route("GET /api/v1/swimlanes", s.handleListSwimlanes)
 	s.route("POST /api/v1/swimlanes", s.handleCreateSwimlane)
 	s.route("POST /api/v1/swimlanes/{code}/deploy", s.handleDeploySwimlane)
+	s.route("POST /api/v1/swimlanes/{code}/extend", s.handleExtendSwimlane)
 	s.route("DELETE /api/v1/swimlanes/{code}", s.handleDeleteSwimlane)
 	s.route("PUT /api/v1/apps/{code}/environments/{envCode}/config", s.handleUpdateEnvConfig)
 	s.route("POST /api/v1/apps/{code}/environments/{envCode}/preview-yaml", s.handlePreviewEnvYAML)
