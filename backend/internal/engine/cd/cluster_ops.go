@@ -33,6 +33,13 @@ type NamespaceUsage struct {
 
 // ClusterOverview aggregates real-time capacity and workload health for a Kubernetes cluster.
 type ClusterOverview struct {
+	MetricsAvailable       bool             `json:"metrics_available"`
+	MetricsSource          string           `json:"metrics_source"`
+	MetricsNote            string           `json:"metrics_note"`
+	CPUUsageMillis         int64            `json:"cpu_usage_millis"`
+	MemoryUsageBytes       int64            `json:"memory_usage_bytes"`
+	CPUUsagePct            float64          `json:"cpu_usage_pct"`
+	MemoryUsagePct         float64          `json:"memory_usage_pct"`
 	K8sVersion             string           `json:"k8s_version"`
 	NodeCount              int              `json:"node_count"`
 	ReadyNodeCount         int              `json:"ready_node_count"`
@@ -69,6 +76,10 @@ type ClusterOverview struct {
 
 // NodeInfo summarizes one Kubernetes node's health, roles, version, and resource allocation.
 type NodeInfo struct {
+	CPUUsageMillis         int64             `json:"cpu_usage_millis"`
+	MemoryUsageBytes       int64             `json:"memory_usage_bytes"`
+	CPUUsagePct            float64           `json:"cpu_usage_pct"`
+	MemoryUsagePct         float64           `json:"memory_usage_pct"`
 	Name                   string            `json:"name"`
 	Status                 string            `json:"status"` // Ready / NotReady
 	Unschedulable          bool              `json:"unschedulable"`
@@ -117,6 +128,8 @@ type ClusterDeploymentInfo struct {
 
 // ClusterPodInfo summarizes a Pod anywhere in the cluster with plain-Chinese diagnostics.
 type ClusterPodInfo struct {
+	CPUUsageMillis     int64             `json:"cpu_usage_millis"`
+	MemoryUsageBytes   int64             `json:"memory_usage_bytes"`
 	Namespace          string            `json:"namespace"`
 	Name               string            `json:"name"`
 	Phase              string            `json:"phase"`

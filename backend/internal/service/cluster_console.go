@@ -14,23 +14,6 @@ import (
 	"github.com/kubedock/kubedock/internal/engine/cd"
 )
 
-// ClusterMetricPoint records one real sampled cluster utilization point for trend charts.
-type ClusterMetricPoint struct {
-	Timestamp            time.Time `json:"timestamp"`
-	Label                string    `json:"label"`
-	CPURequestPct        float64   `json:"cpu_request_pct"`
-	CPULimitPct          float64   `json:"cpu_limit_pct"`
-	MemoryRequestPct     float64   `json:"memory_request_pct"`
-	MemoryLimitPct       float64   `json:"memory_limit_pct"`
-	PodUsagePct          float64   `json:"pod_usage_pct"`
-	PodsRunning          int       `json:"pods_running"`
-	PodsPending          int       `json:"pods_pending"`
-	PodsFailed           int       `json:"pods_failed"`
-	WarningEvents        int       `json:"warning_events"`
-	CPURequestedMillis   int64     `json:"cpu_requested_millis"`
-	MemoryRequestedBytes int64     `json:"memory_requested_bytes"`
-}
-
 // ClusterDetailResponse combines stored cluster metadata, SRE bindings, and live K8s telemetry.
 type ClusterDetailResponse struct {
 	Cluster   ClusterConfig        `json:"cluster"`
@@ -129,6 +112,7 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 	if d == nil {
 		resp.Live = false
 		resp.Error = err.Error()
+		resp.History = s.clusterMetricHistory(ctx, id, nil)
 		return resp, nil
 	}
 
@@ -138,8 +122,10 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 	if qerr != nil {
 		resp.Live = false
 		resp.Error = fmt.Sprintf("查询集群实时状态失败：%v", qerr)
+		resp.History = s.clusterMetricHistory(ctx, id, nil)
 		return resp, nil
 	}
+	d.EnrichOverviewMetrics(qctx, ov, nodes)
 	resp.Live = true
 	ov.NamespaceUsage = slices.DeleteFunc(ov.NamespaceUsage, func(v cd.NamespaceUsage) bool {
 		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
@@ -147,23 +133,7 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 	resp.Overview = ov
 	resp.Nodes = nodes
 
-	point := ClusterMetricPoint{
-		Timestamp:            ov.CheckedAt,
-		Label:                ov.CheckedAt.Format("15:04:05"),
-		CPURequestPct:        roundPct(ov.CPURequestedMillis, ov.CPUAllocatableMillis),
-		CPULimitPct:          roundPct(ov.CPULimitMillis, ov.CPUAllocatableMillis),
-		MemoryRequestPct:     roundPct(ov.MemoryRequestedBytes, ov.MemoryAllocatableBytes),
-		MemoryLimitPct:       roundPct(ov.MemoryLimitBytes, ov.MemoryAllocatableBytes),
-		PodUsagePct:          roundPct(int64(ov.PodTotal), ov.PodCapacityTotal),
-		PodsRunning:          ov.PodRunning,
-		PodsPending:          ov.PodPending,
-		PodsFailed:           ov.PodFailed,
-		WarningEvents:        ov.WarningEvents,
-		CPURequestedMillis:   ov.CPURequestedMillis,
-		MemoryRequestedBytes: ov.MemoryRequestedBytes,
-	}
-
-	// Sync freshly observed version and node count back onto cluster metadata and append telemetry sample.
+	// Sync freshly observed version and node count back onto cluster metadata.
 	s.mu.Lock()
 	for i := range s.clusters {
 		if s.clusters[i].ID == id {
@@ -177,19 +147,9 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 			break
 		}
 	}
-	if s.clusterMetrics == nil {
-		s.clusterMetrics = make(map[int64][]ClusterMetricPoint)
-	}
-	hist := s.clusterMetrics[id]
-	if len(hist) == 0 || point.Timestamp.Sub(hist[len(hist)-1].Timestamp) >= 4*time.Second {
-		hist = append(hist, point)
-		if len(hist) > 36 {
-			hist = hist[len(hist)-36:]
-		}
-		s.clusterMetrics[id] = hist
-	}
-	resp.History = append([]ClusterMetricPoint(nil), hist...)
 	s.mu.Unlock()
+	point := overviewMetricPoint(ov)
+	resp.History = s.clusterMetricHistory(ctx, id, &point)
 	return resp, nil
 }
 
@@ -311,6 +271,9 @@ func (s *KubeDockService) ListClusterWorkloads(ctx context.Context, id int64, na
 	pods = slices.DeleteFunc(pods, func(v cd.ClusterPodInfo) bool {
 		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
 	})
+	if err == nil {
+		d.EnrichPodMetrics(qctx, namespace, pods)
+	}
 	return deps, pods, err
 }
 
@@ -350,6 +313,7 @@ func (s *KubeDockService) ListClusterWorkloadsBundle(ctx context.Context, id int
 	b.Pods = slices.DeleteFunc(b.Pods, func(v cd.ClusterPodInfo) bool {
 		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
 	})
+	d.EnrichPodMetrics(qctx, namespace, b.Pods)
 	return b, nil
 }
 
