@@ -210,6 +210,7 @@ func (s *Server) routes() {
 	s.registerIAMRoutes(s.mux)
 	s.registerIAMTokenRoutes()
 	s.registerLoginProviders()
+	s.registerWorkflowRoutes(s.mux)
 }
 
 func (s *Server) handleListDockerfileTemplates(w http.ResponseWriter, r *http.Request) {

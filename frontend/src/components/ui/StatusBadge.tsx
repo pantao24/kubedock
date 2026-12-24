@@ -19,7 +19,9 @@ const statuses = {
   pending: ["待处理", "info"],
   rolled_back: ["已回滚", "warning"],
   approved: ["已通过", "success"],
-  blocked_freeze: ["封网挂起", "error"],
+  blocked_freeze: ["封网挂起", "warning"],
+  blocked_by_freeze: ["封网挂起", "warning"],
+  withdrawn: ["已撤回", "neutral"],
 } as const;
 
 export function getStatus(status: string) {

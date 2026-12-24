@@ -190,6 +190,7 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		"migrations/000006_iam_unified.up.sql",
 		"migrations/000007_iam_groups.up.sql",
 		"migrations/000008_iam_tokens.up.sql",
+		"migrations/000009_itsm_workflow.up.sql",
 	} {
 		ddl, err := migrationsFS.ReadFile(path)
 		if err != nil {
