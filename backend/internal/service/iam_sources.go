@@ -50,12 +50,17 @@ type IAMSourceInput struct {
 }
 
 type IAMSourceConfig struct {
-	URL          string `json:"url"`
-	BindDN       string `json:"bind_dn"`
-	Password     string `json:"password"`
-	Token        string `json:"token"`
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
+	IssuerURL      string   `json:"issuer_url"`
+	RedirectURI    string   `json:"redirect_uri"`
+	Scopes         []string `json:"scopes"`
+	UserDNTemplate string   `json:"user_dn_template"`
+	SyncURL        string   `json:"sync_url"`
+	URL            string   `json:"url"`
+	BindDN         string   `json:"bind_dn"`
+	Password       string   `json:"password"`
+	Token          string   `json:"token"`
+	ClientID       string   `json:"client_id"`
+	ClientSecret   string   `json:"client_secret"`
 }
 
 const iamSourceJSON = "(to_jsonb(iam_identity_sources) - 'config_encrypted') || jsonb_build_object('configured', config_encrypted <> '')"
@@ -186,7 +191,7 @@ func (s *KubeDockService) TestIAMSource(ctx context.Context, id int64) error {
 	case "oa_sync":
 		_, err = fetchIAMHTTP(ctx, cfg.URL, cfg.Token)
 	case "oidc":
-		issuer, parseErr := url.Parse(strings.TrimRight(cfg.URL, "/"))
+		issuer, parseErr := url.Parse(oidcIssuer(cfg))
 		if parseErr != nil || issuer.Scheme != "https" || issuer.RawQuery != "" || issuer.Fragment != "" {
 			return ErrIAMInvalid
 		}
@@ -233,32 +238,7 @@ func fetchIAMHTTP(ctx context.Context, endpoint, token string) ([]byte, error) {
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" || (u.Scheme != "https" && (u.Scheme != "http" || token != "")) {
 		return nil, ErrIAMInvalid
 	}
-	transport := &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, ErrIAMProbe
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil || len(ips) == 0 {
-				return nil, ErrIAMProbe
-			}
-			for _, ip := range ips {
-				if !iamPublicIP(ip) {
-					return nil, ErrIAMProbe
-				}
-			}
-			dialer := net.Dialer{Timeout: 4 * time.Second}
-			for _, ip := range ips {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if err == nil {
-					return conn, nil
-				}
-			}
-			return nil, ErrIAMProbe
-		},
-	}
+	transport := iamPublicTransport()
 	client := http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -285,12 +265,16 @@ func fetchIAMHTTP(ctx context.Context, endpoint, token string) ([]byte, error) {
 }
 
 func probeIAMLDAP(ctx context.Context, cfg IAMSourceConfig) error {
+	return bindIAMLDAP(ctx, cfg, nil)
+}
+
+func bindIAMLDAP(ctx context.Context, cfg IAMSourceConfig, dial ldapDial) error {
 	endpoint, err := url.Parse(cfg.URL)
 	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" ||
 		(endpoint.Path != "" && endpoint.Path != "/") || (endpoint.Scheme != "ldap" && endpoint.Scheme != "ldaps") {
 		return ErrIAMInvalid
 	}
-	if (cfg.BindDN == "") != (cfg.Password == "") || (endpoint.Scheme == "ldap" && cfg.Password != "") {
+	if (cfg.BindDN == "") != (cfg.Password == "") || (endpoint.Scheme == "ldap" && cfg.Password != "" && dial == nil) {
 		return fmt.Errorf("%w: credentialed LDAP Bind requires LDAPS and both Bind DN and password", ErrIAMInvalid)
 	}
 	port := endpoint.Port()
@@ -305,7 +289,9 @@ func probeIAMLDAP(ctx context.Context, cfg IAMSourceConfig) error {
 	d := net.Dialer{}
 	addr := net.JoinHostPort(endpoint.Hostname(), port)
 	var conn net.Conn
-	if endpoint.Scheme == "ldaps" {
+	if dial != nil {
+		conn, err = dial(ctx, "tcp", addr)
+	} else if endpoint.Scheme == "ldaps" {
 		dialer := tls.Dialer{NetDialer: &d, Config: &tls.Config{ServerName: endpoint.Hostname(), MinVersion: tls.VersionTLS12}}
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	} else {
@@ -393,6 +379,7 @@ type IAMSyncRecord struct {
 }
 
 type IAMSyncInput struct {
+	scheduled   *IAMIdentitySource
 	DryRun      bool             `json:"dry_run"`
 	MockRecords *[]IAMSyncRecord `json:"mock_records"`
 }
@@ -446,7 +433,7 @@ func (s *KubeDockService) SyncIAMSource(ctx context.Context, id int64, in IAMSyn
 	}
 	if !in.DryRun {
 		defer func() {
-			if resultErr != nil {
+			if resultErr != nil && !(in.scheduled != nil && errors.Is(resultErr, ErrIAMConflict)) {
 				s.recordIAMSyncFailure(ctx, store, src, actor)
 			}
 		}()
@@ -455,14 +442,18 @@ func (s *KubeDockService) SyncIAMSource(ctx context.Context, id int64, in IAMSyn
 	if in.MockRecords != nil {
 		records = *in.MockRecords
 	} else {
-		if src.SourceType != "oa_sync" {
-			return IAMSyncDiff{}, ErrIAMSyncRecords
-		}
 		cfg, err := s.openIAMConfig(encrypted)
 		if err != nil {
 			return IAMSyncDiff{}, err
 		}
-		raw, err := fetchIAMHTTP(ctx, cfg.URL, cfg.Token)
+		endpoint := cfg.SyncURL
+		if endpoint == "" && src.SourceType == "oa_sync" {
+			endpoint = cfg.URL
+		}
+		if endpoint == "" {
+			return IAMSyncDiff{}, ErrIAMSyncRecords
+		}
+		raw, err := fetchIAMHTTP(ctx, endpoint, cfg.Token)
 		if err != nil {
 			return IAMSyncDiff{}, err
 		}
@@ -479,7 +470,8 @@ func (s *KubeDockService) SyncIAMSource(ctx context.Context, id int64, in IAMSyn
 		if err != nil {
 			return err
 		}
-		if !current.UpdatedAt.Equal(src.UpdatedAt) || !current.Enabled {
+		if !current.UpdatedAt.Equal(src.UpdatedAt) || !current.Enabled ||
+			(in.scheduled != nil && (!current.UpdatedAt.Equal(in.scheduled.UpdatedAt) || !sameIAMSyncTime(current.LastSyncAt, in.scheduled.LastSyncAt))) {
 			return ErrIAMConflict
 		}
 		users, err := iamList[iamSyncUser](ctx, q, "SELECT "+iamUserJSON+" || jsonb_build_object('source_id',source_id) FROM iam_users ORDER BY id")
@@ -676,4 +668,33 @@ func parseIAMRemoteRecords(raw []byte) ([]IAMSyncRecord, error) {
 		records = append(records, r)
 	}
 	return records, nil
+}
+
+func iamPublicTransport() *http.Transport {
+	return &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, ErrIAMProbe
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil || len(ips) == 0 {
+				return nil, ErrIAMProbe
+			}
+			for _, ip := range ips {
+				if !iamPublicIP(ip) {
+					return nil, ErrIAMProbe
+				}
+			}
+			dialer := net.Dialer{Timeout: 4 * time.Second}
+			for _, ip := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+			}
+			return nil, ErrIAMProbe
+		},
+	}
 }
