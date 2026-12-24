@@ -70,6 +70,7 @@ type workflowRuntime struct {
 	opsNamespace string
 	scriptRunner OpsScriptRunnerFunc
 	callbacks    map[string]WorkflowActionCallback
+	runLinks     map[string]int64
 }
 
 var workflowRuntimes sync.Map // map[*KubeDockService]*workflowRuntime
@@ -82,6 +83,7 @@ func (s *KubeDockService) getWorkflowRuntime() *workflowRuntime {
 		memStore:     db.NewMemoryWorkflowStore(),
 		seededStores: make(map[db.WorkflowStore]bool),
 		callbacks:    make(map[string]WorkflowActionCallback),
+		runLinks:     make(map[string]int64),
 	}
 	actual, _ := workflowRuntimes.LoadOrStore(s, rt)
 	return actual.(*workflowRuntime)
@@ -2213,6 +2215,7 @@ func (s *KubeDockService) RejectWorkflowInstance(ctx context.Context, id int64, 
 		Content:    strings.TrimSpace(comment),
 	})
 	s.auditWorkflow(actor, "itsm.instance.reject", fmt.Sprintf("itsm/instance/%s", row.TicketNo), "allowed", fmt.Sprintf("驳回节点 %s: %s", node.Key, comment))
+	s.onWorkflowTerminated(ctx, row, vars, wfStatusRejected, actor, comment)
 	return s.GetWorkflowInstanceDetail(ctx, id)
 }
 
@@ -2354,6 +2357,7 @@ func (s *KubeDockService) WithdrawWorkflowInstance(ctx context.Context, id int64
 		Content:    strings.TrimSpace(reason),
 	})
 	s.auditWorkflow(actor, "itsm.instance.withdraw", fmt.Sprintf("itsm/instance/%s", row.TicketNo), "allowed", fmt.Sprintf("撤回工单 %s", row.TicketNo))
+	s.onWorkflowTerminated(ctx, row, decodeRawVars(row.VariablesJSON), wfStatusWithdrawn, actor, reason)
 	return s.GetWorkflowInstanceDetail(ctx, id)
 }
 
@@ -2841,6 +2845,8 @@ func builtinWorkflowDefinitions() []CreateWorkflowDefinitionRequest {
 				{Key: "namespace", Label: "命名空间", Type: "text", Required: true, Default: "prod-trade"},
 				{Key: "resource_name", Label: "目标工作负载", Type: "text", Required: true, Default: "order-api"},
 				{Key: "change_kind", Label: "变更动作", Type: "select", Required: true, Default: "prod_scale", Options: []string{"prod_scale", "prod_exec", "prod_edit_compute", "prod_edit_env", "prod_configmap_write"}},
+				{Key: "target_replicas", Label: "目标副本数(扩缩容)", Type: "number", Required: false},
+				{Key: "container", Label: "容器名称(Exec/配额)", Type: "text", Required: false},
 				{Key: "reason", Label: "操作原因", Type: "textarea", Required: true, Default: "业务高峰紧急扩容"},
 			},
 			Graph: workflow.Graph{
@@ -2855,10 +2861,12 @@ func builtinWorkflowDefinitions() []CreateWorkflowDefinitionRequest {
 					{Key: "exec_k8s", Type: workflow.NodeServiceTask, Name: "执行 K8s 变更回调", ServiceTask: &workflow.ServiceTaskConfig{
 						Action: workflow.ActionK8sChange,
 						Params: map[string]any{
-							"cluster_id":    "{{form.cluster_id}}",
-							"namespace":     "{{form.namespace}}",
-							"resource_name": "{{form.resource_name}}",
-							"change_kind":   "{{form.change_kind}}",
+							"cluster_id":      "{{form.cluster_id}}",
+							"namespace":       "{{form.namespace}}",
+							"resource_name":   "{{form.resource_name}}",
+							"change_kind":     "{{form.change_kind}}",
+							"target_replicas": "{{form.target_replicas}}",
+							"container":       "{{form.container}}",
 						},
 					}},
 					{Key: "notify_done", Type: workflow.NodeServiceTask, Name: "通知变更结果", ServiceTask: &workflow.ServiceTaskConfig{

@@ -91,6 +91,9 @@ func (s *KubeDockService) checkProductionStepLocked(app *AppSummary, run *Pipeli
 				if run.bindings[key] != s.releaseBindingLocked(run, key) {
 					return false
 				}
+				if run.workflowApproved != nil && run.workflowApproved[key] > 0 {
+					return true
+				}
 				policy := s.releasePolicyLocked(app, run.Initiator)
 				ids := run.signers[key]
 				if len(ids) == 0 || policy.Mode == "all" && len(ids) != len(policy.Approvers) {

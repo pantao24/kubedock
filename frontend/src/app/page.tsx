@@ -36,7 +36,12 @@ interface Summary {
   freeze?: { enabled: boolean; reason: string };
   my_apps?: Service[];
   recent_releases?: ReleaseRecord[];
-  pending_tickets?: { ticket_id: string; title: string; status: string }[];
+  pending_tickets?: {
+    ticket_id: string;
+    workflow_instance_id?: number;
+    title: string;
+    status: string;
+  }[];
   clusters?: Cluster[];
   clusters_health?: Cluster[];
   active_runs?: { id: number; app_code: string; status: string }[];
@@ -158,7 +163,17 @@ function Dashboard({ summary }: { summary: Summary }) {
   const orphanCount = summary.governance_alerts?.orphan_count ?? summary.orphan_count ?? 0;
   const activeSwimlanes = summary.governance_alerts?.active_swimlane_count ?? 0;
   const activeReleases = summary.recent_releases?.filter((release) =>
-    ["running", "pending", "progressing", "deploying", "canary", "waiting_promote"].includes(release.status),
+    [
+      "running",
+      "pending",
+      "progressing",
+      "deploying",
+      "canary",
+      "waiting_promote",
+      "deploying_preview",
+      "waiting_cutover",
+      "cutover_done",
+    ].includes(release.status),
   );
   const pendingCount = summary.pending_ticket_count ?? summary.pending_tickets?.length ?? 0;
   const healthyClusterCount =
@@ -412,7 +427,11 @@ function Dashboard({ summary }: { summary: Summary }) {
                 {summary.pending_tickets.slice(0, 6).map((ticket) => (
                   <Link
                     key={ticket.ticket_id}
-                    href={`/itsm/tickets#ticket-${encodeURIComponent(ticket.ticket_id)}`}
+                    href={
+                      ticket.workflow_instance_id
+                        ? `/itsm/tickets/${ticket.workflow_instance_id}`
+                        : `/itsm/tickets#ticket-${encodeURIComponent(ticket.ticket_id)}`
+                    }
                     className="group flex items-center justify-between gap-3 py-3 text-xs first:pt-1 last:pb-1"
                   >
                     <div className="min-w-0 flex-1">

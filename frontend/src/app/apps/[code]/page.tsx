@@ -1200,10 +1200,16 @@ export default function AppWorkbenchPage() {
                 )}
                 {lastPromotion.mode === "waiting_approval" && (
                   <Link
-                    href="/itsm/tickets"
+                    href={
+                      lastPromotion.workflow_instance_id
+                        ? `/itsm/tickets/${lastPromotion.workflow_instance_id}`
+                        : "/itsm/tickets"
+                    }
                     className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
                   >
-                    前往审批中心
+                    {lastPromotion.workflow_ticket_no
+                      ? `查看审批流 ${lastPromotion.workflow_ticket_no}`
+                      : "前往审批中心"}
                     <ArrowUpRight className="h-3.5 w-3.5" />
                   </Link>
                 )}

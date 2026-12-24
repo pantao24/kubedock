@@ -21,8 +21,9 @@ type ITSMTarget struct {
 }
 
 type ITSMTicket struct {
-	TicketID          string       `json:"ticket_id"`
-	Category          string       `json:"category"`
+	TicketID           string       `json:"ticket_id"`
+	WorkflowInstanceID int64        `json:"workflow_instance_id,omitempty"`
+	Category           string       `json:"category"`
 	Kind              string       `json:"kind"`
 	Title             string       `json:"title"`
 	Summary           string       `json:"summary"`

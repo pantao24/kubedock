@@ -46,18 +46,20 @@ type PromoteArtifactRequest struct {
 // PromoteArtifactResult is returned by PromoteArtifact when either a direct release is created
 // or a controlled approval workflow is triggered.
 type PromoteArtifactResult struct {
-	Mode          string         `json:"mode"` // "released" | "waiting_approval"
-	ArtifactID    int64          `json:"artifact_id"`
-	FullImage     string         `json:"full_image"`
-	ImageDigest   string         `json:"image_digest,omitempty"`
-	ImmutableRef  string         `json:"immutable_ref"`
-	TargetEnv     string         `json:"target_env"`
-	Strategy      cd.Strategy    `json:"strategy"`
-	ExecutionMode string         `json:"execution_mode"`
-	Release       *ReleaseRecord `json:"release,omitempty"`
-	Approval      *ApprovalItem  `json:"approval,omitempty"`
-	Run           *PipelineRun   `json:"run,omitempty"`
-	Message       string         `json:"message"`
+	Mode               string         `json:"mode"` // "released" | "waiting_approval"
+	ArtifactID         int64          `json:"artifact_id"`
+	FullImage          string         `json:"full_image"`
+	ImageDigest        string         `json:"image_digest,omitempty"`
+	ImmutableRef       string         `json:"immutable_ref"`
+	TargetEnv          string         `json:"target_env"`
+	Strategy           cd.Strategy    `json:"strategy"`
+	ExecutionMode      string         `json:"execution_mode"`
+	Release            *ReleaseRecord `json:"release,omitempty"`
+	Approval           *ApprovalItem  `json:"approval,omitempty"`
+	Run                *PipelineRun   `json:"run,omitempty"`
+	WorkflowInstanceID int64          `json:"workflow_instance_id,omitempty"`
+	WorkflowTicketNo   string         `json:"workflow_ticket_no,omitempty"`
+	Message            string         `json:"message"`
 }
 
 func blueGreenActive(state string) bool {
@@ -594,7 +596,7 @@ func (s *KubeDockService) PromoteArtifact(ctx context.Context, appCode string, a
 	}
 
 	if needsApproval {
-		return s.createPromoteApprovalRunLocked(app, env, art, immutableRef, execMode, req.Reason, actor, actorName, actorRole, resource)
+		return s.createPromoteApprovalRunLocked(ctx, app, env, art, immutableRef, execMode, req.Reason, actor, actorName, actorRole, resource)
 	}
 
 	// Direct promotion path (non-prod or un-gated target).
@@ -774,6 +776,7 @@ func (s *KubeDockService) PromoteArtifact(ctx context.Context, appCode string, a
 // bound to the immutable artifact, releases s.mu, waits for the approval gate to enter waiting_approval,
 // and returns the created approval ticket & run snapshot.
 func (s *KubeDockService) createPromoteApprovalRunLocked(
+	ctx context.Context,
 	app *AppSummary,
 	env *EnvState,
 	art *Artifact,
@@ -851,6 +854,14 @@ func (s *KubeDockService) createPromoteApprovalRunLocked(
 	appCode := app.Code
 	envCode := env.Code
 	appName := app.Name
+	appTier := app.Tier
+	if appTier == "" {
+		appTier = "P1"
+	}
+	requesterUsername := s.resolveUsernameLocked(actorRaw)
+	if requesterUsername == "" {
+		requesterUsername = actorName
+	}
 	waitingCh := make(chan struct{}, 1)
 
 	eng, err := dag.NewEngine(steps, 2, func(stepCtx context.Context, step dag.StepDef) error {
@@ -1092,18 +1103,48 @@ func (s *KubeDockService) createPromoteApprovalRunLocked(
 	case <-time.After(1 * time.Second):
 	}
 
+	// Automatically bind to unified ITSM workflow engine when an enabled "app_release" trigger matches.
+	var wfInstanceID int64
+	var wfTicketNo string
+	wfReason := strings.TrimSpace(reason)
+	if wfReason == "" {
+		wfReason = fmt.Sprintf("制品 %s 跨环境晋级至 %s", artCopy.Tag, envCode)
+	}
+	wfTriggerCtx := map[string]any{
+		"app_code":    appCode,
+		"env":         envCode,
+		"tier":        appTier,
+		"image":       immutableRef,
+		"artifact_id": artCopy.ID,
+		"run_id":      runID,
+		"step_key":    approveKey,
+		"requester":   requesterUsername,
+		"reason":      wfReason,
+		"title":       fmt.Sprintf("制品晋级生产审批 · %s (%s -> %s)", appName, artCopy.Tag, envCode),
+	}
+	if wfInst, wfErr := s.maybeStartAppReleaseWorkflow(ctx, wfTriggerCtx, requesterUsername); wfErr == nil && wfInst != nil {
+		wfInstanceID = wfInst.ID
+		wfTicketNo = wfInst.TicketNo
+	}
+
 	runSnap, _ := s.GetRun(runID)
+	msg := fmt.Sprintf("目标环境 %s 触发审批红线，已创建受控晋级审批单（%s），审批通过后将直接复用不可变制品执行发布。", envCode, approval.ID)
+	if wfTicketNo != "" {
+		msg = fmt.Sprintf("目标环境 %s 命中统一发布流程，已自动创建审批工单 %s，全部审批通过后将自动回调落地发布。", envCode, wfTicketNo)
+	}
 	return &PromoteArtifactResult{
-		Mode:          "waiting_approval",
-		ArtifactID:    artCopy.ID,
-		FullImage:     artCopy.FullImage,
-		ImageDigest:   artCopy.Digest,
-		ImmutableRef:  immutableRef,
-		TargetEnv:     envCode,
-		Strategy:      strat,
-		ExecutionMode: execMode,
-		Approval:      &approval,
-		Run:           runSnap,
-		Message:       fmt.Sprintf("目标环境 %s 触发审批红线，已创建受控晋级审批单（%s），审批通过后将直接复用不可变制品执行发布。", envCode, approval.ID),
+		Mode:               "waiting_approval",
+		ArtifactID:         artCopy.ID,
+		FullImage:          artCopy.FullImage,
+		ImageDigest:        artCopy.Digest,
+		ImmutableRef:       immutableRef,
+		TargetEnv:          envCode,
+		Strategy:           strat,
+		ExecutionMode:      execMode,
+		Approval:           &approval,
+		Run:                runSnap,
+		WorkflowInstanceID: wfInstanceID,
+		WorkflowTicketNo:   wfTicketNo,
+		Message:            msg,
 	}, nil
 }

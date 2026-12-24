@@ -2,9 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
+	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/kubedock/kubedock/internal/db"
+	"github.com/kubedock/kubedock/internal/workflow"
 )
 
 type DashboardApp struct {
@@ -58,9 +65,52 @@ func (s *KubeDockService) Dashboard(ctx context.Context, m TeamMember) (Dashboar
 	if err != nil {
 		return result, err
 	}
-	result.PendingTickets = tickets.Tickets[:min(6, len(tickets.Tickets))]
-	result.PendingTicketCount = tickets.PendingMineCount
-	result.GovernanceAlerts.Freeze = s.GetFreezeWindow()
+	wfPending, linkedRunSteps, err := s.pendingWorkflowTicketsForDashboard(ctx, m)
+	if err != nil {
+		return result, err
+	}
+	mergedPending := make([]ITSMTicket, 0, len(wfPending)+len(tickets.Tickets))
+	mergedPending = append(mergedPending, wfPending...)
+	for _, t := range tickets.Tickets {
+		if strings.HasPrefix(t.TicketID, "rel:") {
+			if _, superseded := linkedRunSteps[strings.TrimPrefix(t.TicketID, "rel:")]; superseded {
+				continue
+			}
+		}
+		mergedPending = append(mergedPending, t)
+	}
+	sort.SliceStable(mergedPending, func(i, j int) bool {
+		a, b := mergedPending[i], mergedPending[j]
+		if a.CanApprove != b.CanApprove {
+			return a.CanApprove
+		}
+		if a.CreatedAt.Equal(b.CreatedAt) {
+			return a.TicketID < b.TicketID
+		}
+		return a.CreatedAt.After(b.CreatedAt)
+	})
+	result.PendingTickets = mergedPending[:min(6, len(mergedPending))]
+	result.PendingTicketCount = len(mergedPending)
+
+	freezeState := s.GetFreezeWindow()
+	if freezeCheck, fErr := s.CheckActiveFreeze(ctx, "prod", time.Now().UTC(), false); fErr == nil && freezeCheck.Blocked {
+		freezeState.Enabled = true
+		if freezeCheck.Reason != "" {
+			freezeState.Reason = freezeCheck.Reason
+		}
+		if !freezeCheck.GlobalFreezeActive && len(freezeCheck.ActiveWindowIDs) > 0 {
+			if windows, wErr := s.ListFreezeWindows(ctx); wErr == nil {
+				for _, w := range windows {
+					if w.ID == freezeCheck.ActiveWindowIDs[0] {
+						freezeState.UpdatedBy = w.CreatedBy
+						freezeState.UpdatedAt = w.StartAt
+						break
+					}
+				}
+			}
+		}
+	}
+	result.GovernanceAlerts.Freeze = freezeState
 	apps := map[string]AppSummary{}
 	appOrder := []string{}
 	for _, a := range s.ListApps() {
@@ -107,12 +157,16 @@ func (s *KubeDockService) Dashboard(ctx context.Context, m TeamMember) (Dashboar
 	}
 	releases := s.ListReleases("")
 	releases = slices.DeleteFunc(releases, func(r ReleaseRecord) bool { _, ok := apps[r.AppCode]; return !ok })
-	// Give actionable canaries priority within the five available cards.
+	// Give actionable canaries & blue-green waiting cutovers priority within the five available cards.
+	isActionableRelease := func(r ReleaseRecord) bool {
+		return r.Status == "waiting_promote" || r.Status == BlueGreenWaitingCutover || r.BlueGreenState == BlueGreenWaitingCutover
+	}
 	slices.SortStableFunc(releases, func(a, b ReleaseRecord) int {
-		if a.Status == "waiting_promote" && b.Status != "waiting_promote" {
+		aAct, bAct := isActionableRelease(a), isActionableRelease(b)
+		if aAct && !bAct {
 			return -1
 		}
-		if b.Status == "waiting_promote" && a.Status != "waiting_promote" {
+		if bAct && !aAct {
 			return 1
 		}
 		return b.CreatedAt.Compare(a.CreatedAt)
@@ -186,4 +240,133 @@ func (s *KubeDockService) dashboardLive(ctx context.Context, m TeamMember, resul
 			result.ClustersHealth = append(result.ClustersHealth, *cluster)
 		}
 	}
+}
+
+func (s *KubeDockService) pendingWorkflowTicketsForDashboard(ctx context.Context, m TeamMember) ([]ITSMTicket, map[string]struct{}, error) {
+	store, err := s.workflowStore(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := store.ListInstances(ctx, db.WorkflowInstanceFilter{Limit: 100})
+	if err != nil {
+		return nil, nil, err
+	}
+	pending := make([]ITSMTicket, 0)
+	linkedRunSteps := make(map[string]struct{})
+	for _, r := range rows {
+		if r.Status != wfStatusWaitingApproval && r.Status != wfStatusBlockedFreeze && r.Status != wfStatusFailed {
+			continue
+		}
+		inst, snap := workflowInstanceFromRow(r)
+		vars := decodeRawVars(r.VariablesJSON)
+		if trig, ok := vars["trigger"].(map[string]any); ok {
+			runID := int64Value(trig["run_id"])
+			stepKey := strings.TrimSpace(stringParam(trig, "step_key"))
+			if runID > 0 && stepKey != "" {
+				linkedRunSteps[fmt.Sprintf("%d:%s", runID, stepKey)] = struct{}{}
+			}
+		}
+
+		canApprove := false
+		canRetry := false
+		approvers := []string{}
+		votes := []ChangeVote{}
+		approvalMode := "any"
+		requiredApprovals := 1
+
+		switch r.Status {
+		case wfStatusWaitingApproval:
+			execs, exErr := store.ListNodeExecutions(ctx, r.ID)
+			if exErr != nil {
+				continue
+			}
+			var activeExec *db.NodeExecutionRow
+			activeKey := ""
+			if len(inst.CurrentNodeKeys) > 0 {
+				activeKey = inst.CurrentNodeKeys[0]
+			}
+			for i := len(execs) - 1; i >= 0; i-- {
+				if execs[i].Status == wfStatusWaitingApproval && (activeKey == "" || execs[i].NodeKey == activeKey) {
+					cp := execs[i]
+					activeExec = &cp
+					break
+				}
+			}
+			if activeExec == nil {
+				continue
+			}
+			_ = json.Unmarshal(activeExec.AssigneeListJSON, &approvers)
+			var wfVotes []WorkflowVote
+			_ = json.Unmarshal(activeExec.VotesJSON, &wfVotes)
+			alreadyVoted := false
+			for _, v := range wfVotes {
+				if v.Actor == m.Username {
+					alreadyVoted = true
+				}
+				votes = append(votes, ChangeVote{
+					Username:  v.Actor,
+					Decision:  v.Decision,
+					Comment:   v.Comment,
+					CreatedAt: v.At,
+				})
+			}
+			forbidSelf := false
+			if node, found := snap.Graph.FindNode(activeExec.NodeKey); found && node.Approval != nil {
+				forbidSelf = node.Approval.ForbidSelfApprove
+				if node.Approval.Mode != "" {
+					approvalMode = node.Approval.Mode
+				}
+			}
+			if approvalMode == "all" && len(approvers) > 0 {
+				requiredApprovals = len(approvers)
+			}
+			if !alreadyVoted && !(forbidSelf && m.Username == inst.Requester) && s.canActorApprove(m.Username, approvers) {
+				canApprove = true
+			}
+
+		case wfStatusBlockedFreeze, wfStatusFailed:
+			if m.Username == inst.Requester || s.isPlatformAdmin(m.Username) || s.hasWorkflowOperateRole(m.Username) {
+				canRetry = true
+			}
+		}
+
+		if !canApprove && !canRetry {
+			continue
+		}
+
+		targetRef := ITSMTarget{}
+		if appCode, ok := workflow.LookupPath(vars, "form.app_code"); ok {
+			targetRef.AppCode = fmt.Sprint(appCode)
+		}
+		if ns, ok := workflow.LookupPath(vars, "form.namespace"); ok {
+			targetRef.Namespace = fmt.Sprint(ns)
+		}
+		if resName, ok := workflow.LookupPath(vars, "form.resource_name"); ok {
+			targetRef.ResourceName = fmt.Sprint(resName)
+		}
+		pending = append(pending, ITSMTicket{
+			TicketID:           inst.TicketNo,
+			WorkflowInstanceID: inst.ID,
+			Category:           inst.Category,
+			Kind:               inst.DefinitionCode,
+			Title:              inst.Title,
+			Summary:            fmt.Sprintf("流程 %s@v%d · 申请人 %s", inst.DefinitionCode, inst.DefinitionVersion, inst.Requester),
+			Status:             inst.Status,
+			RiskLevel:          inst.RiskLevel,
+			Environment:        inst.Environment,
+			IsProd:             strings.EqualFold(inst.Environment, "prod"),
+			TargetRef:          targetRef,
+			Requester:          inst.Requester,
+			Approvers:          approvers,
+			Votes:              votes,
+			RequiredApprovals:  requiredApprovals,
+			ApprovalMode:       approvalMode,
+			ExpiresAt:          inst.SLADueAt,
+			CreatedAt:          inst.CreatedAt,
+			ErrorMessage:       inst.ErrorMessage,
+			CanApprove:         canApprove,
+			CanRetry:           canRetry,
+		})
+	}
+	return pending, linkedRunSteps, nil
 }

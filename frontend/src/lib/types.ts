@@ -235,6 +235,8 @@ export interface PromoteArtifactResult {
   release?: ReleaseRecord;
   approval?: ApprovalItem;
   run?: PipelineRun;
+  workflow_instance_id?: number;
+  workflow_ticket_no?: string;
   message: string;
 }
 

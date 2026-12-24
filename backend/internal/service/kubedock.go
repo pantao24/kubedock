@@ -233,12 +233,13 @@ type ReleaseRecord struct {
 }
 
 type PipelineRun struct {
-	Error         string `json:"error,omitempty"`
-	plan          []dag.StepDef
-	image         string
-	bindings      map[string][32]byte
-	signers       map[string][]int64
-	ID            int64           `json:"id"`
+	Error            string `json:"error,omitempty"`
+	plan             []dag.StepDef
+	image            string
+	bindings         map[string][32]byte
+	signers          map[string][]int64
+	workflowApproved map[string]int64
+	ID               int64           `json:"id"`
 	RunNumber     int             `json:"run_number"`
 	AppCode       string          `json:"app_code"`
 	Branch        string          `json:"branch"`
@@ -359,6 +360,7 @@ func NewKubeDockService(ciRunner ci.StepRunner, cdDeployer cd.Deployer, hub *rea
 	svc.seedEnvCatalogAndSwimlanes()
 	svc.seedDemoData()
 	svc.seedPlatformResources()
+	svc.registerBuiltinWorkflowCallbacks()
 	return svc
 }
 
@@ -2218,6 +2220,47 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			Data: snap,
 		})
 		if triggerNotifyApproval {
+			s.mu.RLock()
+			curApp := s.apps[app.Code]
+			appTier := "P1"
+			if curApp != nil && curApp.Tier != "" {
+				appTier = curApp.Tier
+			}
+			targetEnv := "prod"
+			for _, candidate := range stepsSnapshot {
+				if candidate.Type == dag.StepTypeK8sDeploy && slices.Contains(candidate.DependsOn, st.Key) {
+					if e := strings.TrimSpace(candidate.Config["env"]); e != "" {
+						targetEnv = e
+						break
+					}
+				}
+			}
+			var artID int64
+			if run.Artifact != nil {
+				artID = run.Artifact.ID
+			}
+			reqUsername := s.resolveUsernameLocked(actorRaw)
+			if reqUsername == "" {
+				reqUsername = s.resolveUsernameLocked(initiator)
+			}
+			s.mu.RUnlock()
+
+			wfTriggerCtx := map[string]any{
+				"app_code":    app.Code,
+				"env":         targetEnv,
+				"tier":        appTier,
+				"image":       fullImage,
+				"artifact_id": artID,
+				"run_id":      runID,
+				"step_key":    st.Key,
+				"requester":   reqUsername,
+				"reason":      fmt.Sprintf("流水线 Run #%d 到达审批节点 %s", runNum, st.Name),
+				"title":       fmt.Sprintf("服务发布审批 · %s (%s) Run #%d", app.Name, targetEnv, runNum),
+			}
+			if _, wfErr := s.maybeStartAppReleaseWorkflow(context.Background(), wfTriggerCtx, reqUsername); wfErr != nil {
+				log.Printf("[itsm-workflow] auto-trigger app_release failed for run %d/%s: %v", runID, st.Key, wfErr)
+			}
+
 			s.dispatchNotificationsAsync(notify.EventApprovalRequired, notify.Message{
 				EventType:   notify.EventApprovalRequired,
 				Title:       fmt.Sprintf("【待审批】%s 生产发布等待放行", app.Name),
