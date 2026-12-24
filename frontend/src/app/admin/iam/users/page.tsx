@@ -1,5 +1,6 @@
 "use client";
 
+import { permissionSources } from "@/lib/iam";
 import { useState } from "react";
 import GovernancePanel from "@/components/GovernancePanel";
 import { useGovernance } from "@/components/UserContext";
@@ -131,7 +132,7 @@ function Users({ data, error, reload }: { data?: { users: IAMUser[] }; error?: s
 }
 
 function EffectivePermissions({ user, onClose }: { user: IAMUser; onClose: () => void }) {
-  type Entry = { code: string; resource: string; nonprod: string; prod: string; bindings: IAMBinding[] };
+  type Entry = { code: string; resource: string; nonprod: string; prod: string; bindings: IAMBinding[]; inherited_from?: string | string[] };
   type Scope = { scope_type: string; scope_ref: string; permissions: Entry[] };
   const state = useWorkspaceData<{ scopes?: Scope[]; effective_permissions?: Scope[] }>(
     `iam/users/${encodeURIComponent(user.username)}/effective-permissions`);
@@ -146,6 +147,8 @@ function EffectivePermissions({ user, onClose }: { user: IAMUser; onClose: () =>
           <h3 className="text-sky-300">{resource}</h3>
           {entries.map(entry => <div key={entry.code} className="py-2">
             <code>{entry.code}</code><p>非生产 {entry.nonprod} · 生产 {entry.prod}</p>
+            <div className="my-1 flex flex-wrap gap-1">{permissionSources(entry.bindings, entry.inherited_from).map(source =>
+              <span key={source} className="rounded-full border border-sky-500/30 px-2 py-0.5 text-xs text-sky-300">{source}</span>)}</div>
             <p className="text-xs text-slate-400">{entry.bindings?.map(binding => `${binding.role_id}（${binding.subject_type}/${binding.subject_id}）`).join("、")}</p>
           </div>)}
         </div>)}

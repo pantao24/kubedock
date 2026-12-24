@@ -1,5 +1,6 @@
 "use client";
 
+import { MyTokensModal } from "./iam/TokenManager";
 import ChangePasswordModal from "./ChangePasswordModal";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -21,6 +22,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setGovernanceOpen(localStorage.getItem("kubedock-governance-open") === "true");
   }, []);
+  const [tokensOpen, setTokensOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -189,12 +191,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="truncate">
                   {currentUser.display_name}（{getRoleMeta(currentUser.role, roles).label}）
                 </span>
-                <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={() => setPasswordOpen(true)}>修改密码</button>
+
                 <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={logout}>
                   退出
                 </button>
               </div>
             )}
+            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-sky-300">
+              {!demoAuthEnabled && <button type="button" className="hover:underline" onClick={() => setPasswordOpen(true)}>修改密码</button>}
+              <button type="button" className="hover:underline" onClick={() => { setMobileOpen(false); setTokensOpen(true); }}>我的 API Token</button>
+            </div>
           </div>
         )}
 
@@ -230,6 +236,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen bg-[#090d16] text-slate-100">
+      {tokensOpen && <MyTokensModal onClose={() => setTokensOpen(false)} />}
       {/* Desktop Sidebar */}
       <aside className={`sticky top-0 hidden h-screen shrink-0 lg:block ${compact ? "w-[60px]" : "w-[232px]"}`}>
         {sidebarContent(compact)}

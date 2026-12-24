@@ -153,3 +153,35 @@ test("ticket filters preserve selected scope and URL-encode search", () => {
   assert.equal(matchesSearch(" PROD ", undefined, "生产 Prod"), true);
   assert.equal(matchesSearch("dev", "prod"), false);
 });
+
+import { groupSourceLabel, permissionSources, tokenStatus } from "../src/lib/iam.ts";
+
+test("IAM administration links include groups and tokens in order", () => {
+  assert.deepEqual(administration[0].items.map(item => item.href), [
+    "/admin/iam/users", "/admin/iam/groups", "/admin/iam/tokens", "/admin/iam/sources",
+    "/admin/iam/roles", "/admin/iam/permissions", "/admin/iam/bindings",
+  ]);
+});
+
+test("group source labels handle directory and legacy sources", () => {
+  assert.deepEqual(["local", "ldap", "oa_sync", "oidc", "partner", ""].map(groupSourceLabel),
+    ["本地", "LDAP", "OA", "OIDC", "partner", "本地"]);
+});
+
+test("token status checks expiry boundaries and gives revocation precedence", () => {
+  const now = Date.parse("2026-12-24T00:00:00Z");
+  assert.equal(tokenStatus({ expires_at: "2026-12-25T00:00:00Z" }, now), "有效");
+  assert.equal(tokenStatus({ expires_at: "2026-12-24T00:00:00Z" }, now), "已过期");
+  assert.equal(tokenStatus({ expires_at: "2026-12-23T00:00:00Z", revoked_at: "2026-12-23T00:00:00Z" }, now), "已吊销");
+});
+
+test("permission badges map nested and entry-level inheritance and deduplicate", () => {
+  assert.deepEqual(permissionSources([
+    { subject_type: "user", inherited_from: "direct" },
+    { subject_type: "group", subject_id: "2", inherited_from: "group:ops" },
+    { subject_type: "team", subject_id: "platform" },
+  ]), ["直绑", "继承自组: ops", "继承自团队: platform"]);
+  assert.deepEqual(permissionSources([], ["group:ops", "team:platform", "group:ops"]),
+    ["继承自组: ops", "继承自团队: platform"]);
+  assert.deepEqual(permissionSources([]), ["直绑"]);
+});
