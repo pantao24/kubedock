@@ -13,7 +13,10 @@ import InspectorSecretPanel from "@/components/cluster/inspector/InspectorSecret
 import InspectorServicePanel from "@/components/cluster/inspector/InspectorServicePanel";
 import InspectorTerminalPanel from "@/components/cluster/inspector/InspectorTerminalPanel";
 import InspectorYamlPanel from "@/components/cluster/inspector/InspectorYamlPanel";
-import { apiFetch } from "@/lib/api";
+import ProductionApproval, { useToast } from "./ProductionApproval";
+import { deploymentApproval } from "./cluster/inspector/deploymentApproval";
+import type { ProductionChangeInput } from "@/lib/types";
+import { apiFetch, requiresApproval } from "@/lib/api";
 import { canApplyKind, getActionDecision, hasGlobalPermission, systemNamespaces } from "@/lib/clusterPermissions";
 import {
   API_BASE,
@@ -93,6 +96,9 @@ export default function ClusterInspectorDrawer({
   const [eventsLoading, setEventsLoading] = useState(false);
 
   // YAML viewer + online editor
+  const [approval, setApproval] = useState<ProductionChangeInput>();
+  const { toast, notify } = useToast();
+  const [originalYAML, setOriginalYAML] = useState("");
   const [yamlText, setYamlText] = useState("");
   const [yamlEditing, setYamlEditing] = useState(false);
   const [yamlSaving, setYamlSaving] = useState(false);
@@ -135,6 +141,8 @@ export default function ClusterInspectorDrawer({
     if (!target) return;
     setActiveTab(initialTab);
     setEvents([]);
+    setApproval(undefined);
+    setOriginalYAML("");
     setYamlText("");
     setYamlEditing(false);
     setCmEditing(false);
@@ -196,7 +204,7 @@ export default function ClusterInspectorDrawer({
   const canRead = allowed("resource:read");
   const canLogs = allowed("resource:logs");
   const runningPod = target?.kind === "Pod" && target.data.phase === "Running";
-  const canExec = runningPod && allowed("resource:exec");
+  const canExec = runningPod && getActionDecision(clusterPerms, namespace, "resource:exec").decision !== "deny";
   const supportsYAML = canRead && target !== null && target.kind !== "Node" && target.kind !== "Secret";
 
   const isProtected =
@@ -207,9 +215,14 @@ export default function ClusterInspectorDrawer({
         target.data.namespace === "default" &&
         target.data.name === "kubernetes"));
 
-  const canApply = !!target && !isProtected && canApplyKind(clusterPerms, namespace, target.kind);
+  const canApply = !!target && !isProtected && canApplyKind(clusterPerms, namespace, target.kind, true);
+  const deploymentApprovalKinds = target?.kind === "Deployment" && !isProtected
+    ? (["prod_edit_compute", "prod_edit_env"] as const).filter((kind) =>
+        getActionDecision(clusterPerms, namespace, kind === "prod_edit_compute" ? "resource:edit_compute" : "resource:edit_env").decision === "approve")
+    : [];
+  const canEditYAML = canApply || deploymentApprovalKinds.length > 0;
   const canRotate = allowed("resource:secret_rotate") && !isProtected;
-  const canEditConfig = allowed("resource:configmap_write") && !isProtected;
+  const canEditConfig = getActionDecision(clusterPerms, namespace, "resource:configmap_write").decision !== "deny" && !isProtected;
   const canDeleteResource =
     allowed("resource:delete") &&
     !isProtected &&
@@ -247,6 +260,7 @@ export default function ClusterInspectorDrawer({
         )}/${encodeURIComponent(target.data.name)}/yaml`
       );
       const data = await res.json().catch(() => ({}));
+      setOriginalYAML(res.ok ? data.yaml || "" : "");
       setYamlText(res.ok ? data.yaml || "" : `# 加载 YAML 失败：${data.error || "未知错误"}`);
     } finally {
       setYamlLoading(false);
@@ -449,6 +463,18 @@ export default function ClusterInspectorDrawer({
     setTimeout(() => setCopiedKey(null), 1600);
   };
 
+  const requestDeploymentApproval = (kind: "prod_edit_compute" | "prod_edit_env") => {
+    if (target.kind !== "Deployment") return;
+    setDrawerErr("");
+    try {
+      setApproval(deploymentApproval(originalYAML, yamlText, {
+        cluster_id: Number(clusterId), namespace: target.data.namespace, resource_name: target.data.name,
+      }, kind));
+    } catch (error) {
+      setDrawerErr(error instanceof Error ? error.message : "无法读取变更内容");
+    }
+  };
+
   const handleSaveYAML = async () => {
     if (!canApply || target.kind === "Node" || target.kind === "Pod") return;
     setYamlSaving(true);
@@ -461,6 +487,13 @@ export default function ClusterInspectorDrawer({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (target.kind === "Deployment") {
+          for (const kind of ["prod_edit_compute", "prod_edit_env"] as const) {
+            if (!requiresApproval(res, data, kind)) continue;
+            requestDeploymentApproval(kind);
+            return;
+          }
+        }
         setDrawerErr(data.error || "保存 YAML 失败");
         return;
       }
@@ -493,6 +526,10 @@ export default function ClusterInspectorDrawer({
       );
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (requiresApproval(res, body, "prod_configmap_write")) {
+          setApproval({ kind: "prod_configmap_write", cluster_id: Number(clusterId), namespace: target.data.namespace, resource_name: target.data.name, data });
+          return;
+        }
         setDrawerErr(body.error || "更新 ConfigMap 失败");
         return;
       }
@@ -741,10 +778,19 @@ export default function ClusterInspectorDrawer({
             />
           )}
 
+          {toast}
+          {approval && <ProductionApproval input={approval} onClose={() => setApproval(undefined)} onSubmitted={(id) => {
+            if (approval.kind === "prod_configmap_write") setCmEditing(false);
+            else setYamlEditing(false);
+            setApproval(undefined);
+            notify(id);
+          }} />}
+
           {/* DEPLOYMENT OVERVIEW */}
           {activeTab === "overview" && target.kind === "Deployment" && (
             <InspectorDeploymentPanel
               target={target}
+              onEditConfig={canEditYAML ? () => setActiveTab("yaml") : undefined}
             />
           )}
 
@@ -863,6 +909,9 @@ export default function ClusterInspectorDrawer({
             <InspectorYamlPanel
               yamlEditing={yamlEditing}
               canApply={canApply}
+              canEdit={canEditYAML}
+              approvalKinds={deploymentApprovalKinds}
+              onRequestApproval={requestDeploymentApproval}
               target={target}
               setYamlEditing={setYamlEditing}
               loadYAML={loadYAML}

@@ -60,11 +60,14 @@ const yamlRequirements: Record<string, string[]> = {
   pvc: ["pvc_create"],
   persistentvolumeclaim: ["pvc_create"],
 };
-export function canApplyKind(perms: Summary, namespace: string, kind: string) {
+export function canApplyKind(perms: Summary, namespace: string, kind: string, allowApproval = false) {
   return (
     getActionDecision(perms, namespace, "cluster:yaml_apply").decision === "allow" &&
     !!yamlRequirements[kind.toLowerCase()]?.every(
-      (code) => getActionDecision(perms, namespace, "resource:" + code).decision === "allow",
+      (code) => {
+        const result = getActionDecision(perms, namespace, "resource:" + code).decision;
+        return result === "allow" || allowApproval && result === "approve" && ["edit_compute", "edit_env"].includes(code);
+      },
     )
   );
 }

@@ -65,3 +65,39 @@ func TestMetricsFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkloadStatusPodMetrics(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		t.Run(fmt.Sprintf("available=%t", available), func(t *testing.T) {
+			d := metricsTestDeployer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/apis/apps/v1/namespaces/all/deployments":
+					fmt.Fprint(w, `{"kind":"DeploymentList","apiVersion":"apps/v1","items":[]}`)
+				case "/api/v1/namespaces/all/pods":
+					fmt.Fprint(w, `{"kind":"PodList","apiVersion":"v1","items":[{"metadata":{"name":"pod","namespace":"all"}},{"metadata":{"name":"missing","namespace":"all"}}]}`)
+				case metricsAPI + "/namespaces/all/pods":
+					if !available {
+						http.NotFound(w, r)
+						return
+					}
+					fmt.Fprint(w, `{"items":[{"metadata":{"name":"pod","namespace":"all"},"containers":[{"usage":{"cpu":"40m","memory":"127Mi"}},{"usage":{"cpu":"2m","memory":"1Mi"}}]}]}`)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			result, err := d.GetWorkloadStatus(t.Context(), "all", "demo")
+			if err != nil || len(result.Pods) != 2 {
+				t.Fatalf("workload status: %+v, %v", result, err)
+			}
+			missing, pod := result.Pods[0], result.Pods[1]
+			if missing.CPUUsageMillis != 0 || missing.MemoryUsageBytes != 0 {
+				t.Fatalf("unexpected missing Pod usage: %+v", missing)
+			}
+			if available && (pod.CPUUsageMillis != 42 || pod.MemoryUsageBytes != 128<<20) ||
+				!available && (pod.CPUUsageMillis != 0 || pod.MemoryUsageBytes != 0) {
+				t.Fatalf("unexpected Pod usage: %+v", pod)
+			}
+		})
+	}
+}

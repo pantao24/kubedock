@@ -17,6 +17,9 @@ import React from "react";
 interface Props {
   yamlEditing: boolean;
   canApply: boolean;
+  canEdit: boolean;
+  approvalKinds: readonly ("prod_edit_compute" | "prod_edit_env")[];
+  onRequestApproval: (kind: "prod_edit_compute" | "prod_edit_env") => void;
   target: { kind: "Deployment"; data: ClusterDeploymentInfo; } | { kind: "Pod"; data: ClusterPodInfo; } | { kind: "Service"; data: ClusterServiceInfo; } | { kind: "Ingress"; data: ClusterIngressInfo; } | { kind: "ConfigMap"; data: ClusterConfigMapInfo; } | { kind: "PersistentVolumeClaim"; data: ClusterPVCInfo; };
   setYamlEditing: React.Dispatch<React.SetStateAction<boolean>>;
   loadYAML: () => Promise<void>;
@@ -32,6 +35,9 @@ interface Props {
 export default function InspectorYamlPanel({
   yamlEditing,
   canApply,
+  canEdit,
+  approvalKinds,
+  onRequestApproval,
   target,
   setYamlEditing,
   loadYAML,
@@ -48,11 +54,11 @@ export default function InspectorYamlPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-slate-400">
           {yamlEditing
-            ? "编辑模式：修改后点击「保存并 Apply」立即生效"
+            ? "编辑容器配置后保存或提交审批"
             : "已自动剔除 managedFields 冗余元数据"}
         </span>
         <div className="flex items-center gap-1.5">
-          {canApply && target.kind !== "Pod" && (
+          {canEdit && target.kind !== "Pod" && (
             yamlEditing ? (
               <>
                 <button
@@ -65,7 +71,12 @@ export default function InspectorYamlPanel({
                 >
                   取消
                 </button>
-                <button
+                {approvalKinds.map((kind) => (
+                  <button key={kind} type="button" disabled={yamlSaving} onClick={() => onRequestApproval(kind)} className="rounded-lg border border-sky-500/40 px-3 py-1 text-xs text-sky-300">
+                    {kind === "prod_edit_compute" ? "申请配额变更" : "申请环境变量变更"}
+                  </button>
+                ))}
+                {canApply && <button
                   type="button"
                   disabled={yamlSaving}
                   onClick={handleSaveYAML}
@@ -73,7 +84,7 @@ export default function InspectorYamlPanel({
                 >
                   <Save className="h-3.5 w-3.5" />
                   {yamlSaving ? "Apply 中..." : "保存并 Apply"}
-                </button>
+                </button>}
               </>
             ) : (
               <button
@@ -106,7 +117,7 @@ export default function InspectorYamlPanel({
         </div>
       </div>
 
-      {canApply && yamlEditing ? (
+      {canEdit && yamlEditing ? (
         <textarea
           value={yamlText}
           onChange={(e) => setYamlText(e.target.value)}

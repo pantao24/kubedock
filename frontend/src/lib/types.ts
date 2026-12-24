@@ -384,7 +384,26 @@ export type VoteInput = { decision: "approve" | "reject"; comment: string };
 export type ChangeVote = VoteInput & { voter_id: number; username: string; created_at: string };
 export type ChangeStatus =
   "pending" | "executing" | "rejected" | "blocked_freeze" | "stale" | "succeeded" | "failed";
-export type ChangeRequest = Required<ScaleInput> & {
+export type ComputeChange = Partial<Record<"cpu_request" | "cpu_limit" | "memory_request" | "memory_limit", string>>;
+export type ProductionChangeInput = ComputeChange & {
+  kind: Exclude<ChangeKind, "prod_scale">;
+  cluster_id: number;
+  namespace: string;
+  resource_name: string;
+  container?: string;
+  env_vars?: { name: string; value?: string; valueFrom?: Record<string, unknown> }[];
+  data?: Record<string, string>;
+};
+export type ChangeKind = "prod_scale" | "prod_exec" | "prod_edit_compute" | "prod_edit_env" | "prod_configmap_write";
+export type ChangeRequest = Omit<Required<ScaleInput>, "kind" | "resource_kind" | "target_replicas"> & ComputeChange & {
+  kind: ChangeKind;
+  resource_kind: "Deployment" | "Pod" | "ConfigMap";
+  target_replicas?: number;
+  container?: string;
+  exec_until?: string;
+  env_vars?: { name: string }[] | null;
+  config_keys?: string[];
+  write_base?: { compute?: ComputeChange; keys?: string[] };
   id: number;
   status: ChangeStatus;
   message: string;
@@ -572,6 +591,9 @@ export interface RegistryTagInfo {
 }
 
 export interface PodSummary {
+  cpu_usage_millis?: number;
+  memory_usage_bytes?: number;
+
   name: string;
   phase: string;
   ready: boolean;
@@ -653,6 +675,9 @@ export interface NamespaceUsage {
 }
 
 export interface ClusterMetricPoint {
+  cpu_usage_pct?: number;
+  memory_usage_pct?: number;
+  metrics_available?: boolean;
   timestamp: string;
   label: string;
   cpu_request_pct: number;
@@ -669,6 +694,13 @@ export interface ClusterMetricPoint {
 }
 
 export interface ClusterOverview {
+  cpu_usage_millis?: number;
+  memory_usage_bytes?: number;
+  cpu_usage_pct?: number;
+  memory_usage_pct?: number;
+  metrics_available?: boolean;
+  metrics_source?: string;
+  metrics_note?: string;
   k8s_version: string;
   node_count: number;
   ready_node_count: number;
@@ -704,6 +736,11 @@ export interface ClusterOverview {
 }
 
 export interface ClusterNodeInfo {
+  cpu_usage_millis?: number;
+  memory_usage_bytes?: number;
+  cpu_usage_pct?: number;
+  memory_usage_pct?: number;
+
   name: string;
   status: string;
   unschedulable: boolean;
@@ -810,6 +847,9 @@ export interface ClusterPVCInfo {
 }
 
 export interface ClusterPodInfo {
+  cpu_usage_millis?: number;
+  memory_usage_bytes?: number;
+
   namespace: string;
   name: string;
   phase: string;

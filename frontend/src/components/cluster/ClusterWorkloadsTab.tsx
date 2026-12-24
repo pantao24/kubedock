@@ -1,4 +1,5 @@
 import type { WorkloadSubTab } from "./tabs";
+import { formatPodUsage } from "@/components/cluster/format";
 import { formatAge, formatBytes, formatCores } from "./format";
 import type { InspectedTarget } from "@/components/ClusterInspectorDrawer";
 import { ScaleButton } from "@/components/DeploymentScale";
@@ -433,7 +434,7 @@ export default function ClusterWorkloadsTab({
                             <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                               {p.namespace}
                             </span>
-                            <span className="font-mono font-medium text-white">{p.name}</span>
+                            <span className="font-mono font-medium text-white">{p.name}</span> <span className="font-mono text-slate-400" title="实时 CPU / 内存">{formatPodUsage(p)}</span>
                           </div>
                           {!healthy && p.diagnosis && (
                             <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
@@ -486,7 +487,7 @@ export default function ClusterWorkloadsTab({
                                 日志
                               </button>
                             )}
-                            {decision(p.namespace, "resource:exec").decision === "allow" && p.phase === "Running" && (
+                            {decision(p.namespace, "resource:exec").decision !== "deny" && p.phase === "Running" && (
                                 <button
                                   type="button"
                                   onClick={() =>

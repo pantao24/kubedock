@@ -2,12 +2,16 @@ import { formatAge } from "../format";
 import { ClusterDeploymentInfo } from "@/lib/types";
 
 interface Props {
+  onEditConfig?: () => void;
   target: { kind: "Deployment"; data: ClusterDeploymentInfo; };
 }
 
-export default function InspectorDeploymentPanel({ target }: Props) {
+export default function InspectorDeploymentPanel({ target, onEditConfig }: Props) {
   return (
     <div className="space-y-4">
+      {onEditConfig && <button type="button" onClick={onEditConfig} className="rounded-lg border border-slate-700 px-3 py-2 text-sky-300">
+        编辑容器配额与环境变量
+      </button>}
       <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
         <div>
           <div className="text-[10px] text-slate-500">副本健康</div>

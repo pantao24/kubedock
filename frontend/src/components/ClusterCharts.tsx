@@ -76,6 +76,8 @@ export default function ClusterCharts({
   onJumpWorkloads,
   onJumpStorage,
 }: ClusterChartsProps) {
+  const [preferRequests, setPreferRequests] = useState(false);
+  const usageView = overview.metrics_available === true && !preferRequests;
   const [nsMetric, setNsMetric] = useState<"cpu" | "memory" | "pods">("cpu");
 
   // 1. CPU Multi-Segment Donut (Request / Limit Headroom / Free)
@@ -86,7 +88,10 @@ export default function ClusterCharts({
   const cpuReqPct = pct1(cpuReq, cpuAlloc);
   const cpuLimPct = pct1(overview.cpu_limit_millis, cpuAlloc);
 
-  const cpuPie = [
+  const cpuPie = usageView ? [
+    { name: "实时用量", value: (overview.cpu_usage_millis ?? 0), raw: formatCores((overview.cpu_usage_millis ?? 0)), color: "#2563eb" },
+    { name: "剩余容量", value: Math.max(0, overview.cpu_capacity_millis - (overview.cpu_usage_millis ?? 0)), raw: formatCores(Math.max(0, overview.cpu_capacity_millis - (overview.cpu_usage_millis ?? 0))), color: "var(--kd-border-strong)" },
+  ] : [
     { name: "已申请 (Request)", value: cpuReq || 0.001, raw: formatCores(cpuReq), color: "#2563eb" },
     { name: "上限预留 (Limit)", value: cpuLimExtra, raw: formatCores(overview.cpu_limit_millis), color: "#60a5fa" },
     { name: "空闲可分配", value: cpuFree, raw: formatCores(Math.max(0, cpuAlloc - cpuReq)), color: "var(--kd-border-strong)" },
@@ -100,7 +105,10 @@ export default function ClusterCharts({
   const memReqPct = pct1(memReq, memAlloc);
   const memLimPct = pct1(overview.memory_limit_bytes, memAlloc);
 
-  const memPie = [
+  const memPie = usageView ? [
+    { name: "实时用量", value: (overview.memory_usage_bytes ?? 0), raw: formatBytes((overview.memory_usage_bytes ?? 0)), color: "#0ea5e9" },
+    { name: "剩余容量", value: Math.max(0, overview.memory_capacity_bytes - (overview.memory_usage_bytes ?? 0)), raw: formatBytes(Math.max(0, overview.memory_capacity_bytes - (overview.memory_usage_bytes ?? 0))), color: "var(--kd-border-strong)" },
+  ] : [
     { name: "已申请 (Request)", value: memReq || 1, raw: formatBytes(memReq), color: "#0ea5e9" },
     { name: "上限预留 (Limit)", value: memLimExtra, raw: formatBytes(overview.memory_limit_bytes), color: "#38bdf8" },
     { name: "空闲可分配", value: memFree, raw: formatBytes(Math.max(0, memAlloc - memReq)), color: "var(--kd-border-strong)" },
@@ -120,20 +128,16 @@ export default function ClusterCharts({
   const podCap = overview.pod_capacity_total || 110;
   const podCapPct = pct1(overview.pod_total, podCap);
 
-  // 4. Live Telemetry Area Series (never fabricates fake spikes; uses real samples or flat baseline if only 1 sample)
+  // Display the current reading until the first historical sample is available.
   const trendData = useMemo(() => {
-    if (history.length >= 2) return history;
-    if (history.length === 1) {
-      const p = history[0];
-      return [
-        { ...p, label: "基线" },
-        p,
-      ];
-    }
+    if (history.length) return history;
     return [
       {
         timestamp: overview.checked_at,
         label: "当前",
+        metrics_available: overview.metrics_available,
+        cpu_usage_pct: overview.cpu_usage_pct,
+        memory_usage_pct: overview.memory_usage_pct,
         cpu_request_pct: cpuReqPct,
         cpu_limit_pct: cpuLimPct,
         memory_request_pct: memReqPct,
@@ -236,6 +240,18 @@ export default function ClusterCharts({
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <span className="rounded-md bg-sky-500/10 px-2 py-1 text-sky-300">
+          {usageView ? overview.metrics_source || "metrics-server" : "资源请求"}
+        </span>
+        {overview.metrics_available && (
+          <div aria-label="资源视图" className="flex gap-2">
+            <button type="button" aria-pressed={usageView} onClick={() => setPreferRequests(false)} className="rounded-md border border-slate-700 px-2 py-1 aria-pressed:bg-sky-600 aria-pressed:text-white">实时负载 Usage</button>
+            <button type="button" aria-pressed={!usageView} onClick={() => setPreferRequests(true)} className="rounded-md border border-slate-700 px-2 py-1 aria-pressed:bg-sky-600 aria-pressed:text-white">配额分配 Request</button>
+          </div>
+        )}
+        {!overview.metrics_available && <p className="text-slate-400">{overview.metrics_note || "实时指标不可用，当前显示配额分配率"}</p>}
+      </div>
       {/* Row 1: Lens-style 3-Ring Cluster Resource Donuts */}
       <div className="grid gap-4 lg:grid-cols-3">
         {/* CPU Donut */}
@@ -278,21 +294,22 @@ export default function ClusterCharts({
               </ResponsiveContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
                 <span className="kd-num font-mono text-base font-semibold text-white">
-                  {cpuReqPct}%
+                  {usageView ? (overview.cpu_usage_pct ?? 0).toFixed(1) : cpuReqPct}%
                 </span>
-                <span className="text-[10px] text-slate-400">已申请</span>
+                <span className="text-[10px] text-slate-400">{usageView ? "实时用量" : "已申请"}</span>
               </div>
             </div>
             <div className="min-w-0 flex-1 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-slate-400">
                   <span className="h-2 w-2 rounded-full bg-[#2563eb]" />
-                  Request
+                  {usageView ? "Usage" : "Request"}
                 </span>
                 <span className="kd-num font-mono font-medium text-white">
-                  {formatCores(cpuReq)}
+                  {formatCores(usageView ? (overview.cpu_usage_millis ?? 0) : cpuReq)}
                 </span>
               </div>
+              {!usageView && (
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-400">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-[#60a5fa]" />
@@ -302,10 +319,11 @@ export default function ClusterCharts({
                   {formatCores(overview.cpu_limit_millis)} ({cpuLimPct}%)
                 </span>
               </div>
+              )}
               <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-1.5">
-                <span className="text-slate-400">集群可分配</span>
+                <span className="text-slate-400">{usageView ? "集群总容量" : "集群可分配"}</span>
                 <span className="kd-num font-mono text-slate-300">
-                  {formatCores(overview.cpu_allocatable_millis)}
+                  {formatCores(usageView ? overview.cpu_capacity_millis : overview.cpu_allocatable_millis)}
                 </span>
               </div>
             </div>
@@ -352,21 +370,22 @@ export default function ClusterCharts({
               </ResponsiveContainer>
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
                 <span className="kd-num font-mono text-base font-semibold text-white">
-                  {memReqPct}%
+                  {usageView ? (overview.memory_usage_pct ?? 0).toFixed(1) : memReqPct}%
                 </span>
-                <span className="text-[10px] text-slate-400">已申请</span>
+                <span className="text-[10px] text-slate-400">{usageView ? "实时用量" : "已申请"}</span>
               </div>
             </div>
             <div className="min-w-0 flex-1 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-slate-400">
                   <span className="h-2 w-2 rounded-full bg-[#0ea5e9]" />
-                  Request
+                  {usageView ? "Usage" : "Request"}
                 </span>
                 <span className="kd-num font-mono font-medium text-white">
-                  {formatBytes(memReq)}
+                  {formatBytes(usageView ? (overview.memory_usage_bytes ?? 0) : memReq)}
                 </span>
               </div>
+              {!usageView && (
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-400">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-[#38bdf8]" />
@@ -376,10 +395,11 @@ export default function ClusterCharts({
                   {formatBytes(overview.memory_limit_bytes)} ({memLimPct}%)
                 </span>
               </div>
+              )}
               <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-1.5">
-                <span className="text-slate-400">集群可分配</span>
+                <span className="text-slate-400">{usageView ? "集群总容量" : "集群可分配"}</span>
                 <span className="kd-num font-mono text-slate-300">
-                  {formatBytes(overview.memory_allocatable_bytes)}
+                  {formatBytes(usageView ? overview.memory_capacity_bytes : overview.memory_allocatable_bytes)}
                 </span>
               </div>
             </div>
@@ -498,7 +518,7 @@ export default function ClusterCharts({
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                实线为 CPU 申请率，虚线为内存申请率，点线为 Pod 槽位占比（已采集 {history.length} 个真实快照）
+                {usageView ? "实线为 CPU 使用率，虚线为内存使用率" : "实线为 CPU 申请率，虚线为内存申请率"}，点线为 Pod 槽位占比（已采集 {history.length} 个真实快照）
               </p>
             </div>
             <button
@@ -541,7 +561,7 @@ export default function ClusterCharts({
                   tickLine={false}
                 />
                 <YAxis
-                  domain={[0, (maxVal: number) => Math.max(25, Math.min(100, Math.ceil(maxVal / 10) * 10 + 10))]}
+                  domain={[0, (maxVal: number) => Math.max(25, Math.ceil(maxVal / 10) * 10 + 10)]}
                   tick={{ fontSize: 10, fill: "var(--kd-fg-muted)" }}
                   axisLine={false}
                   tickLine={false}
@@ -553,8 +573,9 @@ export default function ClusterCharts({
                 />
                 <Area
                   type="monotone"
-                  dataKey="cpu_request_pct"
-                  name="CPU 申请率"
+                  dataKey={(point: ClusterMetricPoint) => usageView ? (point.metrics_available ? point.cpu_usage_pct ?? null : null) : point.cpu_request_pct}
+                  name={usageView ? "CPU 使用率" : "CPU 申请率"}
+                  dot={trendData.length <= 2}
                   stroke="#2563eb"
                   strokeWidth={2}
                   fill="url(#kdCpuGrad)"
@@ -591,10 +612,10 @@ export default function ClusterCharts({
             <div>
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
                 <Server className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                命名空间资源排行 (Top 6)
+                命名空间资源申请排行 (Top 6)
               </div>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                点击任意柱条可直达该命名空间的工作负载
+                CPU 和内存按申请量排序，Pod 按数量排序
               </p>
             </div>
             <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/70 p-0.5 text-[11px]">
@@ -623,7 +644,7 @@ export default function ClusterCharts({
 
           {nsBarData.length === 0 ? (
             <div className="flex h-52 items-center justify-center text-xs text-slate-500">
-              暂无命名空间资源占用数据
+              暂无命名空间配额数据
             </div>
           ) : (
             <div className="h-52 w-full">
@@ -651,7 +672,7 @@ export default function ClusterCharts({
                   />
                   <Tooltip
                     contentStyle={TOOLTIP_STYLE}
-                    formatter={(_v, _n, item) => [item?.payload?.display ?? "", "占用"]}
+                    formatter={(_v, _n, item) => [item?.payload?.display ?? "", nsMetric === "pods" ? "Pods" : "Request"]}
                   />
                   <Bar
                     dataKey="value"

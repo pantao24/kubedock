@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPodUsage } from "@/components/cluster/format";
 import ExecutionModeBadge from "@/components/ExecutionModeBadge";
 
 import { apiFetch, rollbackRelease } from "@/lib/api";
@@ -775,7 +776,7 @@ export default function AppWorkbenchPage() {
                           {pod.phase}
                         </span>
                         <span className="text-[11px] text-slate-500">
-                          重启 {pod.restarts} · 节点 {pod.node_name || "-"}
+                          重启 {pod.restarts} · 节点 {pod.node_name || "-"} · 实时 CPU / 内存 {formatPodUsage(pod)}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-400">

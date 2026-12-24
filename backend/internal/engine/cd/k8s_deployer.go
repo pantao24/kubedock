@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -36,16 +37,18 @@ var _ Deployer = (*K8sDeployer)(nil)
 
 // PodSummary represents a live Pod's status enriched with plain-Chinese diagnostics.
 type PodSummary struct {
-	Name       string    `json:"name"`
-	Phase      string    `json:"phase"`
-	Ready      bool      `json:"ready"`
-	Restarts   int32     `json:"restarts"`
-	Image      string    `json:"image"`
-	NodeName   string    `json:"node_name"`
-	Reason     string    `json:"reason"`
-	Diagnosis  string    `json:"diagnosis"`
-	Suggestion string    `json:"suggestion"`
-	CreatedAt  time.Time `json:"created_at"`
+	CPUUsageMillis   int64     `json:"cpu_usage_millis"`
+	MemoryUsageBytes int64     `json:"memory_usage_bytes"`
+	Name             string    `json:"name"`
+	Phase            string    `json:"phase"`
+	Ready            bool      `json:"ready"`
+	Restarts         int32     `json:"restarts"`
+	Image            string    `json:"image"`
+	NodeName         string    `json:"node_name"`
+	Reason           string    `json:"reason"`
+	Diagnosis        string    `json:"diagnosis"`
+	Suggestion       string    `json:"suggestion"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // WorkloadStatus aggregates live Deployment, Service, and Pod state for an application.
@@ -1214,6 +1217,16 @@ func (d *K8sDeployer) GetWorkloadStatus(ctx context.Context, namespace, appCode 
 		}
 		if status.CurrentImage == "" && ps.Image != "" {
 			status.CurrentImage = ps.Image
+		}
+	}
+
+	if len(status.Pods) > 0 {
+		podMetrics := d.podMetrics(ctx, ns)
+		for i := range status.Pods {
+			pod := &status.Pods[i]
+			current := podMetrics[types.NamespacedName{Namespace: ns, Name: pod.Name}]
+			pod.CPUUsageMillis = current.cpuMillis
+			pod.MemoryUsageBytes = current.memoryBytes
 		}
 	}
 

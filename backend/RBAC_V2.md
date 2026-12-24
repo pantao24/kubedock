@@ -178,6 +178,6 @@ PostgreSQL 启动时自动应用 `000002_change_requests.up.sql`。事务行锁�
 
 计算配额使用 Kubernetes Quantity 字符串，空值删除对应 CPU 或内存配置。工单返回 `write_base.compute` 供前后对比。环境变量数组替换目标容器的显式变量列表。工单响应仅展示变量名称，值及来源均隐藏。ConfigMap 更新替换 `data`，并保留其他字段。工单返回 `write_base.keys` 和 `config_keys` 供前后对比，响应省略配置值。部署及配置映射写入以申请时的 UID 和版本为条件，失效需重新申请。
 
-终端审批通过后返回 `exec_until`。申请人在 30 分钟内可使用同一集群、命名空间、Pod 和容器申请一次性票据，且当前授权必须仍有效。Pod 重建后需要重新申请。审批阻断时 HTTP 403 返回 `error`、`code: "approval_required"`、`kind`、`policy` 和 `create_path`。
+终端审批通过后返回 `exec_until`。申请人在 30 分钟内可使用同一集群、命名空间、Pod 和容器申请一次性票据，且当前授权必须仍有效。Pod 重建后需要重新申请。签发 Web Exec 票据时，如依赖审批放行，票据响应同时返回 `exec_until`。审批阻断时 HTTP 403 返回 `approval_required: true`、`error`、`code: "approval_required"`、`kind`、`policy` 和 `create_path`。
 
 开启 `notify_enabled` 后，启用且订阅审批事件的渠道可收到待审批、批准、驳回和执行结果。事件分别为 `approval_required`、`approval_approved`、`approval_rejected`、`approval_execution_succeeded`、`approval_execution_failed`。订阅 `approval_required` 的渠道接收完整生命周期。严格模式下演示审批决定路由返回 HTTP 403。

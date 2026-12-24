@@ -102,13 +102,27 @@ func (d *K8sDeployer) EnrichPodMetrics(ctx context.Context, namespace string, po
 	if len(pods) == 0 {
 		return
 	}
+	ns := strings.TrimSpace(namespace)
+	if ns == "all" {
+		ns = ""
+	}
+	byPod := d.podMetrics(ctx, ns)
+	for i := range pods {
+		pod := &pods[i]
+		current := byPod[types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}]
+		pod.CPUUsageMillis = current.cpuMillis
+		pod.MemoryUsageBytes = current.memoryBytes
+	}
+}
+
+func (d *K8sDeployer) podMetrics(ctx context.Context, namespace string) map[types.NamespacedName]usage {
 	path := []string{"pods"}
-	if ns := strings.TrimSpace(namespace); ns != "" && ns != "all" {
-		path = []string{"namespaces", ns, "pods"}
+	if namespace != "" {
+		path = []string{"namespaces", namespace, "pods"}
 	}
 	items, err := d.listMetrics(ctx, path...)
 	if err != nil {
-		return
+		return nil
 	}
 	byPod := make(map[types.NamespacedName]usage, len(items))
 	for _, item := range items {
@@ -119,10 +133,5 @@ func (d *K8sDeployer) EnrichPodMetrics(ctx context.Context, namespace string, po
 		}
 		byPod[types.NamespacedName{Namespace: item.Namespace, Name: item.Name}] = usage{cpu.MilliValue(), memory.Value()}
 	}
-	for i := range pods {
-		pod := &pods[i]
-		current := byPod[types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}]
-		pod.CPUUsageMillis = current.cpuMillis
-		pod.MemoryUsageBytes = current.memoryBytes
-	}
+	return byPod
 }

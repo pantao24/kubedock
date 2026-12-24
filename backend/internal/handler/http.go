@@ -363,7 +363,7 @@ func (s *Server) handleTestCluster(w http.ResponseWriter, r *http.Request) {
 func writeClusterErr(w http.ResponseWriter, err error) {
 	var required *service.ApprovalRequiredError
 	if errors.As(err, &required) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"code": "approval_required", "error": required.Error(), "kind": required.Kind, "policy": required.Policy, "create_path": "/api/v1/change-requests"})
+		writeJSON(w, http.StatusForbidden, map[string]any{"approval_required": true, "code": "approval_required", "error": required.Error(), "kind": required.Kind, "policy": required.Policy, "create_path": "/api/v1/change-requests"})
 		return
 	}
 	if service.IsPermissionDeniedErr(err) {

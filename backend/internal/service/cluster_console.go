@@ -861,9 +861,10 @@ type ClusterExecTicket struct {
 
 // ClusterExecTicketResponse is returned to the frontend so it can open an authenticated WebSocket stream.
 type ClusterExecTicketResponse struct {
-	Ticket           string `json:"ticket"`
-	ExpiresInSeconds int    `json:"expires_in_seconds"`
-	WSPath           string `json:"ws_path"`
+	ExecUntil        *time.Time `json:"exec_until,omitempty"`
+	Ticket           string     `json:"ticket"`
+	ExpiresInSeconds int        `json:"expires_in_seconds"`
+	WSPath           string     `json:"ws_path"`
 }
 
 func isSystemNamespace(ns string) bool {
@@ -979,7 +980,12 @@ func (s *KubeDockService) IssueClusterPodExecTicket(id int64, namespace, podName
 	}
 	s.recordAuditLocked(actorName, actorRole, "cluster_pod_exec_ticket", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, ns, pod), "allowed", fmt.Sprintf("签发 30s 一次性容器终端票据（container=%s, shell=%s）", ctr, sh))
 
+	var execUntil *time.Time
+	if !approvalUntil.IsZero() {
+		execUntil = &approvalUntil
+	}
 	return &ClusterExecTicketResponse{
+		ExecUntil:        execUntil,
 		Ticket:           token,
 		ExpiresInSeconds: int(execTicketTTL.Seconds()),
 		WSPath:           fmt.Sprintf("/api/v1/clusters/%d/pods/%s/%s/exec/ws", id, ns, pod),

@@ -181,6 +181,9 @@ func TestWaveTwoExecApprovalWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if ticket.ExecUntil == nil || !ticket.ExecUntil.Equal(c.ExecUntil) {
+		t.Fatalf("expected approval expiry %v in ticket response, got %v", c.ExecUntil, ticket.ExecUntil)
+	}
 	if _, _, err = s.ConsumeClusterPodExecTicket(ticket.Ticket, q.ClusterID, q.Namespace, q.ResourceName); err != nil {
 		t.Fatal(err)
 	}

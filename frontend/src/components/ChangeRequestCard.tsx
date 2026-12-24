@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { CheckCircle2, Clock3, RefreshCw, SlidersHorizontal, XCircle } from "lucide-react";
 import { rbacRequest } from "@/lib/api";
-import type { ChangeRequest, ChangeStatus, VoteInput } from "@/lib/types";
+import type { ChangeRequest, ChangeStatus, VoteInput, ChangeKind, ComputeChange } from "@/lib/types";
 import { ReplicaDiff } from "./DeploymentScale";
 import { useGovernance } from "./UserContext";
 import { secondaryClass } from "./RbacDialog";
@@ -18,6 +18,40 @@ const labels: Record<ChangeStatus, string> = {
   stale: "Diff 已过期",
   failed: "执行失败",
 };
+export const changeKindLabels: Record<ChangeKind, string> = {
+  prod_scale: "线上扩缩容",
+  prod_exec: "生产终端放行",
+  prod_edit_compute: "生产容器配额",
+  prod_edit_env: "生产环境变量",
+  prod_configmap_write: "生产 ConfigMap",
+};
+
+const computeFields: [keyof ComputeChange, string][] = [
+  ["cpu_request", "CPU Request"], ["cpu_limit", "CPU Limit"],
+  ["memory_request", "内存 Request"], ["memory_limit", "内存 Limit"],
+];
+
+function ChangeDetails({ cr, now }: { cr: ChangeRequest; now: number }) {
+  const keys = cr.kind === "prod_edit_env" ? cr.env_vars?.map(({ name }) => name) : cr.config_keys;
+  switch (cr.kind) {
+    case "prod_scale":
+      return <ReplicaDiff before={cr.base_replicas} after={cr.target_replicas ?? cr.base_replicas} />;
+    case "prod_exec": {
+      const until = Date.parse(cr.exec_until ?? "");
+      return <p>{cr.status === "succeeded" && until > 0 && (until > now ? `已放行，有效至 ${formatTime(cr.exec_until!)}` : "放行已过期")}</p>;
+    }
+    case "prod_edit_compute":
+      return <dl className="space-y-1">{computeFields.map(([key, label]) => (
+        <div key={key} className="flex gap-2"><dt>{label}</dt><dd className="font-mono">{cr.write_base?.compute?.[key] || "-"} → {cr[key] || "-"}</dd></div>
+      ))}</dl>;
+    default:
+      return <div className="min-w-0 break-words space-y-1">
+        <p>原有键 · {cr.write_base?.keys?.join("、") || "-"}</p>
+        <p>提交后 · {keys?.join("、") || "-"}</p>
+      </div>;
+  }
+}
+
 const formatTime = (s: string) => new Date(s).toLocaleString("zh-CN", { hour12: false });
 
 export default function ChangeRequestCard({
@@ -47,7 +81,7 @@ export default function ChangeRequestCard({
   const canVote =
     pending && !expired && candidate && !selfBlocked && !voted && hasPermission("change:approve");
   const retry =
-    cr.status === "blocked_freeze" &&
+    (cr.status === "blocked_freeze" || cr.status === "failed") &&
     !expired &&
     (isApplicant || candidate || currentUser.role === "platform_admin");
   const status = expired && pending ? "已超时" : labels[cr.status];
@@ -89,7 +123,7 @@ export default function ChangeRequestCard({
       <header className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/10 px-2.5 py-1.5 font-semibold text-sky-300">
           <SlidersHorizontal size={14} />
-          线上扩缩容
+          {changeKindLabels[cr.kind]}
         </span>
         <h2 className="text-sm font-semibold text-white">
           #{cr.id} {cr.app_code}
@@ -106,7 +140,7 @@ export default function ChangeRequestCard({
             <Link href={`/clusters/${cr.cluster_id}`} className="font-medium text-sky-300 hover:underline">
               {cluster || "集群 #" + cr.cluster_id}
             </Link>{" "}
-            · {cr.namespace} · <code className="text-white">Deployment / {cr.resource_name}</code>
+            · {cr.namespace} · <code className="text-white">{cr.resource_kind} / {cr.resource_name}{cr.container && ` / ${cr.container}`}</code>
           </p>
           <p className="break-words leading-5">
             <span className="mr-2 text-slate-400">发起人</span>
@@ -116,7 +150,7 @@ export default function ChangeRequestCard({
             {cr.reason}
           </p>
         </div>
-        <ReplicaDiff before={cr.base_replicas} after={cr.target_replicas} />
+        <ChangeDetails cr={cr} now={now} />
       </div>
       <div className="space-y-2.5 rounded-xl border border-slate-800 bg-[#0d1425] px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -159,7 +193,7 @@ export default function ChangeRequestCard({
       )}
       {cr.status === "stale" && (
         <p className="text-amber-300">
-          审批期间线上副本、权限或配置已变动，工单已作废。请
+          审批期间目标资源、权限或配置已变动，工单已作废。请
           <Link className="underline" href={`/clusters/${cr.cluster_id}`}>
             返回集群页
           </Link>
@@ -206,7 +240,7 @@ export default function ChangeRequestCard({
       {retry && (
         <button disabled={busy} className={secondaryClass} onClick={() => decide("retry")}>
           <RefreshCw size={14} className={busy ? "animate-spin" : ""} />
-          {busy ? "执行中…" : "解封后重试执行"}
+          {busy ? "执行中…" : "重试执行"}
         </button>
       )}
       {error && (

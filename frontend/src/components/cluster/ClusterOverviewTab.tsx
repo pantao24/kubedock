@@ -1,5 +1,5 @@
 import type { TabId, WorkloadSubTab } from "./tabs";
-import { formatBytes, formatCores, pct } from "./format";
+import { formatBytes, formatCores, formatPodUsage, pct } from "./format";
 import ClusterCharts from "@/components/ClusterCharts";
 import type { InspectedTarget } from "@/components/ClusterInspectorDrawer";
 import { hasGlobalPermission } from "@/lib/clusterPermissions";
@@ -75,6 +75,7 @@ export default function ClusterOverviewTab({
                 <th className="px-4 py-2.5 font-medium">IP / 架构 / 版本</th>
                 <th className="px-4 py-2.5 font-medium">CPU 申请 / 可分配</th>
                 <th className="px-4 py-2.5 font-medium">内存 申请 / 可分配</th>
+                <th className="px-4 py-2.5 font-medium">实时 CPU / 内存</th>
                 <th className="px-4 py-2.5 font-medium">Pods</th>
                 <th className="px-4 py-2.5 text-right font-medium">调度控制</th>
               </tr>
@@ -146,6 +147,9 @@ export default function ClusterOverviewTab({
                         style={{ width: `${pct(n.memory_requested_bytes, n.memory_allocatable_bytes)}%` }}
                       />
                     </div>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-200">
+                    {formatPodUsage(n)}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-200">
                     {n.pod_count} / {n.pod_capacity || "—"}

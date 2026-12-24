@@ -27,3 +27,9 @@ export function pct(used: number, total: number): number {
   if (!total || total <= 0) return 0;
   return Math.min(100, Math.round((used / total) * 100));
 }
+
+export function formatPodUsage(pod: { cpu_usage_millis?: number; memory_usage_bytes?: number }) {
+  const cpu = pod.cpu_usage_millis ?? 0;
+  const memory = pod.memory_usage_bytes ?? 0;
+  return cpu || memory ? `${cpu}m / ${Math.round(memory / 1048576)}Mi` : "-";
+}
