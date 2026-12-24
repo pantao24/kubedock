@@ -154,7 +154,7 @@ func sensitiveDSNKey(key string) bool {
 	return false
 }
 
-// Migrate applies the self-contained 000002 governance and state schema idempotently.
+// Migrate applies the control-plane, governance and IAM schemas idempotently.
 func (s *PostgresStore) Migrate(ctx context.Context) error {
 	sqlBytes, err := migrationsFS.ReadFile(governanceStateMigrationPath)
 	if err != nil {
@@ -179,6 +179,16 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 	}
 	if _, err = tx.Exec(ctx, string(ddl)); err != nil {
 		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(564216006)"); err != nil {
+		return err
+	}
+	iamDDL, err := migrationsFS.ReadFile("migrations/000006_iam_unified.up.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, string(iamDDL)); err != nil {
+		return fmt.Errorf("apply IAM migration: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration %s: %w", governanceStateMigrationPath, err)

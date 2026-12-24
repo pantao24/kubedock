@@ -191,6 +191,7 @@ func (s *Server) routes() {
 	s.route("POST /api/v1/runs/{id}/steps/{stepKey}/approve", s.handleApproveStep)
 	s.route("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
 	s.route("POST /api/v1/releases/{id}/rollback", s.handleRollbackRelease)
+	s.registerIAMRoutes(s.mux)
 }
 
 func (s *Server) handleListDockerfileTemplates(w http.ResponseWriter, r *http.Request) {

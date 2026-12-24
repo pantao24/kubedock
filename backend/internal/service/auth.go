@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/kubedock/kubedock/internal/db"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -19,6 +22,8 @@ const SessionTTL = 8 * time.Hour
 
 type session struct {
 	memberID int64
+	username string
+	iamID    int64
 	expires  time.Time
 }
 
@@ -70,13 +75,33 @@ func (a *authState) sign(id string) string {
 }
 
 func (s *KubeDockService) Login(username, password string) (TeamMember, string, bool) {
-	if !s.auth.demo && (password == "" || len(password) > 72 || bcrypt.CompareHashAndPassword([]byte(s.auth.hashes[username]), []byte(password)) != nil) {
-		return TeamMember{}, "", false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, ok := s.activeMemberLocked(username)
-	if !ok || m.Username != username {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	u, hash, err := s.lookupIAMLocked(ctx, username)
+	if err != nil {
+		return TeamMember{}, "", false
+	}
+	if u.ID != 0 && u.Status != "active" {
+		s.revokeIAMMemoryLocked(username)
+		_ = revokeIAMSessions(ctx, s.store.(iamStore).IAMQueries(), u.ID)
+		return TeamMember{}, "", false
+	}
+	if u.ID != 0 && u.SourceType != "local" {
+		return TeamMember{}, "", false
+	}
+	storedHash := hash
+	if hash != "" || !s.auth.demo {
+		if hash == "" {
+			hash = s.auth.hashes[username]
+		}
+		if password == "" || len(password) > 72 || bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+			return TeamMember{}, "", false
+		}
+	}
+	m, ok := s.iamPrincipalLocked(username, u)
+	if !ok {
 		return TeamMember{}, "", false
 	}
 	now := time.Now()
@@ -89,26 +114,89 @@ func (s *KubeDockService) Login(username, password string) (TeamMember, string, 
 		return TeamMember{}, "", false
 	}
 	id := rand.Text()
-	s.auth.sessions[id] = session{memberID: m.ID, expires: now.Add(SessionTTL)}
+	expires := now.Add(SessionTTL)
+	if u.ID != 0 {
+		store := s.store.(iamStore)
+		err := store.IAMTransaction(ctx, func(q db.IAMQueries) error {
+			tag, err := q.Exec(ctx, "UPDATE iam_users SET last_login_at=now() WHERE id=$1 AND status='active' AND password_hash=$2", u.ID, storedHash)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrIAMConflict
+			}
+			if _, err = q.Exec(ctx, "DELETE FROM auth_sessions WHERE expires_at <= now()"); err != nil {
+				return err
+			}
+			_, err = q.Exec(ctx, "INSERT INTO auth_sessions(id,iam_user_id,expires_at) VALUES($1,$2,$3)", id, u.ID, expires)
+			return err
+		})
+		if err != nil {
+			return TeamMember{}, "", false
+		}
+	}
+	s.auth.sessions[id] = session{memberID: m.ID, username: username, iamID: u.ID, expires: expires}
 	return m, s.auth.sign(id), true
 }
 
 func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	if s.auth.demo && demoUsername != "" {
-		m, ok := s.activeMemberLocked(demoUsername)
-		return m, ok && m.Username == demoUsername
+		u, hash, err := s.lookupIAMLocked(ctx, demoUsername)
+		if err != nil || hash != "" || (u.ID != 0 && u.SourceType != "local") {
+			return TeamMember{}, false
+		}
+		return s.iamPrincipalLocked(demoUsername, u)
 	}
 	id, _, ok := strings.Cut(cookie, ".")
 	v, found := s.auth.sessions[id]
 	if !ok || !found || !time.Now().Before(v.expires) || !hmac.Equal([]byte(cookie), []byte(s.auth.sign(id))) {
 		return TeamMember{}, false
 	}
-	for _, m := range s.members {
-		if m.ID == v.memberID && m.Status == "active" {
-			return m, true
+	u, _, err := s.lookupIAMLocked(ctx, v.username)
+	if err != nil {
+		return TeamMember{}, false
+	}
+	if v.iamID != 0 {
+		var valid bool
+		store, ok := s.store.(iamStore)
+		if !ok || u.ID != v.iamID || store.IAMQueries().QueryRow(ctx, "SELECT EXISTS(SELECT FROM auth_sessions WHERE id=$1 AND iam_user_id=$2 AND expires_at>now())", id, u.ID).Scan(&valid) != nil || !valid {
+			return TeamMember{}, false
 		}
+	}
+	m, ok := s.iamPrincipalLocked(v.username, u)
+	return m, ok && m.ID == v.memberID
+}
+
+func (s *KubeDockService) lookupIAMLocked(ctx context.Context, username string) (IAMUser, string, error) {
+	var u IAMUser
+	var hash string
+	store, ok := s.store.(iamStore)
+	if !ok {
+		return u, hash, nil
+	}
+	err := store.IAMQueries().QueryRow(ctx, "SELECT "+iamUserJSON+",password_hash FROM iam_users WHERE username=$1", username).Scan(&u, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return u, hash, err
+}
+
+func (s *KubeDockService) iamPrincipalLocked(username string, u IAMUser) (TeamMember, bool) {
+	if u.ID != 0 && u.Status != "active" {
+		return TeamMember{}, false
+	}
+	for _, member := range s.members {
+		if member.Username == username {
+			m, ok := s.activeMemberLocked(username)
+			return m, ok && m.Username == username
+		}
+	}
+	if u.ID != 0 {
+		return TeamMember{ID: -u.ID, Username: u.Username, DisplayName: u.DisplayName, Email: u.Email, TeamID: u.TeamID, Department: u.Department, Status: u.Status, Role: RoleViewer}, true
 	}
 	return TeamMember{}, false
 }
@@ -118,6 +206,11 @@ func (s *KubeDockService) Logout(cookie string) {
 	if ok && hmac.Equal([]byte(cookie), []byte(s.auth.sign(id))) {
 		s.mu.Lock()
 		delete(s.auth.sessions, id)
+		if store, ok := s.store.(iamStore); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, _ = store.IAMQueries().Exec(ctx, "DELETE FROM auth_sessions WHERE id=$1", id)
+		}
 		s.mu.Unlock()
 	}
 }
