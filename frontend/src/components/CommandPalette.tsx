@@ -118,10 +118,21 @@ export default function CommandPalette({ open, canAdmin, onClose, onOpenCreateAp
       },
     ];
 
+    const extraKeywords: Record<string, string> = {
+      "/admin/iam/sources": "ldap ad oa scim oidc sso 飞书 钉钉 企微 企业微信 单点登录 身份源 同步 目录",
+      "/admin/iam/users": "iam user member 用户 成员 账号",
+      "/admin/system/integrations": "git registry harbor notify webhook 镜像仓库 连接器",
+    };
+
     const navItems: CommandItem[] = [...workbench, ...(canAdmin ? administration : [])].flatMap(
       ({ label: group, items }) => items.map(({ href, label }) => ({
-        id: href, group, title: label, subtitle: href, keywords: `${group} ${href}`.toLowerCase(),
-        icon: LayoutGrid, action: () => go(href),
+        id: href,
+        group,
+        title: label,
+        subtitle: href === "/admin/iam/sources" ? `${href} · 对接 LDAP / AD、OA（飞书/钉钉/企微/SCIM）、OIDC SSO` : href,
+        keywords: `${group} ${href} ${extraKeywords[href] || ""}`.toLowerCase(),
+        icon: LayoutGrid,
+        action: () => go(href),
       })),
     );
 

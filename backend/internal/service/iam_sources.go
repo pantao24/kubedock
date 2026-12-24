@@ -50,17 +50,23 @@ type IAMSourceInput struct {
 }
 
 type IAMSourceConfig struct {
-	IssuerURL      string   `json:"issuer_url"`
-	RedirectURI    string   `json:"redirect_uri"`
-	Scopes         []string `json:"scopes"`
-	UserDNTemplate string   `json:"user_dn_template"`
-	SyncURL        string   `json:"sync_url"`
-	URL            string   `json:"url"`
-	BindDN         string   `json:"bind_dn"`
-	Password       string   `json:"password"`
-	Token          string   `json:"token"`
-	ClientID       string   `json:"client_id"`
-	ClientSecret   string   `json:"client_secret"`
+	IssuerURL      string   `json:"issuer_url,omitempty"`
+	RedirectURI    string   `json:"redirect_uri,omitempty"`
+	Scopes         []string `json:"scopes,omitempty"`
+	Host           string   `json:"host,omitempty"`
+	Port           string   `json:"port,omitempty"`
+	UseTLS         bool     `json:"use_tls,omitempty"`
+	BaseDN         string   `json:"base_dn,omitempty"`
+	UserFilter     string   `json:"user_filter,omitempty"`
+	UserDNTemplate string   `json:"user_dn_template,omitempty"`
+	Provider       string   `json:"provider,omitempty"`
+	SyncURL        string   `json:"sync_url,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	BindDN         string   `json:"bind_dn,omitempty"`
+	Password       string   `json:"password,omitempty"`
+	Token          string   `json:"token,omitempty"`
+	ClientID       string   `json:"client_id,omitempty"`
+	ClientSecret   string   `json:"client_secret,omitempty"`
 }
 
 const iamSourceJSON = "(to_jsonb(iam_identity_sources) - 'config_encrypted') || jsonb_build_object('configured', config_encrypted <> '')"
@@ -113,7 +119,7 @@ func (s *KubeDockService) SaveIAMSource(ctx context.Context, id int64, in IAMSou
 
 func (s *KubeDockService) sealIAMConfig(cfg *IAMSourceConfig) (string, error) {
 	if (cfg.Password != "" || cfg.Token != "" || cfg.ClientSecret != "") && len(os.Getenv("KUBEDOCK_SECRET_KEY")) < 32 {
-		return "", errors.New("identity source credentials require KUBEDOCK_SECRET_KEY of at least 32 bytes")
+		return "", fmt.Errorf("%w: identity source credentials require KUBEDOCK_SECRET_KEY of at least 32 bytes", ErrIAMInvalid)
 	}
 	aead, err := s.snapshotCipher()
 	if err != nil {
@@ -189,7 +195,11 @@ func (s *KubeDockService) TestIAMSource(ctx context.Context, id int64) error {
 	case "ldap":
 		return probeIAMLDAP(ctx, cfg)
 	case "oa_sync":
-		_, err = fetchIAMHTTP(ctx, cfg.URL, cfg.Token)
+		endpoint := cfg.SyncURL
+		if endpoint == "" {
+			endpoint = cfg.URL
+		}
+		_, err = fetchIAMHTTP(ctx, endpoint, cfg.Token)
 	case "oidc":
 		issuer, parseErr := url.Parse(oidcIssuer(cfg))
 		if parseErr != nil || issuer.Scheme != "https" || issuer.RawQuery != "" || issuer.Fragment != "" {
@@ -268,8 +278,34 @@ func probeIAMLDAP(ctx context.Context, cfg IAMSourceConfig) error {
 	return bindIAMLDAP(ctx, cfg, nil)
 }
 
+func ldapEndpointURL(cfg IAMSourceConfig) string {
+	if raw := strings.TrimSpace(cfg.URL); raw != "" {
+		return raw
+	}
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		return ""
+	}
+	if strings.Contains(host, "://") {
+		return host
+	}
+	scheme := "ldap"
+	port := strings.TrimSpace(cfg.Port)
+	if cfg.UseTLS {
+		scheme = "ldaps"
+	}
+	if port == "" {
+		if cfg.UseTLS {
+			port = "636"
+		} else {
+			port = "389"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
 func bindIAMLDAP(ctx context.Context, cfg IAMSourceConfig, dial ldapDial) error {
-	endpoint, err := url.Parse(cfg.URL)
+	endpoint, err := url.Parse(ldapEndpointURL(cfg))
 	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" ||
 		(endpoint.Path != "" && endpoint.Path != "/") || (endpoint.Scheme != "ldap" && endpoint.Scheme != "ldaps") {
 		return ErrIAMInvalid

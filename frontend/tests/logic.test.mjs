@@ -185,3 +185,87 @@ test("permission badges map nested and entry-level inheritance and deduplicate",
     ["继承自组: ops", "继承自团队: platform"]);
   assert.deepEqual(permissionSources([]), ["直绑"]);
 });
+
+import {
+  EMPTY_SOURCE_CONFIG,
+  IDENTITY_SOURCE_KINDS,
+  buildLdapUrl,
+  buildSourceConfigPayload,
+} from "../src/lib/identitySources.ts";
+
+test("identity source catalog exposes all four quick-connect source types", () => {
+  assert.deepEqual(IDENTITY_SOURCE_KINDS.map((item) => item.kind), ["ldap", "oa_sync", "oidc", "local"]);
+});
+
+test("buildLdapUrl composes protocol, host, port, and respects explicit URLs", () => {
+  assert.equal(buildLdapUrl("", "636", true), "");
+  assert.equal(buildLdapUrl("ldap.corp.example.com", "", true), "ldaps://ldap.corp.example.com:636");
+  assert.equal(buildLdapUrl("ldap.corp.example.com", "389", false), "ldap://ldap.corp.example.com:389");
+  assert.equal(buildLdapUrl("ldaps://ad.example.com:636", "389", false), "ldaps://ad.example.com:636");
+});
+
+test("buildSourceConfigPayload emits dedicated fields per identity source kind", () => {
+  assert.equal(buildSourceConfigPayload("local", EMPTY_SOURCE_CONFIG, ""), undefined);
+  assert.deepEqual(
+    buildSourceConfigPayload(
+      "ldap",
+      {
+        ...EMPTY_SOURCE_CONFIG,
+        host: "ad.example.com",
+        port: "636",
+        use_tls: true,
+        bind_dn: "cn=admin,dc=example,dc=com",
+        password: "secret",
+        base_dn: "ou=users,dc=example,dc=com",
+        user_filter: "(&(objectClass=person)(uid=%s))",
+        user_dn_template: "uid=%s,ou=users,dc=example,dc=com",
+      },
+      "",
+    ),
+    {
+      url: "ldaps://ad.example.com:636",
+      host: "ad.example.com",
+      port: "636",
+      use_tls: true,
+      bind_dn: "cn=admin,dc=example,dc=com",
+      password: "secret",
+      base_dn: "ou=users,dc=example,dc=com",
+      user_filter: "(&(objectClass=person)(uid=%s))",
+      user_dn_template: "uid=%s,ou=users,dc=example,dc=com",
+    },
+  );
+  assert.deepEqual(
+    buildSourceConfigPayload(
+      "oa_sync",
+      { ...EMPTY_SOURCE_CONFIG, provider: "feishu", sync_url: "https://open.feishu.cn/scim/v2/Users", token: "tok" },
+      "",
+    ),
+    {
+      provider: "feishu",
+      url: "https://open.feishu.cn/scim/v2/Users",
+      sync_url: "https://open.feishu.cn/scim/v2/Users",
+      token: "tok",
+    },
+  );
+  assert.deepEqual(
+    buildSourceConfigPayload(
+      "oidc",
+      {
+        ...EMPTY_SOURCE_CONFIG,
+        issuer_url: "https://sso.example.com",
+        client_id: "kd-web",
+        client_secret: "sec",
+        scopes: "openid profile email",
+      },
+      "https://kd.example.com/api/v1/auth/oidc/3/callback",
+    ),
+    {
+      url: "https://sso.example.com",
+      issuer_url: "https://sso.example.com",
+      client_id: "kd-web",
+      client_secret: "sec",
+      scopes: ["openid", "profile", "email"],
+      redirect_uri: "https://kd.example.com/api/v1/auth/oidc/3/callback",
+    },
+  );
+});

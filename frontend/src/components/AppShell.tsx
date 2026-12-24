@@ -81,8 +81,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     }`;
 
   const sidebarContent = (iconsOnly: boolean) => (
-    <div className="flex h-full flex-col justify-between overflow-y-auto border-r border-slate-800/80 bg-[#0b1120]">
-      <div>
+    <div className="flex h-full flex-col overflow-hidden border-r border-slate-800/80 bg-[#0b1120]">
+      {/* Pinned Top Brand & Quick Actions */}
+      <div className="shrink-0">
         {/* Minimal Precision Brand Bar */}
         <div className="flex h-12 items-center justify-between border-b border-slate-800/80 px-4">
           <Link
@@ -138,99 +139,133 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        {admin && <div className="mx-3 mt-4 space-y-2">
+        {admin && <div className="mx-3 mt-3 space-y-2">
           <Link href="/" onClick={() => setMobileOpen(false)} className={navRowClass(false)}>← 返回运维工作台</Link>
           <span className="inline-block rounded-lg bg-sky-500/15 px-3 py-1 text-xs text-sky-300">系统管理后台</span>
         </div>}
-        <nav className="mt-4 space-y-3 px-2.5 pb-4" aria-label={admin ? "系统管理导航" : "运维工作台导航"}>
-          {groups.map(({ label, items }) => <div key={label}>
-            <p className="mb-1 px-2.5 text-[11px] font-medium text-slate-500">{label}</p>
-            {items.map(({ href, label }) => <Link key={href} href={href}
-              aria-current={matchesPage(pathname, href) ? "page" : undefined}
-              onClick={() => setMobileOpen(false)} className={navRowClass(matchesPage(pathname, href))}>
-              {label}
-              {href === "/itsm/tickets" && pendingApprovalCount > 0 && <span className="text-amber-300">{pendingApprovalCount}</span>}
-            </Link>)}
-          </div>)}
-        </nav>
       </div>
 
-      {/* Compact Footer: Auth Switcher + Segmented Theme */}
-      <div hidden={iconsOnly} className="space-y-2 border-t border-slate-800/80 p-3">
-        {passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} onSaved={() => {
-          setPasswordOpen(false);
-          requirePasswordLogin();
-        }} />}
-        {!admin && canAdmin && <Link href="/admin/iam/users" onClick={() => setMobileOpen(false)}
-          className="flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-sm font-semibold text-sky-300">
-          <Settings size={16} aria-hidden="true" /> 系统管理后台
-        </Link>}
-        {currentUser && (
-          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
-            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium text-slate-400">
-              <UserCheck className="h-3 w-3 text-slate-400" aria-hidden="true" />
-              {demoAuthEnabled ? "演示身份切换" : "已登录账号"}
-            </div>
-            {demoAuthEnabled ? (
-              <select
-                aria-label="演示身份切换"
-                value={currentUser.username}
-                onChange={(e) => setCurrentUsername(e.target.value)}
-                className="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
-              >
-                {members
-                  .filter((m) => (m.status || "active") === "active")
-                  .map((m) => (
-                    <option key={m.username} value={m.username}>
-                      {m.display_name}（{getRoleMeta(m.role, roles).label}）
-                    </option>
-                  ))}
-              </select>
-            ) : (
-              <div className="flex items-center justify-between gap-2 text-xs text-slate-200">
-                <span className="truncate">
-                  {currentUser.display_name}（{getRoleMeta(currentUser.role, roles).label}）
-                </span>
+      {/* Scrollable Navigation Region (never pushes footer out of viewport) */}
+      <nav
+        hidden={iconsOnly}
+        className="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto px-2.5 pb-3"
+        aria-label={admin ? "系统管理导航" : "运维工作台导航"}
+      >
+        {groups.map(({ label, items }) => <div key={label}>
+          <p className="mb-1 px-2.5 text-[11px] font-medium text-slate-500">{label}</p>
+          {items.map(({ href, label }) => <Link key={href} href={href}
+            aria-current={matchesPage(pathname, href) ? "page" : undefined}
+            onClick={() => setMobileOpen(false)} className={navRowClass(matchesPage(pathname, href))}>
+            {label}
+            {href === "/itsm/tickets" && pendingApprovalCount > 0 && <span className="text-amber-300">{pendingApprovalCount}</span>}
+          </Link>)}
+        </div>)}
+      </nav>
 
-                <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={logout}>
-                  退出
-                </button>
-              </div>
-            )}
-            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-sky-300">
-              {!demoAuthEnabled && <button type="button" className="hover:underline" onClick={() => setPasswordOpen(true)}>修改密码</button>}
-              <button type="button" className="hover:underline" onClick={() => { setMobileOpen(false); setTokensOpen(true); }}>我的 API Token</button>
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-0.5">
-          <button
-            type="button"
-            onClick={() => setTheme("light")}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition ${
-              theme === "light"
-                ? "bg-slate-800 text-white shadow-xs"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Sun className="h-3 w-3" aria-hidden="true" />
-            亮色
-          </button>
-          <button
-            type="button"
-            onClick={() => setTheme("dark")}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition ${
-              theme === "dark"
-                ? "bg-slate-800 text-white shadow-xs"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Moon className="h-3 w-3" aria-hidden="true" />
-            暗色
-          </button>
+      {/* Pinned Compact Footer: Admin Entry + Auth Switcher + Segmented Theme */}
+      {iconsOnly ? (
+        <div className="mt-auto shrink-0 border-t border-slate-800/80 p-2.5">
+          {!admin && canAdmin && (
+            <Link
+              href="/admin/iam/users"
+              onClick={() => setMobileOpen(false)}
+              title="系统管理后台（IAM / 身份源 / LDAP / OA）"
+              aria-label="系统管理后台"
+              className="flex h-9 w-full items-center justify-center rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-300 transition hover:border-sky-400/60 hover:bg-sky-500/25"
+            >
+              <Settings size={16} aria-hidden="true" />
+            </Link>
+          )}
         </div>
-      </div>
+      ) : (
+        <div className="shrink-0 space-y-2 border-t border-slate-800/80 bg-[#0b1120] p-2.5">
+          {passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} onSaved={() => {
+            setPasswordOpen(false);
+            requirePasswordLogin();
+          }} />}
+          {!admin && canAdmin && (
+            <Link
+              href="/admin/iam/users"
+              onClick={() => setMobileOpen(false)}
+              className="flex items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 transition hover:border-sky-500/50 hover:bg-sky-500/20"
+            >
+              <span className="flex items-center gap-2">
+                <Settings size={15} className="shrink-0 text-sky-300" aria-hidden="true" />
+                <span>
+                  <span className="block leading-tight">系统管理后台</span>
+                  <span className="block text-[10px] font-normal text-slate-400">IAM · LDAP / OA 身份源</span>
+                </span>
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+            </Link>
+          )}
+          {currentUser && (
+            <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
+              <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium text-slate-400">
+                <UserCheck className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                {demoAuthEnabled ? "演示身份切换" : "已登录账号"}
+              </div>
+              {demoAuthEnabled ? (
+                <select
+                  aria-label="演示身份切换"
+                  value={currentUser.username}
+                  onChange={(e) => setCurrentUsername(e.target.value)}
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                >
+                  {members
+                    .filter((m) => (m.status || "active") === "active")
+                    .map((m) => (
+                      <option key={m.username} value={m.username}>
+                        {m.display_name}（{getRoleMeta(m.role, roles).label}）
+                      </option>
+                    ))}
+                </select>
+              ) : (
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-200">
+                  <span className="truncate">
+                    {currentUser.display_name}（{getRoleMeta(currentUser.role, roles).label}）
+                  </span>
+
+                  <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={logout}>
+                    退出
+                  </button>
+                </div>
+              )}
+              <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-sky-300">
+                {!demoAuthEnabled && <button type="button" className="hover:underline" onClick={() => setPasswordOpen(true)}>修改密码</button>}
+                <button type="button" className="hover:underline" onClick={() => { setMobileOpen(false); setTokensOpen(true); }}>我的 API Token</button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-0.5">
+            <button
+              type="button"
+              onClick={() => setTheme("light")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition ${
+                theme === "light"
+                  ? "bg-slate-800 text-white shadow-xs"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Sun className="h-3 w-3" aria-hidden="true" />
+              亮色
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme("dark")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition ${
+                theme === "dark"
+                  ? "bg-slate-800 text-white shadow-xs"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Moon className="h-3 w-3" aria-hidden="true" />
+              暗色
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 
@@ -297,6 +332,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           <div className="flex items-center gap-2">
+            {!admin && canAdmin && (
+              <Link
+                href="/admin/iam/sources"
+                className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300 transition hover:border-sky-400/60 hover:bg-sky-500/20 hover:text-white"
+                title="进入系统管理后台配置 LDAP / OA / OIDC 身份源"
+              >
+                <Settings className="h-3 w-3" aria-hidden="true" />
+                <span>系统管理 · 身份源</span>
+              </Link>
+            )}
             {runtimeStatus && (
               <>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/70 px-2.5 py-1 text-[11px] text-slate-300">

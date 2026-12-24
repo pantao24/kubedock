@@ -347,3 +347,43 @@ func TestIAMPostgresMigrationSyncAndBindings(t *testing.T) {
 		t.Fatalf("external email overwrite: %v", err)
 	}
 }
+
+func TestLDAPEndpointURLAndSealValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  IAMSourceConfig
+		want string
+	}{
+		{
+			name: "explicit url takes precedence",
+			cfg:  IAMSourceConfig{URL: "ldaps://ad.example.com:636", Host: "ignored.local", Port: "389"},
+			want: "ldaps://ad.example.com:636",
+		},
+		{
+			name: "derives ldaps default port",
+			cfg:  IAMSourceConfig{Host: "ad.example.com", UseTLS: true},
+			want: "ldaps://ad.example.com:636",
+		},
+		{
+			name: "derives ldap custom port",
+			cfg:  IAMSourceConfig{Host: "ldap.internal", Port: "1389", UseTLS: false},
+			want: "ldap://ldap.internal:1389",
+		},
+		{
+			name: "empty config returns empty",
+			cfg:  IAMSourceConfig{},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		if got := ldapEndpointURL(tc.cfg); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	t.Setenv("KUBEDOCK_SECRET_KEY", "")
+	svc := NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), realtime.NewHub())
+	if _, err := svc.sealIAMConfig(&IAMSourceConfig{Password: "secret"}); !errors.Is(err, ErrIAMInvalid) {
+		t.Fatalf("expected ErrIAMInvalid without secret key, got %v", err)
+	}
+}

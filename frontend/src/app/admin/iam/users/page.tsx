@@ -2,6 +2,8 @@
 
 import { permissionSources } from "@/lib/iam";
 import { useState } from "react";
+import Link from "next/link";
+import { Link2 } from "lucide-react";
 import GovernancePanel from "@/components/GovernancePanel";
 import { useGovernance } from "@/components/UserContext";
 import { RbacDialog } from "@/components/RbacDialog";
@@ -73,8 +75,19 @@ function Users({ data, error, reload }: { data?: { users: IAMUser[] }; error?: s
     finally { setBusy(false); }
   }
   return <div className="space-y-5">
-    <Heading title="用户与组">{create && <button className={primaryClass} disabled={!data}
-      onClick={() => open("create")}>+ 新建本地用户</button>}</Heading>
+    <Heading title="用户与组">
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          href="/admin/iam/sources"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-300 transition hover:border-sky-400/60 hover:bg-sky-500/25 hover:text-white"
+        >
+          <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+          对接 LDAP / OA 身份源
+        </Link>
+        {create && <button className={primaryClass} disabled={!data}
+          onClick={() => open("create")}>+ 新建本地用户</button>}
+      </div>
+    </Heading>
     <div className="flex flex-wrap items-end gap-3">
       <label className="text-xs text-slate-400">搜索用户<input className={fieldClass} value={search} onChange={e => setSearch(e.target.value)} /></label>
       <Select label="来源" value={source} onChange={setSource} options={[["", "全部来源"], ...[...new Set(Object.values(sources))].map(x => [x, x] as [string,string])]} />
