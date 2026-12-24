@@ -776,6 +776,17 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		}
 		return &LiveDeployResult{Release: detail.ReleaseRecord, Logs: logs, LiveMode: true}, nil
 	}
+	if strat == cd.StrategyBlueGreen {
+		err := s.startBlueGreen(ctx, deployer, spec, "k8s_live", nil, 0, "", "deploy", unlockWrite, func(entry cd.LogEntry) { logs = append(logs, entry) })
+		if err != nil {
+			return nil, err
+		}
+		detail, err := s.GetRelease(relID)
+		if err != nil {
+			return nil, err
+		}
+		return &LiveDeployResult{Release: detail.ReleaseRecord, Logs: logs, LiveMode: true}, nil
+	}
 
 	defer func() {
 		s.mu.Lock()

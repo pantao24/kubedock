@@ -126,6 +126,7 @@ type CreateAppRequest struct {
 type UpdateEnvConfigRequest struct {
 	AutoRollback     *bool             `json:"auto_rollback,omitempty"`
 	DeployTimeoutSec int               `json:"deploy_timeout_sec,omitempty"`
+	Image            string            `json:"image,omitempty"`
 	Cluster          string            `json:"cluster"`
 	Namespace        string            `json:"namespace"`
 	Strategy         cd.Strategy       `json:"strategy"`
@@ -146,9 +147,10 @@ type CreateEnvRequest struct {
 }
 
 type YAMLPreviewResponse struct {
-	RenderedYAML string             `json:"rendered_yaml"`
-	LiveYAML     string             `json:"live_yaml"`
-	Diff         cd.YAMLDiffSummary `json:"diff"`
+	RenderedYAML    string              `json:"rendered_yaml"`
+	LiveYAML        string              `json:"live_yaml"`
+	Diff            cd.YAMLDiffSummary  `json:"diff"`
+	SemanticChanges []cd.SemanticChange `json:"semantic_changes"`
 }
 
 type ValidatedStep struct {
@@ -204,6 +206,15 @@ type ReleaseRecord struct {
 	CanaryLogs           string    `json:"canary_logs,omitempty"`
 	CanaryTarget         int       `json:"canary_target_weight,omitempty"`
 	CanaryActor          string    `json:"canary_actor,omitempty"`
+	BlueGreenState       string    `json:"bluegreen_state,omitempty"`
+	PreviewColor         string    `json:"preview_color,omitempty"`
+	PreviewService       string    `json:"preview_service,omitempty"`
+	PreviewImage         string    `json:"preview_image,omitempty"`
+	PreviousColor        string    `json:"previous_color,omitempty"`
+	BlueGreenActor       string    `json:"bluegreen_actor,omitempty"`
+	BlueGreenChangedAt   time.Time `json:"bluegreen_changed_at,omitempty"`
+	ArtifactID           int64     `json:"artifact_id,omitempty"`
+	ImageDigest          string    `json:"image_digest,omitempty"`
 	Cluster              string    `json:"cluster,omitempty"`
 	Namespace            string    `json:"namespace,omitempty"`
 
@@ -1249,6 +1260,14 @@ func (s *KubeDockService) PreviewEnvironmentYAML(appCode, envCode string, req Up
 	if replicas <= 0 {
 		replicas = env.Replicas
 	}
+	targetImage := strings.TrimSpace(req.Image)
+	if targetImage == "" {
+		targetImage = env.CurrentImage
+	}
+	manifest := req.Manifest
+	if reflect.DeepEqual(manifest, cd.ManifestConfig{}) {
+		manifest = env.Manifest
+	}
 
 	rendered := cd.RenderDeploymentYAML(cd.DeploySpec{
 		ReleaseID:    0,
@@ -1256,17 +1275,18 @@ func (s *KubeDockService) PreviewEnvironmentYAML(appCode, envCode string, req Up
 		Environment:  env.Code,
 		Namespace:    ns,
 		WorkloadName: app.Code,
-		Image:        env.CurrentImage,
+		Image:        targetImage,
 		Strategy:     strategy,
 		ActiveColor:  env.ActiveColor,
 		Replicas:     replicas,
-		Manifest:     req.Manifest,
+		Manifest:     manifest,
 	}, env.ActiveColor)
 
 	return &YAMLPreviewResponse{
-		RenderedYAML: rendered,
-		LiveYAML:     env.LiveYAML,
-		Diff:         cd.ComputeYAMLDiff(env.LiveYAML, rendered),
+		RenderedYAML:    rendered,
+		LiveYAML:        env.LiveYAML,
+		Diff:            cd.ComputeYAMLDiff(env.LiveYAML, rendered),
+		SemanticChanges: cd.ComputeSemanticDiff(env.LiveYAML, rendered),
 	}, nil
 }
 
@@ -2114,6 +2134,18 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					appendLog(step.Key, entry.Level, entry.Message)
 				})
 			}
+			if strategy == cd.StrategyBlueGreen {
+				var artID int64
+				var artDigest string
+				if run != nil && run.Artifact != nil {
+					artID = run.Artifact.ID
+					artDigest = run.Artifact.Digest
+				}
+				s.mu.Unlock()
+				return s.startBlueGreen(ctx, activeDeployer, spec, mode, run, artID, artDigest, "deploy", unlockWrite, func(entry cd.LogEntry) {
+					appendLog(step.Key, entry.Level, entry.Message)
+				})
+			}
 			s.mu.Unlock()
 			defer func() {
 				s.mu.Lock()
@@ -2334,7 +2366,9 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 			break
 		}
 	}
-	if target == nil || (target.CanaryState != "" && target.CanaryState != "succeeded") {
+	if target == nil ||
+		(target.CanaryState != "" && target.CanaryState != "succeeded") ||
+		(target.BlueGreenState != "" && target.BlueGreenState != BlueGreenCutoverDone && target.BlueGreenState != BlueGreenCleanedUp) {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("release %d not found", releaseID)
 	}

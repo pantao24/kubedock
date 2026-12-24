@@ -474,33 +474,9 @@ func (d *K8sDeployer) deployBlueGreen(
 		}
 	}
 
-	standbyName := fmt.Sprintf("%s-%s", name, nextColor)
-	emitLog(LogEntry{
-		Level:   "info",
-		Message: fmt.Sprintf("[blue-green] 当前活跃色=%s -> 准备部署备用版本 Deployment/%s（color=%s）", prevColor, standbyName, nextColor),
-	})
-
-	standbyDep := buildDeploymentObject(spec, name, standbyName, appLabel, namespace, nextColor, false, spec.Replicas, plainEnvs, secretEnvs)
-	if _, err := d.applyDeployment(ctx, standbyDep); err != nil {
-		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[blue-green] 部署备用 Deployment/%s 失败: %v", standbyName, err)})
+	if err := d.prepareBlueGreenPreview(ctx, spec, name, appLabel, namespace, prevColor, nextColor, plainEnvs, secretEnvs, emitLog); err != nil {
 		return err
 	}
-
-	if err := d.waitForDeploymentReady(ctx, namespace, standbyName, emitLog); err != nil {
-		return err
-	}
-	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[blue-green] 备用版本 Deployment/%s 健康检查通过。", standbyName)})
-
-	previewSvcName := fmt.Sprintf("%s-preview", name)
-	previewSelector := map[string]string{
-		"app":   appLabel,
-		"color": nextColor,
-	}
-	if err := d.applyService(ctx, namespace, previewSvcName, appLabel, previewSelector, spec.Manifest.Port); err != nil {
-		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[blue-green] 同步预览 Service/%s 失败: %v", previewSvcName, err)})
-		return err
-	}
-	emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[blue-green] 已同步预览 Service/%s -> color=%s", previewSvcName, nextColor)})
 
 	// Replace selector and port in the same resource-version checked update.
 	if err := d.switchPrimaryServiceColor(ctx, namespace, name, appLabel, nextColor, spec.Manifest.Port); err != nil {
