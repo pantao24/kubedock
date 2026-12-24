@@ -10,16 +10,17 @@ import (
 )
 
 type IAMBinding struct {
-	ID          int64      `json:"id"`
-	SubjectType string     `json:"subject_type"`
-	SubjectID   string     `json:"subject_id"`
-	RoleID      string     `json:"role_id"`
-	ScopeType   string     `json:"scope_type"`
-	ScopeRef    string     `json:"scope_ref"`
-	ExpiresAt   *time.Time `json:"expires_at"`
-	Reason      string     `json:"reason"`
-	CreatedBy   string     `json:"created_by"`
-	CreatedAt   time.Time  `json:"created_at"`
+	InheritedFrom string     `json:"inherited_from,omitempty"`
+	ID            int64      `json:"id"`
+	SubjectType   string     `json:"subject_type"`
+	SubjectID     string     `json:"subject_id"`
+	RoleID        string     `json:"role_id"`
+	ScopeType     string     `json:"scope_type"`
+	ScopeRef      string     `json:"scope_ref"`
+	ExpiresAt     *time.Time `json:"expires_at"`
+	Reason        string     `json:"reason"`
+	CreatedBy     string     `json:"created_by"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 type IAMBindingFilter struct {
@@ -28,27 +29,28 @@ type IAMBindingFilter struct {
 
 const iamBindingJSON = "to_jsonb(iam_bindings) - 'legacy_key'"
 
-// CanManageIAM accepts the existing platform administrator role and explicit
-// global IAM administrator bindings. Imported bindings remain a migration view
-// of legacy roles, whose authorization is still decided by the legacy service.
-func (s *KubeDockService) CanManageIAM(ctx context.Context, actor TeamMember) bool {
-	if actor.Role == RolePlatformAdmin {
-		return true
-	}
-	store, err := s.iamStore(ctx)
+func (s *KubeDockService) CanManageIAM(_ context.Context, actor TeamMember) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, err := s.iamEnforcerLocked(actor.Username)
 	if err != nil {
 		return false
 	}
-	var allowed bool
-	err = store.IAMQueries().QueryRow(ctx, `SELECT EXISTS(
-	 SELECT FROM iam_users u JOIN iam_bindings b ON
-	  ((b.subject_type='user' AND b.subject_id=u.id::text) OR
-	   (b.subject_type='team' AND b.subject_id=u.team_id))
-	 WHERE u.username=$1 AND u.status='active' AND b.role_id='platform_admin'
-	  AND b.scope_type='global' AND b.scope_ref='' AND b.legacy_key IS NULL
-	  AND (b.expires_at IS NULL OR b.expires_at>now())
-	)`, actor.Username).Scan(&allowed)
-	return err == nil && allowed
+	state, _ := e.decision("role:assign", "global", "", false, time.Now())
+	if state == Deny || state == Approve {
+		return false
+	}
+	if actor.Role == RolePlatformAdmin {
+		return true
+	}
+	now := time.Now()
+	for _, binding := range e.Bindings {
+		if binding.RoleID == string(RolePlatformAdmin) && iamScopeMatches(binding, "global", "") &&
+			(binding.ExpiresAt == nil || binding.ExpiresAt.After(now)) {
+			return state == Allow
+		}
+	}
+	return false
 }
 
 func (s *KubeDockService) ListIAMBindings(ctx context.Context, f IAMBindingFilter) ([]IAMBinding, error) {
@@ -91,17 +93,25 @@ func (s *KubeDockService) CreateIAMBinding(ctx context.Context, b IAMBinding, ac
 	var saved IAMBinding
 	err = store.IAMTransaction(ctx, func(q db.IAMQueries) error {
 		switch b.SubjectType {
-		case "user":
+		case "user", "group":
 			id, err := strconv.ParseInt(b.SubjectID, 10, 64)
 			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != b.SubjectID {
 				return ErrIAMInvalid
 			}
 			var exists bool
-			if err := q.QueryRow(ctx, "SELECT EXISTS(SELECT FROM iam_users WHERE id=$1)", id).Scan(&exists); err != nil {
+			query := "SELECT EXISTS(SELECT FROM iam_users WHERE id=$1)"
+			if b.SubjectType == "group" {
+				query = "SELECT EXISTS(SELECT FROM iam_groups WHERE id=$1 FOR KEY SHARE)"
+			}
+			if err := q.QueryRow(ctx, query, id).Scan(&exists); err != nil {
 				return err
 			}
 			if !exists {
 				return ErrIAMNotFound
+			}
+		case "service_account":
+			if b.SubjectID == "" || strings.TrimSpace(b.SubjectID) != b.SubjectID {
+				return ErrIAMInvalid
 			}
 		case "team":
 			if !s.iamTeamExistsLocked(b.SubjectID) {
@@ -155,23 +165,15 @@ func (s *KubeDockService) IAMEffectivePermissions(ctx context.Context, username 
 	if err != nil {
 		return nil, err
 	}
-	var user IAMUser
-	var bindings []IAMBinding
-	err = store.IAMTransaction(ctx, func(q db.IAMQueries) error {
-		if err := q.QueryRow(ctx, "SELECT "+iamUserJSON+" FROM iam_users WHERE username=$1", username).Scan(&user); err != nil {
-			return err
-		}
-		if user.Status != "active" {
-			return nil
-		}
-		var err error
-		bindings, err = iamList[IAMBinding](ctx, q, `SELECT `+iamBindingJSON+` FROM iam_bindings
-   WHERE ((subject_type='user' AND subject_id=$1) OR (subject_type='team' AND subject_id=$2))
-   AND (expires_at IS NULL OR expires_at>now()) ORDER BY id`, strconv.FormatInt(user.ID, 10), user.TeamID)
-		return err
-	})
+	id, status, bindings, err := loadIAMEntitlements(ctx, store.IAMQueries(), username, true)
 	if err != nil {
 		return nil, iamError(err)
+	}
+	if id == 0 {
+		return nil, ErrIAMNotFound
+	}
+	if status == "disabled" || status == "departed" {
+		bindings = nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -201,26 +203,23 @@ func iamEvaluate(bindings []IAMBinding, roles []RoleDefinition, now time.Time) [
 		entry := IAMEffectiveScope{ScopeType: key.kind, ScopeRef: key.ref}
 		for _, p := range PermissionCatalog() {
 			resource, action, _ := strings.Cut(p.Code, ":")
-			item := IAMEffectiveAction{Code: p.Code, Resource: resource, Action: action, NonProd: Deny, Prod: Deny, Bindings: []IAMEffectiveSource{}}
+			item := IAMEffectiveAction{Code: p.Code, Resource: resource, Action: action, Bindings: []IAMEffectiveSource{}}
+			enforcer := IAMEnforcer{Roles: roles, Bindings: bindings}
+			item.NonProd = enforcer.EvaluateIAM(p.Code, key.kind, key.ref, false, now)
+			item.Prod = enforcer.EvaluateIAM(p.Code, key.kind, key.ref, true, now)
 			for _, b := range bindings {
-				if b.ExpiresAt != nil && !b.ExpiresAt.After(now) {
-					continue
-				}
-				if b.ScopeType != "global" && (b.ScopeType != key.kind || b.ScopeRef != key.ref) &&
-					!(key.kind == "namespace" && b.ScopeType == "cluster" && strings.HasPrefix(key.ref, b.ScopeRef+"/")) {
+				if !iamScopeMatches(b, key.kind, key.ref) || b.ExpiresAt != nil && !b.ExpiresAt.After(now) {
 					continue
 				}
 				role, ok := byRole[b.RoleID]
 				if !ok {
 					continue
 				}
-				n, p := iamMerge(Deny, role.state(p.Code, "nonprod")), iamMerge(Deny, role.state(p.Code, "prod"))
-				if n == Deny && p == Deny {
+				nonprod, prod := iamRules(role, p.Code, false), iamRules(role, p.Code, true)
+				if nonprod == "" && prod == "" {
 					continue
 				}
-				item.NonProd = iamMerge(item.NonProd, n)
-				item.Prod = iamMerge(item.Prod, p)
-				item.Bindings = append(item.Bindings, IAMEffectiveSource{IAMBinding: b, NonProd: n, Prod: p})
+				item.Bindings = append(item.Bindings, IAMEffectiveSource{IAMBinding: b, NonProd: iamMerge(nonprod, ""), Prod: iamMerge(prod, "")})
 			}
 			entry.Permissions = append(entry.Permissions, item)
 		}
@@ -230,6 +229,9 @@ func iamEvaluate(bindings []IAMBinding, roles []RoleDefinition, now time.Time) [
 }
 
 func iamMerge(a, b ActionState) ActionState {
+	if a == Deny || b == Deny {
+		return Deny
+	}
 	if a == Allow || b == Allow {
 		return Allow
 	}

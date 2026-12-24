@@ -25,6 +25,7 @@ func (s *Server) registerIAMRoutes(mux *http.ServeMux) {
 			next(w, r, actor)
 		})
 	}
+	s.registerIAMGroupRoutes(register)
 	register("GET "+root+"/permission-catalog", false, func(w http.ResponseWriter, r *http.Request, _ service.TeamMember) {
 		writeJSON(w, 200, map[string]any{"domains": service.IAMPermissionCatalog()})
 	})

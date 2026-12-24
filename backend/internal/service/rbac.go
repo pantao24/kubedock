@@ -138,6 +138,13 @@ func (s *KubeDockService) hasPermissionLocked(actor, permission string) bool {
 	if !ok {
 		return false
 	}
+	enforcer, err := s.iamEnforcerLocked(m.Username)
+	if err != nil {
+		return false
+	}
+	if state, _ := enforcer.decision(permission, "global", "", permission == PermAppEditProd, time.Now()); state != "" {
+		return state == Allow
+	}
 	r := s.roleLocked(string(m.Role))
 	if r == nil {
 		return false
@@ -471,15 +478,19 @@ type NamespaceCapabilities struct {
 }
 
 type ClusterPermissionSummary struct {
-	ClusterID      int64                            `json:"cluster_id"`
-	ClusterName    string                           `json:"cluster_name"`
-	Actor          string                           `json:"actor"`
-	RoleCode       string                           `json:"role_code"`
-	RoleName       string                           `json:"role_name"`
-	Permissions    []string                         `json:"permissions"`
-	IsClusterAdmin bool                             `json:"is_cluster_admin"`
-	AllNamespaces  bool                             `json:"all_namespaces"`
-	Namespaces     map[string]NamespaceCapabilities `json:"namespaces"`
+	iam                 IAMEnforcer
+	legacyAllNamespaces bool
+	prodCluster         bool
+	iamClusterAdmin     ActionState
+	ClusterID           int64                            `json:"cluster_id"`
+	ClusterName         string                           `json:"cluster_name"`
+	Actor               string                           `json:"actor"`
+	RoleCode            string                           `json:"role_code"`
+	RoleName            string                           `json:"role_name"`
+	Permissions         []string                         `json:"permissions"`
+	IsClusterAdmin      bool                             `json:"is_cluster_admin"`
+	AllNamespaces       bool                             `json:"all_namespaces"`
+	Namespaces          map[string]NamespaceCapabilities `json:"namespaces"`
 }
 
 func (s *KubeDockService) ResolveClusterPermissions(clusterID int64, actor string) (*ClusterPermissionSummary, error) {
@@ -524,6 +535,15 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 	if !ok {
 		return p, nil
 	}
+	enforcer, iamErr := s.iamEnforcerLocked(m.Username)
+	if iamErr != nil || enforcer.Status == "disabled" || enforcer.Status == "departed" {
+		return p, nil
+	}
+	p.iam = enforcer
+	p.prodCluster = c.Environment == "prod"
+	clusterRef := fmt.Sprint(clusterID)
+	now := time.Now()
+	p.iamClusterAdmin, _ = enforcer.decision(PermClusterAdmin, "cluster", clusterRef, p.prodCluster, now)
 	r := s.roleLocked(string(m.Role))
 	if r == nil {
 		return p, nil
@@ -531,6 +551,19 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 	p.Actor, p.RoleCode, p.RoleName, p.Permissions = m.Username, r.Code, r.Name, slices.Clone(r.Permissions)
 	p.IsClusterAdmin = r.AllNamespaces
 	p.AllNamespaces = p.IsClusterAdmin
+	p.legacyAllNamespaces = p.AllNamespaces
+	for _, b := range enforcer.Bindings {
+		if b.ScopeType == "namespace" && !strings.HasPrefix(b.ScopeRef, clusterRef+"/") {
+			continue
+		}
+		if b.ScopeType != "namespace" && !iamScopeMatches(b, "cluster", clusterRef) {
+			continue
+		}
+		role := s.roleLocked(b.RoleID)
+		if role != nil && (iamRules(*role, "resource:read", false) == Deny || iamRules(*role, "resource:read", true) == Deny) {
+			p.AllNamespaces = false
+		}
+	}
 	prod := map[string]bool{}
 	bindings := map[string]map[string]*AppSummary{}
 	projects := map[string]bool{}
@@ -592,6 +625,12 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 				}
 			}
 			cap.states[code] = strict(cap.states[code], v)
+			if state, expires := enforcer.decision(code, "namespace", clusterRef+"/"+ns, tier == "prod", now); state != "" {
+				cap.states[code], until = state, expires
+				if r.state(code, tier) == Deny {
+					cap.states[code] = Deny
+				}
+			}
 			if tier == "system" && code != "resource:read" && code != "resource:logs" {
 				cap.states[code] = Deny
 			}
@@ -674,7 +713,6 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 			}
 		}
 	}
-	now := time.Now()
 	for _, g := range s.clusterGrants {
 		if g.ClusterID != clusterID || g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
 			continue
@@ -685,6 +723,28 @@ func (s *KubeDockService) resolveClusterPermissionsLocked(clusterID int64, actor
 			}
 		}
 	}
+	if len(enforcer.Bindings) > 0 {
+		candidates := append([]string{}, targets...)
+		for ns := range bindings {
+			candidates = append(candidates, ns)
+		}
+		for _, b := range enforcer.Bindings {
+			if ns, ok := strings.CutPrefix(b.ScopeRef, clusterRef+"/"); ok && b.ScopeType == "namespace" {
+				candidates = append(candidates, ns)
+			}
+		}
+		for _, ns := range candidates {
+			if _, ok := p.Namespaces[ns]; ok || len(validation.IsDNS1123Label(ns)) != 0 {
+				continue
+			}
+			for _, b := range enforcer.Bindings {
+				if iamScopeMatches(b, "namespace", clusterRef+"/"+ns) {
+					merge(ns, b.InheritedFrom, &RoleDefinition{}, nil)
+					break
+				}
+			}
+		}
+	}
 	return p, nil
 }
 
@@ -692,13 +752,19 @@ func (p *ClusterPermissionSummary) canRead(ns string) bool {
 	if cap, ok := p.Namespaces[ns]; ok {
 		return cap.CanRead
 	}
-	return p.AllNamespaces && slices.Contains(p.Permissions, "resource:read")
+	if !isSystemNamespace(ns) || p.IsClusterAdmin {
+		prod := p.prodCluster || strings.HasPrefix(ns, "prod-")
+		if state, _ := p.iam.decision("resource:read", "namespace", fmt.Sprintf("%d/%s", p.ClusterID, ns), prod, time.Now()); state != "" {
+			return state == Allow
+		}
+	}
+	return (p.legacyAllNamespaces || p.AllNamespaces) && slices.Contains(p.Permissions, "resource:read")
 }
 
 func (p *ClusterPermissionSummary) authorize(ns, action string) error {
 	denied := fmt.Errorf("权限不足：无权在集群 %s 的命名空间 %q 执行 %s", p.ClusterName, ns, action)
 	if action == "cluster_admin" {
-		if p.IsClusterAdmin && !isSystemNamespace(ns) {
+		if (p.iamClusterAdmin == Allow || p.iamClusterAdmin == "" && p.IsClusterAdmin) && !isSystemNamespace(ns) {
 			return nil
 		}
 		return errors.New("权限不足：此操作需要集群管理权限且不能修改系统命名空间")
@@ -739,7 +805,13 @@ func (s *KubeDockService) authorizeClusterActionLocked(clusterID int64, ns, acti
 		return err
 	}
 	if action == "cluster:node_cordon" || action == "cluster:namespace_create" {
-		if !isSystemNamespace(ns) && s.hasPermissionLocked(actor, action) {
+		kind, ref := "cluster", fmt.Sprint(clusterID)
+		if ns != "" {
+			kind, ref = "namespace", ref+"/"+ns
+		}
+		prod := p.prodCluster || strings.HasPrefix(ns, "prod-") || p.Namespaces[ns].EnvTier == "prod"
+		state, _ := p.iam.decision(action, kind, ref, prod, time.Now())
+		if p.RoleCode != "" && !isSystemNamespace(ns) && (state == Allow || state == "" && s.hasPermissionLocked(actor, action)) {
 			return nil
 		}
 		return errors.New("权限不足：缺少集群操作权限")
