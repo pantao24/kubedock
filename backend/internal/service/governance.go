@@ -213,36 +213,37 @@ func (s *KubeDockService) seedGovernanceData() {
 		UpdatedAt: now.Add(-6 * time.Hour),
 	}
 
-	// Seed 1 realistic pending approval ticket so Approval Center shines right out of the box
-	s.demoApprovals = []ApprovalItem{
-		{
-			ID:          "demo:101",
-			RunID:       0,
-			RunNumber:   18,
-			StepKey:     "approve-prod",
-			StepName:    "生产环境审批（双人会签）",
-			AppCode:     "pay-gateway",
-			AppName:     "支付网关服务",
-			ProjectCode: "payment-core",
-			ProjectName: "支付清算",
-			Tier:        "P0",
-			Branch:      "release/v3.2",
-			Commit:      "a94f2d1",
-			Initiator:   "小明",
-			Policy: ApprovalPolicy{
-				Mode:              "all",
-				ForbidSelfApprove: true,
-				Approvers:         []string{"张伟", "陈浩"},
-				TimeoutHours:      24,
+	if s.auth.demo {
+		s.demoApprovals = []ApprovalItem{
+			{
+				ID:          "demo:101",
+				RunID:       0,
+				RunNumber:   18,
+				StepKey:     "approve-prod",
+				StepName:    "生产环境审批（双人会签）",
+				AppCode:     "pay-gateway",
+				AppName:     "支付网关服务",
+				ProjectCode: "payment-core",
+				ProjectName: "支付清算",
+				Tier:        "P0",
+				Branch:      "release/v3.2",
+				Commit:      "a94f2d1",
+				Initiator:   "小明",
+				Policy: ApprovalPolicy{
+					Mode:              "all",
+					ForbidSelfApprove: true,
+					Approvers:         []string{"张伟", "陈浩"},
+					TimeoutHours:      24,
+				},
+				ApprovedBy:   []string{"陈浩"},
+				Status:       "pending",
+				IsDemoTicket: true,
+				CreatedAt:    now.Add(-18 * time.Minute),
+				UpdatedAt:    now.Add(-6 * time.Minute),
 			},
-			ApprovedBy:   []string{"陈浩"},
-			Status:       "pending",
-			IsDemoTicket: true,
-			CreatedAt:    now.Add(-18 * time.Minute),
-			UpdatedAt:    now.Add(-6 * time.Minute),
-		},
-	}
+		}
 
+	}
 	s.auditLogs = []AuditLog{
 		{
 			ID:        1,

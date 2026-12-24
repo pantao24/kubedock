@@ -667,6 +667,17 @@ func (s *KubeDockService) ApplyClusterYAML(ctx context.Context, id int64, rawYAM
 		}
 		for _, c := range required {
 			if authErr = s.authorizeClusterActionLocked(id, ns, c, actor); authErr != nil {
+				decision := s.evaluateTargetLocked(id, ns, c, actor, name)
+				if decision.Decision == Approve {
+					switch c {
+					case "resource:edit_compute":
+						authErr = &ApprovalRequiredError{Kind: "prod_edit_compute", Policy: decision}
+					case "resource:edit_env":
+						authErr = &ApprovalRequiredError{Kind: "prod_edit_env", Policy: decision}
+					case "resource:configmap_write":
+						authErr = &ApprovalRequiredError{Kind: "prod_configmap_write", Policy: decision}
+					}
+				}
 				break
 			}
 		}
@@ -712,6 +723,9 @@ func (s *KubeDockService) UpsertClusterConfigMap(ctx context.Context, id int64, 
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
 	authErr := s.authorizeClusterActionLocked(id, namespace, "resource:configmap_write", actor)
+	if decision := s.evaluateTargetLocked(id, namespace, "resource:configmap_write", actor, ""); decision.Decision == Approve {
+		authErr = &ApprovalRequiredError{Kind: "prod_configmap_write", Policy: decision}
+	}
 	if authErr == nil {
 		var release func()
 		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, "configmap", name)
@@ -865,6 +879,8 @@ const execTicketTTL = 30 * time.Second
 
 // ClusterExecTicket represents a short-lived, single-use credential authorizing one Pod WebSocket exec session.
 type ClusterExecTicket struct {
+	ApprovalUntil time.Time
+
 	Ticket        string
 	ClusterID     int64
 	ClusterName   string
@@ -939,7 +955,16 @@ func (s *KubeDockService) IssueClusterPodExecTicket(id int64, namespace, podName
 
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, ns, "exec", actor)
+	decision := s.execDecisionLocked(id, ns, actor)
+	member, _ := s.activeMemberLocked(actor)
+	authErr := decision.direct()
+	var approvalUntil time.Time
+	if decision.Decision == Approve && err == nil && d != nil {
+		approvalUntil, authErr = s.execApprovalLocked(ClusterExecTicket{ActorUsername: member.Username, MemberID: member.ID, ClusterID: id, ClusterName: cfg.Name, Namespace: ns, PodName: pod, Container: ctr}, decision, d)
+		if authErr == nil && approvalUntil.IsZero() {
+			authErr = &ApprovalRequiredError{Kind: "prod_exec", Policy: decision}
+		}
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_pod_exec", fmt.Sprintf("cluster/%d/%s/%s", id, ns, pod), "blocked", authErr.Error())
 		return nil, authErr
@@ -975,9 +1000,8 @@ func (s *KubeDockService) IssueClusterPodExecTicket(id int64, namespace, podName
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 
-	member, _ := s.activeMemberLocked(actor)
 	s.execTickets[token] = ClusterExecTicket{
-		ActorUsername: member.Username, MemberID: member.ID,
+		ActorUsername: member.Username, MemberID: member.ID, ApprovalUntil: approvalUntil,
 		Ticket:      token,
 		ClusterID:   id,
 		ClusterName: cfg.Name,
@@ -1052,7 +1076,22 @@ func (s *KubeDockService) RecordClusterPodExecAudit(t ClusterExecTicket, started
 
 func (s *KubeDockService) execAuthorizedLocked(t ClusterExecTicket) bool {
 	m, ok := s.activeMemberLocked(t.ActorUsername)
-	return ok && m.ID == t.MemberID && s.authorizeClusterActionLocked(t.ClusterID, t.Namespace, "exec", m.Username) == nil
+	if !ok || m.ID != t.MemberID {
+		return false
+	}
+	decision := s.execDecisionLocked(t.ClusterID, t.Namespace, m.Username)
+	if decision.Decision == Allow {
+		return true
+	}
+	if decision.Decision != Approve || !time.Now().Before(t.ApprovalUntil) {
+		return false
+	}
+	cfg, d, err := s.clusterByIDLocked(t.ClusterID)
+	if err != nil || cfg.Name != t.ClusterName || d == nil {
+		return false
+	}
+	until, err := s.execApprovalLocked(t, decision, d)
+	return err == nil && time.Now().Before(until)
 }
 
 func (s *KubeDockService) ClusterExecAuthorized(t ClusterExecTicket) bool {

@@ -13,6 +13,10 @@ import (
 )
 
 type CreateChangeRequest struct {
+	cd.ChangeFields
+	Pod            string `json:"pod,omitempty"`
+	Deployment     string `json:"deployment,omitempty"`
+	Name           string `json:"name,omitempty"`
 	Kind           string `json:"kind"`
 	ClusterID      int64  `json:"cluster_id"`
 	Namespace      string `json:"namespace"`
@@ -32,6 +36,10 @@ type ChangeVote struct {
 }
 
 type ChangeRequest struct {
+	ClusterName string           `json:"cluster_name,omitempty"`
+	WriteBase   cd.WriteSnapshot `json:"write_base"`
+	ConfigKeys  []string         `json:"config_keys,omitempty"`
+	ExecUntil   time.Time        `json:"exec_until"`
 	CreateChangeRequest
 	ID              int64              `json:"id"`
 	Status          string             `json:"status"`
@@ -95,9 +103,9 @@ func (s *KubeDockService) approverIDsLocked(p ApprovalPolicyRule, a *AppSummary,
 	return ids
 }
 
-func (s *KubeDockService) auditChangeLocked(actor string, id int64, status, msg string) {
+func (s *KubeDockService) auditChangeLocked(actor, kind string, id int64, status, msg string) {
 	n, r := s.resolveActorLocked(actor)
-	s.recordAuditLocked(n, r, "prod_scale", fmt.Sprintf("change/%d", id), status, msg)
+	s.recordAuditLocked(n, r, kind, fmt.Sprintf("change/%d", id), status, msg)
 	s.persistAsyncLocked()
 }
 
@@ -105,16 +113,24 @@ func (s *KubeDockService) CreateChangeRequest(ctx context.Context, q CreateChang
 	defer func() {
 		if err != nil {
 			s.mu.Lock()
-			s.auditChangeLocked(actor, 0, "blocked", err.Error())
+			s.auditChangeLocked(actor, q.Kind, 0, "blocked", err.Error())
 			s.mu.Unlock()
 		}
 	}()
-	if q.Kind != "prod_scale" || q.ResourceKind != "Deployment" || q.Namespace == "" || q.ResourceName == "" || q.TargetReplicas == nil || *q.TargetReplicas < 0 || *q.TargetReplicas > 100 || strings.TrimSpace(q.Reason) == "" {
-		return nil, errors.New("请填写生产部署、0 至 100 的目标副本数与申请原因")
+	if err := q.normalize(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(q.Reason) == "" {
+		return nil, errors.New("请填写申请原因")
+	}
+	action, _ := changeAction(q.Kind)
+	target := q.ResourceName
+	if q.ResourceKind != "Deployment" {
+		target = ""
 	}
 	s.mu.RLock()
 	cfg, d, e := s.clusterByIDLocked(q.ClusterID)
-	dec := s.evaluateTargetLocked(q.ClusterID, q.Namespace, "resource:scale", actor, q.ResourceName)
+	dec := s.evaluateTargetLocked(q.ClusterID, q.Namespace, action, actor, target)
 	s.mu.RUnlock()
 	if dec.Decision == Deny {
 		return nil, dec.direct()
@@ -122,35 +138,43 @@ func (s *KubeDockService) CreateChangeRequest(ctx context.Context, q CreateChang
 	if e != nil {
 		return nil, e
 	}
-	base, e := d.ReadScaleBase(ctx, q.Namespace, q.ResourceName)
+	var base cd.ScaleBase
+	var snapshot cd.WriteSnapshot
+	if q.Kind == "prod_scale" {
+		base, e = d.ReadScaleBase(ctx, q.Namespace, q.ResourceName)
+	} else {
+		snapshot, e = d.ReadWriteSnapshot(ctx, q.Kind, q.Namespace, q.ResourceName, q.Container)
+		base = snapshot.ScaleBase
+	}
 	if e != nil {
 		return nil, e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.activeMemberLocked(actor)
-	a, env, unique := s.bindingLocked(cfg.Name, q.Namespace, q.ResourceName)
+	a, env, unique := s.changeBindingLocked(cfg.Name, q.Namespace, q.ResourceName, q.ResourceKind)
 	perm, _ := s.resolveClusterPermissionsLocked(q.ClusterID, actor, q.Namespace)
-	dec = s.evaluateTargetLocked(q.ClusterID, q.Namespace, "resource:scale", actor, q.ResourceName)
-	if !ok || !unique || perm == nil || perm.ClusterName != cfg.Name || perm.Namespaces[q.Namespace].EnvTier != "prod" || dec.Decision == Deny {
-		return nil, errors.New("权限不足：无权申请该生产部署变更")
+	dec = s.evaluateTargetLocked(q.ClusterID, q.Namespace, action, actor, target)
+	if !ok || !unique || perm == nil || q.ResourceKind != "Deployment" && perm.Namespaces[q.Namespace].shared || perm.ClusterName != cfg.Name || perm.Namespaces[q.Namespace].EnvTier != "prod" || dec.Decision == Deny {
+		return nil, errors.New("权限不足：无权申请该生产资源变更")
 	}
-	if base.UID == "" || base.Replicas == *q.TargetReplicas {
+	if q.Kind != "prod_configmap_write" && base.UID == "" || q.Kind == "prod_scale" && base.Replicas == *q.TargetReplicas {
 		return nil, errors.New("部署缺少 UID 或副本数未变化")
 	}
-	if a == nil && (q.AppCode != "" || base.Managed || m.Role != RolePlatformAdmin) || a != nil && (q.AppCode != "" && q.AppCode != a.Code || base.App != a.Code || !base.Managed || m.Role != RolePlatformAdmin && !scopedApp(m, a)) {
+	if a == nil && (q.AppCode != "" || q.ResourceKind == "Deployment" && (base.Managed || m.Role != RolePlatformAdmin)) || a != nil && (q.AppCode != "" && q.AppCode != a.Code || base.App != a.Code || !base.Managed || m.Role != RolePlatformAdmin && !scopedApp(m, a)) {
 		return nil, errors.New("权限不足：无法验证目标应用归属")
 	}
 	now := time.Now().UTC()
 	cr := &ChangeRequest{CreateChangeRequest: q, RequesterID: m.ID, Requester: m.Username, Status: "pending", CreatedAt: now, UpdatedAt: now, Base: base, BaseReplicas: base.Replicas, Votes: []ChangeVote{}}
-	tier := ""
+	cr.ClusterName = cfg.Name
+	cr.WriteBase = snapshot
+	cr.setSummary()
 	if a != nil {
 		cr.AppCode = a.Code
 		cr.EnvCode = env.Code
 		cr.DesiredReplicas = env.Replicas
-		tier = a.Tier
 	}
-	cr.Policy = s.policyLocked("resource:scale", "prod", tier).clone()
+	cr.Policy = s.changePolicyLocked(dec.PolicyID).clone()
 	if cr.Policy.ID == 0 {
 		return nil, errors.New("未配置审批策略")
 	}
@@ -178,11 +202,15 @@ func (s *KubeDockService) CreateChangeRequest(ctx context.Context, q CreateChang
 	if e != nil {
 		return nil, e
 	}
-	s.auditChangeLocked(actor, cr.ID, cr.Status, cr.diff())
-	return cr, nil
+	s.auditChangeLocked(actor, cr.Kind, cr.ID, cr.Status, cr.diff())
+	s.notifyChange(cr, "approval_required", "生产变更待审批")
+	return cr.public(), nil
 }
 
 func (c *ChangeRequest) diff() string {
+	if c.Kind != "prod_scale" {
+		return fmt.Sprintf("%s 集群 %d %s/%s", c.Kind, c.ClusterID, c.Namespace, c.ResourceName)
+	}
 	return fmt.Sprintf("集群 %d %s/%s 副本 %d → %d", c.ClusterID, c.Namespace, c.ResourceName, c.BaseReplicas, *c.TargetReplicas)
 }
 
@@ -205,7 +233,7 @@ func (s *KubeDockService) ListChangeRequests(ctx context.Context, status, actor 
 		}
 		c.ID = row.ID
 		if m.Role == RolePlatformAdmin || m.ID == c.RequesterID || slices.Contains(c.CandidateIDs, m.ID) || slices.ContainsFunc(c.Votes, func(v ChangeVote) bool { return v.VoterID == m.ID }) {
-			out = append(out, c)
+			out = append(out, *c.public())
 		}
 	}
 	return out, nil
@@ -229,7 +257,7 @@ func (s *KubeDockService) transitionChange(ctx context.Context, id int64, q *Cha
 	var voter int64
 	var vote ChangeVote
 	now := time.Now().UTC()
-	if q != nil {
+	if q != nil && ok {
 		voter = m.ID
 		vote = ChangeVote{m.ID, m.Username, q.Decision, q.Comment, now}
 	}
@@ -247,8 +275,8 @@ func (s *KubeDockService) transitionChange(ctx context.Context, id int64, q *Cha
 			return "", nil, errors.New("变更申请已过期")
 		}
 		if q == nil {
-			if c.Status != "blocked_freeze" {
-				return "", nil, errors.New("仅可重试封网阻断的工单")
+			if c.Status != "blocked_freeze" && c.Status != "failed" {
+				return "", nil, errors.New("仅可重试执行失败或封网阻断的工单")
 			}
 			if m.Role != RolePlatformAdmin && m.ID != c.RequesterID && !slices.Contains(c.CandidateIDs, m.ID) {
 				return "", nil, errors.New("权限不足：无法重试")
@@ -277,19 +305,25 @@ func (s *KubeDockService) transitionChange(ctx context.Context, id int64, q *Cha
 		return c.Status, data, e
 	})
 	if err != nil {
-		s.auditChangeLocked(actor, id, "blocked", err.Error())
+		s.auditChangeLocked(actor, c.Kind, id, "blocked", err.Error())
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.auditChangeLocked(actor, id, c.Status, c.diff())
+	s.auditChangeLocked(actor, c.Kind, id, c.Status, c.diff())
 	s.mu.Unlock()
 	if c.Status == "executing" {
-		return s.executeScale(&c, actor)
+		if q != nil {
+			s.notifyChange(&c, "approval_approved", "生产变更审批通过")
+		}
+		return s.executeChange(&c, actor)
 	}
-	return &c, nil
+	if c.Status == "rejected" {
+		s.notifyChange(&c, "approval_rejected", "生产变更审批驳回")
+	}
+	return c.public(), nil
 }
 
-func (s *KubeDockService) executeScale(c *ChangeRequest, actor string) (*ChangeRequest, error) {
+func (s *KubeDockService) executeChange(c *ChangeRequest, actor string) (*ChangeRequest, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	s.mu.Lock()
@@ -308,22 +342,30 @@ func (s *KubeDockService) executeScale(c *ChangeRequest, actor string) (*ChangeR
 			b, e := json.Marshal(c)
 			return status, b, e
 		})
-		s.auditChangeLocked(actor, c.ID, status, c.diff()+" "+msg)
 		if err != nil {
 			return nil, err
 		}
-		return c, nil
+		s.auditChangeLocked(actor, c.Kind, c.ID, status, c.diff()+" "+msg)
+		if status == "succeeded" {
+			s.notifyChange(c, "approval_execution_succeeded", "生产变更执行成功")
+		} else {
+			s.notifyChange(c, "approval_execution_failed", "生产变更执行受阻")
+		}
+		return c.public(), nil
 	}
 	for {
 		cfg, d, e := s.clusterByIDLocked(c.ClusterID)
 		if e != nil {
 			return finish("failed", e.Error())
 		}
-		a, env, unique := s.bindingLocked(cfg.Name, c.Namespace, c.ResourceName)
-		if !unique || a == nil && c.AppCode != "" || a != nil && (a.Code != c.AppCode || env.Code != c.EnvCode || env.Replicas != c.DesiredReplicas) {
+		a, env, unique := s.changeBindingLocked(cfg.Name, c.Namespace, c.ResourceName, c.ResourceKind)
+		if c.ClusterName != "" && c.ClusterName != cfg.Name || !unique || a == nil && c.AppCode != "" || a != nil && (a.Code != c.AppCode || env.Code != c.EnvCode || env.Replicas != c.DesiredReplicas) {
 			return finish("stale", "平台配置或部署绑定已变化，请重新申请")
 		}
 		keys := scaleKeys(cfg.Name, c.Namespace, c.ResourceName, a, env)
+		if c.Kind == "prod_configmap_write" {
+			keys = []string{objectKey(cfg.Name, c.Namespace, "ConfigMap", c.ResourceName)}
+		}
 		release := s.claimLocked(keys)
 		if release == nil {
 			s.mu.Unlock()
@@ -338,15 +380,17 @@ func (s *KubeDockService) executeScale(c *ChangeRequest, actor string) (*ChangeR
 		}
 		defer release()
 		m, ok := s.activeMemberLocked(c.Requester)
-		dec := s.evaluateTargetLocked(c.ClusterID, c.Namespace, "resource:scale", c.Requester, c.ResourceName)
-		if !ok || m.ID != c.RequesterID || dec.Decision == Deny || !time.Now().Before(c.ExpiresAt) || m.Role != RolePlatformAdmin && !scopedApp(m, a) {
+		action, _ := changeAction(c.Kind)
+		target := c.ResourceName
+		if c.ResourceKind != "Deployment" {
+			target = ""
+		}
+		dec := s.evaluateTargetLocked(c.ClusterID, c.Namespace, action, c.Requester, target)
+		permissions, _ := s.resolveClusterPermissionsLocked(c.ClusterID, c.Requester, c.Namespace)
+		if !ok || m.ID != c.RequesterID || permissions == nil || permissions.Namespaces[c.Namespace].EnvTier != "prod" || c.ResourceKind != "Deployment" && permissions.Namespaces[c.Namespace].shared || dec.Decision == Deny || !time.Now().Before(c.ExpiresAt) || c.ResourceKind == "Deployment" && m.Role != RolePlatformAdmin && !scopedApp(m, a) {
 			return finish("stale", "申请人权限、范围或有效期已变化")
 		}
-		tier := ""
-		if a != nil {
-			tier = a.Tier
-		}
-		policy := s.policyLocked("resource:scale", "prod", tier)
+		policy := s.changePolicyLocked(dec.PolicyID)
 		if dec.PolicyID != c.Policy.ID || policy.ID != c.Policy.ID || !policy.UpdatedAt.Equal(c.Policy.UpdatedAt) || !slices.Equal(c.CandidateIDs, s.candidatesLocked(policy, a, m.ID)) {
 			return finish("stale", "审批策略或审批人资格已变化，请重新申请")
 		}
@@ -366,6 +410,15 @@ func (s *KubeDockService) executeScale(c *ChangeRequest, actor string) (*ChangeR
 			return finish("blocked_freeze", "生产封网中，解除后可重试")
 		}
 		final := c.Votes[len(c.Votes)-1].Username
+		if c.Kind != "prod_scale" {
+			s.mu.Unlock()
+			status, msg := runApprovedWrite(ctx, d, c, final)
+			s.mu.Lock()
+			if c.Kind == "prod_exec" && status == "succeeded" {
+				c.ExecUntil = time.Now().UTC().Add(30 * time.Minute)
+			}
+			return finish(status, msg)
+		}
 		s.mu.Unlock()
 		_, err := d.ScaleIfUnchanged(ctx, c.Namespace, c.ResourceName, c.Base, *c.TargetReplicas, c.Requester, final, c.ID)
 		s.mu.Lock()
@@ -378,7 +431,7 @@ func (s *KubeDockService) executeScale(c *ChangeRequest, actor string) (*ChangeR
 		a, env, _ = s.bindingLocked(cfg.Name, c.Namespace, c.ResourceName)
 		syncScale(a, env, *c.TargetReplicas)
 		if e := s.flushScaleLocked(); e != nil {
-			s.auditChangeLocked(actor, c.ID, "executing", "集群已写入，平台快照待对账")
+			s.auditChangeLocked(actor, c.Kind, c.ID, "executing", "集群已写入，平台快照待对账")
 			return nil, e
 		}
 		return finish("succeeded", "副本数已更新")
@@ -421,7 +474,12 @@ func (s *KubeDockService) ReconcileExecutingChanges(ctx context.Context) error {
 			return err
 		}
 		c.ID = row.ID
-		if err = s.reconcileScale(ctx, &c); err != nil {
+		if c.Kind == "prod_scale" {
+			err = s.reconcileScale(ctx, &c)
+		} else {
+			err = s.reconcileWrite(ctx, &c)
+		}
+		if err != nil {
 			result = err
 		}
 	}
@@ -467,7 +525,7 @@ func (s *KubeDockService) reconcileScale(ctx context.Context, c *ChangeRequest) 
 		return c.Status, b, e
 	})
 	if err == nil {
-		s.auditChangeLocked(c.Requester, c.ID, c.Status, c.Message)
+		s.auditChangeLocked(c.Requester, c.Kind, c.ID, c.Status, c.Message)
 	}
 	return err
 }

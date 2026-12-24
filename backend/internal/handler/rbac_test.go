@@ -3,6 +3,9 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+
 	"strings"
 	"testing"
 	"time"
@@ -164,4 +167,23 @@ func TestChangeRequestHTTPScale(t *testing.T) {
 		t.Fatal(text)
 	}
 	req("limin", path, `{"decision":"approve"}`, 400)
+}
+
+func TestStrictModeDemoApprovalIsolation(t *testing.T) {
+	t.Setenv("KUBEDOCK_DEMO_AUTH", "false")
+	hub := realtime.NewHub()
+	svc := service.NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), hub)
+	for _, item := range svc.ListApprovals() {
+		if item.ID == "demo:101" {
+			t.Fatal("strict mode exposed a demo approval")
+		}
+	}
+	srv := NewServer(svc, hub)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/demo/101/decide", nil)
+	r.SetPathValue("id", "101")
+	srv.handleDecideDemoApproval(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("got %d: %s", w.Code, w.Body)
+	}
 }
