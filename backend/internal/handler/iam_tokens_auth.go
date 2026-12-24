@@ -22,7 +22,11 @@ func bearerHeader(r *http.Request) string {
 func (s *Server) requestPrincipal(w http.ResponseWriter, r *http.Request) (service.TeamMember, bool) {
 	m, bearer, ok := s.svc.ResolveSession(r.Context(), cookieValue(r), r.Header.Get("X-KubeDock-User"), bearerHeader(r))
 	if !ok {
-		writeError(w, 401, "请先登录有效的在职账号")
+		if r.Pattern == "GET /api/v1/auth/me" {
+			s.authResponse(w, m, false)
+		} else {
+			writeError(w, 401, "请先登录有效的在职账号")
+		}
 		return m, false
 	}
 	if bearer.Token.ID == 0 {

@@ -50,6 +50,9 @@ func TestStrictSessionsAndProjectAccess(t *testing.T) {
 		}
 		return w
 	}
+	if me := check(401, "GET", "auth/me", "", nil); !strings.Contains(me.Body.String(), `"demo_auth_enabled":false`) {
+		t.Fatal(me.Body)
+	}
 	check(401, "GET", "apps", "", nil)
 	check(401, "PUT", "governance/freeze", `{"enabled":true}`, nil)
 	check(401, "POST", "auth/login", `{"username":"limin","password":"wrong"}`, nil)
@@ -132,6 +135,9 @@ func TestDemoAuthAndCORS(t *testing.T) {
 	hub := realtime.NewHub()
 	svc := service.NewKubeDockService(ci.NewMockRunner(), cd.NewMockDeployer(), hub)
 	s := NewServer(svc, hub)
+	if w := authRequest(s, "GET", "auth/me", "", "", nil); w.Code != 401 || !strings.Contains(w.Body.String(), `"demo_auth_enabled":true`) {
+		t.Fatal(w.Code, w.Body)
+	}
 	if w := authRequest(s, "POST", "auth/login", `{"username":"limin"}`, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"demo_auth_enabled":true`) {
 		t.Fatal(w.Body)
 	}
