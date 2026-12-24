@@ -31,7 +31,7 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid login")
 		return
 	}
-	m, token, err := s.svc.LoginWithStatus(q.Username, q.Password)
+	m, token, err := s.svc.LoginContext(r.Context(), q.Username, q.Password)
 	if errors.Is(err, service.ErrLocalUserDisabled) || errors.Is(err, service.ErrLocalUserStore) {
 		writeAccountError(w, err)
 		return
@@ -45,9 +45,8 @@ func (s *Server) handleAccountLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) accountRoute(pattern string, next func(http.ResponseWriter, *http.Request, service.TeamMember)) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		m, ok := s.svc.Authenticate(cookieValue(r), r.Header.Get("X-KubeDock-User"))
+		m, ok := s.requestPrincipal(w, r)
 		if !ok {
-			writeError(w, 401, "authentication required")
 			return
 		}
 		next(w, r, m)

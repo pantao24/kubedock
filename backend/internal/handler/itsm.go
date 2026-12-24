@@ -49,9 +49,8 @@ func (s *Server) handleITSMTickets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleITSMMutation(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.svc.Authenticate(cookieValue(r), r.Header.Get("X-KubeDock-User"))
+	m, ok := s.requestPrincipal(w, r)
 	if !ok {
-		writeError(w, 401, "请先登录有效的在职账号")
 		return
 	}
 	category, id, _ := strings.Cut(r.PathValue("ticketId"), ":")

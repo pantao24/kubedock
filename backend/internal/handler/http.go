@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/kubedock/kubedock/internal/engine/cd"
 	"github.com/kubedock/kubedock/internal/engine/dag"
@@ -33,12 +34,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	if origin := r.Header.Get("Origin"); origin != "" {
 		if !s.origins[origin] {
+			// A caller presenting only an explicit API credential does not
+			// rely on ambient browser credentials. Keep CORS headers absent.
+			if strings.HasPrefix(bearerHeader(r), "kd_") && cookieValue(r) == "" && r.Header.Get("X-KubeDock-User") == "" && r.Method != http.MethodOptions {
+				s.mux.ServeHTTP(w, r)
+				return
+			}
 			writeError(w, 403, "请求来源未获授权")
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		headers := "Content-Type, Last-Event-ID"
+		headers := "Content-Type, Last-Event-ID, Authorization"
 		if s.svc.DemoAuthEnabled() {
 			headers += ", X-KubeDock-User"
 		}
@@ -199,6 +206,8 @@ func (s *Server) routes() {
 	s.route("POST /api/v1/releases/{id}/canary/promote", s.handleCanaryControl(false))
 	s.route("POST /api/v1/releases/{id}/canary/abort", s.handleCanaryControl(true))
 	s.registerIAMRoutes(s.mux)
+	s.registerIAMTokenRoutes()
+	s.registerLoginProviders()
 }
 
 func (s *Server) handleListDockerfileTemplates(w http.ResponseWriter, r *http.Request) {

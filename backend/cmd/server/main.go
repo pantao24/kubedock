@@ -105,6 +105,11 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		svc.StartIAMSyncScheduler(ctx, 0)
+	}()
 	gcDone := make(chan struct{})
 	go func() {
 		defer close(gcDone)
@@ -125,6 +130,7 @@ func main() {
 	cancel()
 	<-stopped
 	<-gcDone
+	<-syncDone
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}

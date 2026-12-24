@@ -11,9 +11,8 @@ func (s *Server) registerIAMRoutes(mux *http.ServeMux) {
 	const root = "/api/v1/iam"
 	register := func(pattern string, admin bool, next func(http.ResponseWriter, *http.Request, service.TeamMember)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			actor, ok := s.svc.Authenticate(cookieValue(r), r.Header.Get("X-KubeDock-User"))
+			actor, ok := s.requestPrincipal(w, r)
 			if !ok {
-				writeError(w, 401, "请先登录有效的在职账号")
 				return
 			}
 			if admin && !s.svc.CanManageIAM(r.Context(), actor) {

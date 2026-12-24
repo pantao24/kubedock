@@ -28,6 +28,7 @@ type session struct {
 
 // Never derive a signing key from the predictable demo encryption fallback.
 type authState struct {
+	providers  *providerAuthState
 	demo       bool
 	signingKey [32]byte
 	hashes     map[string]string
@@ -36,7 +37,7 @@ type authState struct {
 
 func newAuthState() authState {
 	mode, configured := os.LookupEnv("KUBEDOCK_DEMO_AUTH")
-	a := authState{demo: !configured || strings.EqualFold(mode, "true"), sessions: make(map[string]session)}
+	a := authState{providers: &providerAuthState{}, demo: !configured || strings.EqualFold(mode, "true"), sessions: make(map[string]session)}
 	rand.Read(a.signingKey[:])
 	if !a.demo {
 		if err := json.Unmarshal([]byte(os.Getenv("KUBEDOCK_PASSWORD_HASHES")), &a.hashes); err != nil {
@@ -78,6 +79,20 @@ func (s *KubeDockService) Login(username, password string) (TeamMember, string, 
 }
 
 func (s *KubeDockService) LoginWithStatus(username, password string) (TeamMember, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.LoginContext(ctx, username, password)
+}
+
+func (s *KubeDockService) LoginContext(ctx context.Context, username, password string) (TeamMember, string, error) {
+	m, cookie, err := s.loginLocal(username, password)
+	if errors.Is(err, ErrLocalUserPassword) && password != "" {
+		return s.loginLDAP(ctx, username, password)
+	}
+	return m, cookie, err
+}
+
+func (s *KubeDockService) loginLocal(username, password string) (TeamMember, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var m TeamMember
@@ -113,6 +128,10 @@ func (s *KubeDockService) LoginWithStatus(username, password string) (TeamMember
 	default:
 		return TeamMember{}, "", ErrLocalUserStore
 	}
+	return s.issueSessionLocked(m)
+}
+
+func (s *KubeDockService) issueSessionLocked(m TeamMember) (TeamMember, string, error) {
 	now := time.Now()
 	for id, v := range s.auth.sessions {
 		if !now.Before(v.expires) {
@@ -203,6 +222,11 @@ func (s *KubeDockService) revokeSessionsLocked(memberID int64) {
 
 func (s *KubeDockService) activeMemberLocked(actor string) (TeamMember, bool) {
 	actor = strings.TrimSpace(actor)
+	if strings.HasPrefix(actor, iamSAActorPrefix) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return s.machineMemberLocked(ctx, actor)
+	}
 	if actor == "" {
 		return TeamMember{}, false
 	}

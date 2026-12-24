@@ -51,7 +51,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid login")
 		return
 	}
-	m, token, ok := s.svc.Login(q.Username, q.Password)
+	m, token, err := s.svc.LoginContext(r.Context(), q.Username, q.Password)
+	ok := err == nil
 	if ok {
 		s.svc.Logout(cookieValue(r))
 		s.sessionCookie(w, r, token, int(service.SessionTTL.Seconds()))
@@ -66,8 +67,10 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.svc.Authenticate(cookieValue(r), r.Header.Get("X-KubeDock-User"))
-	s.authResponse(w, m, ok)
+	m, ok := s.requestPrincipal(w, r)
+	if ok {
+		s.authResponse(w, m, true)
+	}
 }
 
 func allowedOrigins(demo bool) map[string]bool {
@@ -89,9 +92,8 @@ func allowedOrigins(demo bool) map[string]bool {
 // the matched pattern and decoded path values, including escaped URL segments.
 func (s *Server) route(pattern string, next http.HandlerFunc) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		m, ok := s.svc.Authenticate(cookieValue(r), r.Header.Get("X-KubeDock-User"))
+		m, ok := s.requestPrincipal(w, r)
 		if !ok {
-			writeError(w, 401, "请先登录有效的在职账号")
 			return
 		}
 		if !s.authorized(m, pattern, r) {
@@ -108,8 +110,8 @@ func (s *Server) route(pattern string, next http.HandlerFunc) {
 }
 
 func (s *Server) streamAuthorized(r *http.Request) bool {
-	m, ok := s.svc.Authenticate(cookieValue(r), r.Header.Get("X-KubeDock-User"))
-	if !ok || m.ID != principal(r).ID || !s.authorized(m, r.Pattern, r) {
+	m, bearer, ok := s.svc.ResolveSession(r.Context(), cookieValue(r), r.Header.Get("X-KubeDock-User"), bearerHeader(r))
+	if !ok || m.Username != principal(r).Username || (bearer.ScopeType != "" && !s.machineScopeAllows(r, bearer)) || !s.authorized(m, r.Pattern, r) {
 		return false
 	}
 	if strings.HasSuffix(r.Pattern, "/logs/stream") {
