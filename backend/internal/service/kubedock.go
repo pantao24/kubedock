@@ -26,6 +26,7 @@ import (
 var validAppCodeRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,40}$`)
 
 type AppSummary struct {
+	BuildClusterID  int64                     `json:"build_cluster_id,omitempty"`
 	ID              int64                     `json:"id"`
 	Code            string                    `json:"code"`
 	Name            string                    `json:"name"`
@@ -85,6 +86,7 @@ type EnvResourceSpec struct {
 }
 
 type CreateAppRequest struct {
+	BuildClusterID  int64                      `json:"build_cluster_id,omitempty"`
 	Code            string                     `json:"code"`
 	Name            string                     `json:"name"`
 	ProjectCode     string                     `json:"project_code"`
@@ -952,6 +954,12 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if req.BuildClusterID != 0 {
+		if err := s.validateBuildClusterLocked(req.BuildClusterID, actor); err != nil {
+			return nil, err
+		}
+	}
+
 	if _, exists := s.apps[code]; exists {
 		return nil, fmt.Errorf("应用标识 %q 已存在", code)
 	}
@@ -1179,8 +1187,9 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 		ImageRepository: imageRepo,
 		RegistryType:    registryType,
 		Dockerfile:      dfCfg,
+		BuildClusterID:  req.BuildClusterID,
 		PipelineSteps:   cloneSteps(steps),
-		PipelineYAML:    template.RenderPipelineYAML(code, steps),
+		PipelineYAML:    renderBuildPipeline(code, steps, req.BuildClusterID),
 		Environments:    envStates,
 	}
 	s.apps[code] = app
@@ -1556,6 +1565,10 @@ func (s *KubeDockService) ValidatePipeline(appCode string, steps []dag.StepDef) 
 }
 
 func (s *KubeDockService) UpdateAppPipeline(appCode string, steps []dag.StepDef) (*AppSummary, error) {
+	return s.UpdateAppPipelineConfig(appCode, steps, nil, "")
+}
+
+func (s *KubeDockService) UpdateAppPipelineConfig(appCode string, steps []dag.StepDef, buildClusterID *int64, actor string) (*AppSummary, error) {
 	if err := validateStepTypes(steps); err != nil {
 		return nil, err
 	}
@@ -1568,8 +1581,14 @@ func (s *KubeDockService) UpdateAppPipeline(appCode string, steps []dag.StepDef)
 	if !ok {
 		return nil, fmt.Errorf("app %q not found", appCode)
 	}
+	if buildClusterID != nil && *buildClusterID != app.BuildClusterID {
+		if err := s.validateBuildClusterLocked(*buildClusterID, actor); err != nil {
+			return nil, err
+		}
+		app.BuildClusterID = *buildClusterID
+	}
 	app.PipelineSteps = cloneSteps(steps)
-	app.PipelineYAML = template.RenderPipelineYAML(app.Code, steps)
+	app.PipelineYAML = renderBuildPipeline(app.Code, steps, app.BuildClusterID)
 	s.persistAsyncLocked()
 	cp := cloneApp(app)
 	s.hydrateAppOwnershipLocked(&cp)
@@ -1726,7 +1745,12 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			s.mu.Unlock()
 			return nil, errors.New("不支持的执行模式")
 		}
-		activeCIRunner = s.k8sCIRunner
+		var runnerErr error
+		activeCIRunner, runnerErr = s.buildRunnerLocked(app.BuildClusterID)
+		if runnerErr != nil {
+			s.mu.Unlock()
+			return nil, runnerErr
+		}
 		hasBuild := false
 		for _, step := range app.PipelineSteps {
 			if step.Type == dag.StepTypeKanikoBuild {

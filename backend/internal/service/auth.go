@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -21,6 +22,7 @@ const SessionTTL = 8 * time.Hour
 
 type session struct {
 	memberID int64
+	username string
 	expires  time.Time
 }
 
@@ -71,14 +73,35 @@ func (a *authState) sign(id string) string {
 }
 
 func (s *KubeDockService) Login(username, password string) (TeamMember, string, bool) {
-	if !s.auth.demo && (password == "" || len(password) > 72 || bcrypt.CompareHashAndPassword([]byte(s.auth.hashes[username]), []byte(password)) != nil) {
-		return TeamMember{}, "", false
-	}
+	m, token, err := s.LoginWithStatus(username, password)
+	return m, token, err == nil
+}
+
+func (s *KubeDockService) LoginWithStatus(username, password string) (TeamMember, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, ok := s.activeMemberLocked(username)
-	if !ok || m.Username != username {
-		return TeamMember{}, "", false
+	var m TeamMember
+	u, err := s.findLocalUserLocked(username)
+	switch {
+	case err == nil:
+		if u.Disabled {
+			return TeamMember{}, "", ErrLocalUserDisabled
+		}
+		if !matchesPassword(u.PasswordHash, password) {
+			return TeamMember{}, "", ErrLocalUserPassword
+		}
+		m = s.localMemberLocked(u)
+	case errors.Is(err, pgx.ErrNoRows):
+		if !s.auth.demo && !matchesPassword(s.auth.hashes[username], password) {
+			return TeamMember{}, "", ErrLocalUserPassword
+		}
+		var ok bool
+		m, ok = s.activeLegacyMemberLocked(username)
+		if !ok || m.Username != username {
+			return TeamMember{}, "", ErrLocalUserPassword
+		}
+	default:
+		return TeamMember{}, "", ErrLocalUserStore
 	}
 	now := time.Now()
 	for id, v := range s.auth.sessions {
@@ -87,7 +110,7 @@ func (s *KubeDockService) Login(username, password string) (TeamMember, string, 
 		}
 	}
 	if len(s.auth.sessions) >= 10000 {
-		return TeamMember{}, "", false
+		return TeamMember{}, "", ErrLocalUserPassword
 	}
 	id := rand.Text()
 	cookie := s.auth.sign(id)
@@ -98,19 +121,24 @@ func (s *KubeDockService) Login(username, password string) (TeamMember, string, 
 		defer cancel()
 		if err := store.SaveSession(ctx, hash, m.ID, m.Username, string(m.Role), expires); err != nil {
 			log.Printf("[postgres] persist login session: %v", err)
-			return TeamMember{}, "", false
+			return TeamMember{}, "", ErrLocalUserStore
 		}
 	}
-	s.auth.sessions[hash] = session{memberID: m.ID, expires: expires}
-	return m, cookie, true
+	s.auth.sessions[hash] = session{memberID: m.ID, username: m.Username, expires: expires}
+	return m, cookie, nil
 }
 
 func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.auth.demo && demoUsername != "" {
-		m, ok := s.activeMemberLocked(demoUsername)
-		return m, ok && m.Username == demoUsername
+		_, err := s.findLocalUserLocked(demoUsername)
+		if errors.Is(err, pgx.ErrNoRows) {
+			m, ok := s.activeLegacyMemberLocked(demoUsername)
+			if ok && m.Username == demoUsername {
+				return m, true
+			}
+		}
 	}
 	hash := sessionHash(cookie)
 	v, found := s.auth.sessions[hash]
@@ -125,12 +153,8 @@ func (s *KubeDockService) Authenticate(cookie, demoUsername string) (TeamMember,
 			return TeamMember{}, false
 		}
 	}
-	for _, m := range s.members {
-		if m.ID == v.memberID && m.Status == "active" {
-			return m, true
-		}
-	}
-	return TeamMember{}, false
+	m, active := s.activeMemberLocked(v.username)
+	return m, active && m.ID == v.memberID
 }
 
 func sessionHash(cookie string) string {
@@ -164,6 +188,21 @@ func (s *KubeDockService) revokeSessionsLocked(memberID int64) {
 }
 
 func (s *KubeDockService) activeMemberLocked(actor string) (TeamMember, bool) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return TeamMember{}, false
+	}
+	u, err := s.findLocalUserLocked(actor)
+	if err == nil {
+		return s.localMemberLocked(u), !u.Disabled
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return TeamMember{}, false
+	}
+	return s.activeLegacyMemberLocked(actor)
+}
+
+func (s *KubeDockService) activeLegacyMemberLocked(actor string) (TeamMember, bool) {
 	actor = strings.TrimSpace(actor)
 	var member TeamMember
 	found := false

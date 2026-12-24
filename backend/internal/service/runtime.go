@@ -95,7 +95,7 @@ func (s *KubeDockService) restoreRuntimeLocked(ctx context.Context, store db.Run
 		}
 	}
 	for _, row := range sessions {
-		s.auth.sessions[row.Hash] = session{memberID: row.UserID, expires: row.Expires}
+		s.auth.sessions[row.Hash] = session{memberID: row.UserID, username: row.Username, expires: row.Expires}
 	}
 	return nil
 }

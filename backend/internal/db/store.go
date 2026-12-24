@@ -183,6 +183,7 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		"migrations/000002_change_requests.up.sql",
 		"migrations/000003_runtime_persistence.up.sql",
 		"migrations/000004_cluster_metrics.up.sql",
+		"migrations/000005_local_users.up.sql",
 	} {
 		ddl, err := migrationsFS.ReadFile(path)
 		if err != nil {
