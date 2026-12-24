@@ -187,10 +187,8 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.store = store
-		s.changes = store
-		s.postgresDSNMasked = maskedDSN
 		s.apps = snap.Apps
+		s.gitSecrets = secrets.Git
 		s.webhookSecrets, s.registrySecrets, s.notifySecrets = secrets.Webhooks, secrets.Registries, secrets.Notifications
 		s.nextDeliveryID = max(1, snap.NextDeliveryID)
 		for _, d := range snap.WebhookDeliveries {
@@ -350,6 +348,12 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		if snap.NextAuditID > 0 {
 			s.nextAuditID = snap.NextAuditID
 		}
+		if err := s.restoreRuntimeLocked(ctx, runtimeStore(store)); err != nil {
+			return err
+		}
+		s.store = store
+		s.changes = store
+		s.postgresDSNMasked = maskedDSN
 		return nil
 	}
 	// AttachStore runs at startup, before serving requests.
@@ -424,7 +428,7 @@ func (s *KubeDockService) RuntimeStatus() RuntimeStatus {
 }
 
 func (s *KubeDockService) marshalStateLocked() ([]byte, error) {
-	encoded, err := s.sealSecrets(snapshotSecrets{Webhooks: s.webhookSecrets, Registries: s.registrySecrets, Notifications: s.notifySecrets, Clusters: s.clusterSecrets})
+	encoded, err := s.sealSecrets(snapshotSecrets{Webhooks: s.webhookSecrets, Registries: s.registrySecrets, Notifications: s.notifySecrets, Clusters: s.clusterSecrets, Git: s.gitSecrets})
 	if err != nil {
 		return nil, err
 	}
@@ -499,7 +503,7 @@ func (s *KubeDockService) saveSnapshots(store db.Store) {
 		s.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := store.SaveState(ctx, controlPlaneStateKey, data)
+		err := saveSnapshot(ctx, store, data)
 		s.snapshotWriter.Unlock()
 		cancel()
 		if err != nil {
@@ -973,5 +977,21 @@ func (s *KubeDockService) dispatchNotificationsAsync(eventType string, msg notif
 				log.Printf("[notify] send to %s failed: %v", target.Name, err)
 			}
 		}()
+	}
+}
+
+// Snapshot retries retain the original expected version. A conflict requires
+// reloading application state because a complete stale snapshot cannot be merged safely.
+func saveSnapshot(ctx context.Context, store db.Store, data []byte) error {
+	for attempt := 0; ; attempt++ {
+		err := store.SaveState(ctx, controlPlaneStateKey, data)
+		if err == nil || attempt == 2 || errors.Is(err, db.ErrStateConflict) || ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 50 * time.Millisecond):
+		}
 	}
 }

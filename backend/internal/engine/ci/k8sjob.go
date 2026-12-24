@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -441,9 +442,18 @@ func sanitizeDNSLabel(raw string, maxLen int) string {
 
 // RunStep creates an ephemeral K8s Job for the CI step, streams container logs in real time,
 // handles context cancellation with active Job cleanup, and waits for terminal completion.
-func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(LogEntry)) error {
+func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(LogEntry)) (runErr error) {
 	if emitLog == nil {
 		emitLog = func(LogEntry) {}
+	}
+	if !spec.GitAuth.Empty() {
+		emit := emitLog
+		emitLog = func(entry LogEntry) { entry.Message = spec.GitAuth.Redact(entry.Message); emit(entry) }
+		defer func() {
+			if runErr != nil && spec.GitAuth.Redact(runErr.Error()) != runErr.Error() {
+				runErr = errors.New(spec.GitAuth.Redact(runErr.Error()))
+			}
+		}()
 	}
 	if r.client == nil {
 		return fmt.Errorf("kubernetes client is not initialized")
@@ -456,7 +466,7 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 		if err := validateContext(spec); err != nil {
 			return err
 		}
-		if IsDemoRepository(spec.Repository) {
+		if spec.GitAuth.Empty() && IsDemoRepository(spec.Repository) {
 			emitLog(LogEntry{Level: "info", Message: "[demo-context] 示例仓库使用内置 nginx Dockerfile，不检出 Git 源码"})
 		} else {
 			emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[git-context] %s branch=%s commit=%s", SanitizeRepository(spec.Repository), spec.Branch, spec.Commit)})
@@ -474,6 +484,17 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 		return fmt.Errorf("create job %s/%s: %w", r.namespace, jobSpec.Name, err)
 	}
 
+	if spec.UseRealKaniko && !spec.GitAuth.Empty() {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: createdJob.Name + "-git", Namespace: r.namespace,
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: createdJob.Name, UID: createdJob.UID}}},
+			Data: spec.GitAuth.secretData(),
+		}
+		if _, err := r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+			r.deleteJobOnCancel(createdJob.Name, emitLog)
+			return fmt.Errorf("创建 Git 检出 Secret 失败: %w", err)
+		}
+	}
 	contextName := jobSpec.Name + "-context"
 	if spec.UseRealKaniko && spec.DockerfileContent != "" {
 		files := map[string]string{"Dockerfile": spec.DockerfileContent}
@@ -726,6 +747,9 @@ func (r *K8sJobRunner) describeJobFailure(ctx context.Context, jobName string, j
 	if pod, err := r.findJobPod(ctx, jobName); err == nil && pod != nil {
 		for _, cs := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
 			if term := cs.State.Terminated; term != nil && term.ExitCode != 0 {
+				if cs.Name == "git-checkout" {
+					return fmt.Errorf("Git 检出失败（退出码 %d），请检查仓库地址、凭据及分支或提交", term.ExitCode)
+				}
 				reason := term.Reason
 				if reason == "" {
 					reason = "Error"

@@ -377,7 +377,7 @@ func (s *KubeDockService) executeScale(c *ChangeRequest, actor string) (*ChangeR
 		}
 		a, env, _ = s.bindingLocked(cfg.Name, c.Namespace, c.ResourceName)
 		syncScale(a, env, *c.TargetReplicas)
-		if e := s.flushScaleLocked(); e != nil {
+		if e := s.flushSnapshotLocked(); e != nil {
 			s.auditChangeLocked(actor, c.ID, "executing", "集群已写入，平台快照待对账")
 			return nil, e
 		}
@@ -387,7 +387,7 @@ func (s *KubeDockService) executeScale(c *ChangeRequest, actor string) (*ChangeR
 
 // A successful change must not be marked complete ahead of its desired state.
 // Both snapshot writers take s.mu before snapshotWriter, never the reverse.
-func (s *KubeDockService) flushScaleLocked() error {
+func (s *KubeDockService) flushSnapshotLocked() error {
 	if s.store == nil {
 		return nil
 	}
@@ -399,7 +399,7 @@ func (s *KubeDockService) flushScaleLocked() error {
 	defer s.snapshotWriter.Unlock()
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
-	if err = s.store.SaveState(ctx, controlPlaneStateKey, b); err != nil {
+	if err = saveSnapshot(ctx, s.store, b); err != nil {
 		return err
 	}
 	s.pendingSnapshot = nil
@@ -451,7 +451,7 @@ func (s *KubeDockService) reconcileScale(ctx context.Context, c *ChangeRequest) 
 	c.Message = "执行中断，无法确认结果，请人工核对。未重复下发"
 	if unique && base.UID == c.Base.UID && base.LastChange == fmt.Sprint(c.ID) && base.Replicas == *c.TargetReplicas && (a == nil && c.AppCode == "" || a != nil && a.Code == c.AppCode && env.Code == c.EnvCode && (env.Replicas == c.DesiredReplicas || env.Replicas == base.Replicas)) {
 		syncScale(a, env, base.Replicas)
-		if err = s.flushScaleLocked(); err != nil {
+		if err = s.flushSnapshotLocked(); err != nil {
 			return err
 		}
 		c.Status = "succeeded"

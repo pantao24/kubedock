@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,7 +64,9 @@ type Store interface {
 
 // PostgresStore implements Store backed by a pgxpool PostgreSQL connection pool.
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	stateMu  sync.Mutex
+	versions map[string]int64
 }
 
 var _ Store = (*PostgresStore)(nil)
@@ -169,6 +172,9 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		_ = tx.Rollback(ctx)
 	}()
 
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(713061114)`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
 		return fmt.Errorf("apply migration %s: %w", governanceStateMigrationPath, err)
 	}
@@ -179,6 +185,13 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 	}
 	if _, err = tx.Exec(ctx, string(ddl)); err != nil {
 		return err
+	}
+	ddl, err = migrationsFS.ReadFile("migrations/000003_runtime_persistence.up.sql")
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, string(ddl)); err != nil {
+		return fmt.Errorf("apply runtime migration: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration %s: %w", governanceStateMigrationPath, err)
@@ -200,18 +213,32 @@ func (s *PostgresStore) SaveState(ctx context.Context, key string, data []byte) 
 		return errors.New("state payload must be valid JSON")
 	}
 
-	const q = `
-INSERT INTO kubedock_state (key, payload, updated_at)
-VALUES ($1, $2, now())
-ON CONFLICT (key) DO UPDATE
-SET payload = EXCLUDED.payload,
-    updated_at = now()
-`
-	if _, err := s.pool.Exec(ctx, q, key, data); err != nil {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	version := s.versions[key]
+	var next int64
+	var err error
+	if version == 0 {
+		err = s.pool.QueryRow(ctx, `INSERT INTO kubedock_state (key,payload) VALUES ($1,$2)
+    ON CONFLICT (key) DO NOTHING RETURNING version`, key, data).Scan(&next)
+	} else {
+		err = s.pool.QueryRow(ctx, `UPDATE kubedock_state SET payload=$3, updated_at=now(), version=version+1
+    WHERE key=$1 AND version=$2 RETURNING version`, key, version, data).Scan(&next)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStateConflict
+	}
+	if err != nil {
 		return fmt.Errorf("save state %q: %w", key, err)
 	}
+	if s.versions == nil {
+		s.versions = make(map[string]int64)
+	}
+	s.versions[key] = next
 	return nil
 }
+
+var ErrStateConflict = errors.New("control plane snapshot version conflict")
 
 // LoadState fetches a JSON state snapshot by key. Returns (nil, false, nil) if not found.
 func (s *PostgresStore) LoadState(ctx context.Context, key string) ([]byte, bool, error) {
@@ -219,15 +246,22 @@ func (s *PostgresStore) LoadState(ctx context.Context, key string) ([]byte, bool
 		return nil, false, errors.New("state key must not be empty")
 	}
 
-	const q = `SELECT payload FROM kubedock_state WHERE key = $1`
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	const q = `SELECT payload, version FROM kubedock_state WHERE key = $1`
 	var data []byte
-	err := s.pool.QueryRow(ctx, q, key).Scan(&data)
+	var version int64
+	err := s.pool.QueryRow(ctx, q, key).Scan(&data, &version)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false, nil
 		}
 		return nil, false, fmt.Errorf("load state %q: %w", key, err)
 	}
+	if s.versions == nil {
+		s.versions = make(map[string]int64)
+	}
+	s.versions[key] = version
 	return data, true, nil
 }
 

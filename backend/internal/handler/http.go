@@ -874,17 +874,19 @@ func (s *Server) handleListGitCreds(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddGitCred(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name     string `json:"name"`
-		Provider string `json:"provider"`
-		BaseURL  string `json:"base_url"`
-		Username string `json:"username"`
-		Token    string `json:"token"`
+		Name          string `json:"name"`
+		Provider      string `json:"provider"`
+		BaseURL       string `json:"base_url"`
+		Username      string `json:"username"`
+		Token         string `json:"token"`
+		SSHPrivateKey string `json:"ssh_private_key"`
+		KnownHosts    string `json:"known_hosts"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	item, err := s.svc.AddGitCredential(req.Name, req.Provider, req.BaseURL, req.Username, req.Token)
+	item, err := s.svc.AddGitCredentialWithSSH(req.Name, req.Provider, req.BaseURL, req.Username, req.Token, req.SSHPrivateKey, req.KnownHosts)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
