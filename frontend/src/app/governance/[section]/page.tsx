@@ -5,6 +5,10 @@ import ApprovalPoliciesPanel from "@/components/ApprovalPoliciesPanel";
 import RolesGovernancePanel from "@/components/RolesGovernancePanel";
 import { apiFetch, rbacRequest } from "@/lib/api";
 
+import StatusBadge from "@/components/ui/StatusBadge";
+import { STATUS_BADGE } from "@/components/ui/statusBadgeMeta";
+import LocalAccounts from "@/components/LocalAccounts";
+import { useToast } from "@/components/ui/Toast";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -53,12 +57,6 @@ const TABS = [
   { id: "audit", label: "孤儿巡检与封网审计", icon: FileSearch },
 ];
 
-const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
-  active: { label: "在职", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
-  departed: { label: "已离职", cls: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
-  transferred: { label: "已转组", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" },
-};
-
 export default function GovernanceSectionPage() {
   const confirm = useConfirm();
   const params = useParams<{ section: string }>();
@@ -78,7 +76,42 @@ export default function GovernanceSectionPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [orphans, setOrphans] = useState<OrphanServiceItem[]>([]);
+  const [auditFilters, setAuditFilters] = useState({ actor: "", action: "", status: "" });
+  const [exporting, setExporting] = useState(false);
+  const { toast: exportToast, notify: notifyExport } = useToast();
+
+  async function exportAudit(format: "csv" | "json") {
+    const query = new URLSearchParams({ format });
+    for (const [key, value] of Object.entries(auditFilters)) {
+      if (value) query.set(key, value);
+    }
+    setExporting(true);
+    try {
+      const response = await apiFetch(`${API_BASE}/audit-logs/export?${query}`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error || `审计导出失败（HTTP ${response.status}）`);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `audit-logs.${format}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notifyExport(`已触发 ${format.toUpperCase()} 下载`);
+    } catch (err) {
+      notifyExport(err instanceof Error ? err.message : "审计导出失败", "error");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const filteredAuditLogs = auditLogs.filter((log) =>
+    (!auditFilters.actor || log.actor === auditFilters.actor) &&
+    (!auditFilters.action || log.action === auditFilters.action) &&
+    (!auditFilters.status || log.status === auditFilters.status)
+  );
   const [showForm, setShowForm] = useState(false);
   const [showMergeForm, setShowMergeForm] = useState(false);
   const [showSplitForm, setShowSplitForm] = useState(false);
@@ -1338,6 +1371,7 @@ export default function GovernanceSectionPage() {
       {/* ==================== TAB 3: MEMBERS, STATUS & HANDOVER ==================== */}
       {section === "members" && (
         <div className="space-y-5">
+          {handoverAny && <LocalAccounts roles={roles} />}
           <Link href="/governance/roles" className="inline-flex items-center gap-2 text-xs text-sky-300 hover:underline">
             <KeyRound size={14} /> 查看 {roles.length} 个角色的权限明细
           </Link>
@@ -1501,7 +1535,6 @@ export default function GovernanceSectionPage() {
             <div className="divide-y divide-slate-800/80">
               {members.map((m) => {
                 const st = m.status || "active";
-                const badge = STATUS_BADGE[st] || STATUS_BADGE.active;
                 return (
                   <div
                     key={m.id}
@@ -1511,11 +1544,7 @@ export default function GovernanceSectionPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-white">{m.display_name}</span>
                         <span className="font-mono text-slate-400">@{m.username}</span>
-                        <span
-                          className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${badge.cls}`}
-                        >
-                          {badge.label}
-                        </span>
+                        <StatusBadge status={st} />
                         {currentUser?.username === m.username && (
                           <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
                             当前账号
@@ -1777,14 +1806,33 @@ export default function GovernanceSectionPage() {
           <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-5">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white">
-                全链路不可篡改审计日志 ({auditLogs.length})
+                全链路不可篡改审计日志 ({filteredAuditLogs.length})
               </h3>
               <span className="text-[11px] text-slate-400">
                 记录所有团队更名/合并、离职交接、发布审批以及被安全护栏拦截的越权操作
               </span>
             </div>
+            <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+              {(["actor", "action", "status"] as const).map((key) => (
+                <label key={key} className="flex items-center gap-1">
+                  {{ actor: "操作人", action: "操作", status: "状态" }[key]}
+                  <select className="rounded-lg border border-slate-700 bg-slate-900 p-2" value={auditFilters[key]}
+                    onChange={(event) => setAuditFilters({ ...auditFilters, [key]: event.target.value })}>
+                    <option value="">全部</option>
+                    {[...new Set(auditLogs.map((log) => log[key]))].sort().map((value) => <option key={value}>{value}</option>)}
+                  </select>
+                </label>
+              ))}
+              {(["csv", "json"] as const).map((format) => (
+                <button key={format} type="button" disabled={exporting} onClick={() => exportAudit(format)}
+                  className="rounded-lg border border-slate-700 px-3 py-2 text-sky-300 disabled:opacity-50">
+                  导出 {format.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            {exportToast}
             <div className="divide-y divide-slate-800/80">
-              {auditLogs.map((log) => (
+              {filteredAuditLogs.map((log) => (
                 <div
                   key={log.id}
                   className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs"

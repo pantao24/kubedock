@@ -5,6 +5,7 @@ import { useToast } from "@/components/ui/ToastProvider";
 
 import { apiFetch, responseError } from "@/lib/api";
 
+import BuildClusterSelect from "./BuildClusterSelect";
 import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -80,13 +81,51 @@ export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
       config: s.config ? { ...s.config } : undefined,
     }))
   );
+  const [clusterId, setClusterId] = useState(app.build_cluster_id ?? 0);
+  const [yamlDraft, setYamlDraft] = useState<string | null>(null);
+  const [yamlError, setYamlError] = useState("");
+  const [parsing, setParsing] = useState(false);
+
+  useEffect(() => {
+    setClusterId(app.build_cluster_id ?? 0);
+    setYamlDraft(null);
+    setYamlError("");
+  }, [app.code, app.build_cluster_id]);
+
+  async function importYaml() {
+    setParsing(true);
+    setYamlError("");
+    try {
+      const response = await apiFetch(`${API_BASE}/pipelines/parse-yaml`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ yaml: yamlDraft }),
+      });
+      const result: { valid?: boolean; error?: string; errors?: string[]; steps?: StepDef[]; build_cluster_id?: number } =
+        await response.json().catch(() => ({}));
+      if (!response.ok || result.valid === false || !Array.isArray(result.steps)) {
+        throw new Error(result.error || result.errors?.join("；") || `YAML 流水线无效（HTTP ${response.status}）`);
+      }
+      setClusterId(result.build_cluster_id ?? 0);
+      setValidation(null);
+      setSteps(result.steps.map(({ key, name, type, depends_on, config }) => ({
+        key, name, type, depends_on: depends_on ?? [], config,
+      })));
+      setYamlDraft(null);
+    } catch (err) {
+      setYamlError(err instanceof Error ? err.message : "无法解析 YAML");
+    } finally {
+      setParsing(false);
+    }
+  }
+
   const [validation, setValidation] = useState<PipelineValidationResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const toast = useToast();
   const [saveError, setSaveError] = useState("");
 
-  const isDirty = JSON.stringify(steps) !== JSON.stringify((app.pipeline_steps || []).map((step) => ({ ...step, depends_on: step.depends_on || [] })));
+  const isDirty = clusterId !== (app.build_cluster_id ?? 0) || JSON.stringify(steps) !== JSON.stringify((app.pipeline_steps || []).map((step) => ({ ...step, depends_on: step.depends_on || [] })));
   useUnsavedChanges(isDirty, onDirtyChange);
 
   useEffect(() => {
@@ -101,17 +140,19 @@ export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
 
   // Live DAG validation (cycle detection + topological layering + .pipeline.yaml sync)
   useEffect(() => {
+    const controller = new AbortController();
     const timer = setTimeout(() => {
       apiFetch(`${API_BASE}/pipelines/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ app_code: app.code, steps }),
+        signal: controller.signal,
       })
         .then((r) => r.json())
         .then((d: PipelineValidationResult) => setValidation(d))
         .catch(() => {});
     }, 120);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [app.code, steps]);
 
   const handleAddStep = () => {
@@ -176,7 +217,7 @@ export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
       const res = await apiFetch(`${API_BASE}/apps/${app.code}/pipeline`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ steps }),
+        body: JSON.stringify({ steps, build_cluster_id: clusterId }),
       });
       if (!res.ok) throw await responseError(res, "保存失败");
       onSaved(await res.json());
@@ -190,16 +231,19 @@ export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
     }
   };
 
+  const pipelineYaml = validation?.pipeline_yaml?.replace(/^build_cluster_id:.*\n/m, "")
+    .replace(/^version: v1\n/, clusterId ? `version: v1\nbuild_cluster_id: ${clusterId}\n` : "version: v1\n");
+
   const handleCopyYAML = async () => {
-    if (!validation?.pipeline_yaml) return;
-    await navigator.clipboard.writeText(validation.pipeline_yaml);
+    if (!pipelineYaml) return;
+    await navigator.clipboard.writeText(pipelineYaml);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
 
   const handleDownloadYAML = () => {
-    if (!validation?.pipeline_yaml) return;
-    const blob = new Blob([validation.pipeline_yaml], { type: "text/yaml;charset=utf-8" });
+    if (!pipelineYaml) return;
+    const blob = new Blob([pipelineYaml], { type: "text/yaml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -325,6 +369,8 @@ export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
           </div>
         )}
       </div>
+
+      <BuildClusterSelect value={clusterId} onChange={setClusterId} />
 
       {/* Bottom Split: Step Cards Form + .pipeline.yaml Sync */}
       {isDirty && <p role="status" className="mb-2 text-xs text-amber-300">有未保存的修改</p>}
@@ -463,9 +509,24 @@ export default function PipelineEditor({ app, onSaved, onDirtyChange }: Props) {
               </button>
             </div>
           </div>
-          <pre className="flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-xs leading-6 text-sky-300">
-            {validation?.pipeline_yaml || "# 正在生成 .pipeline.yaml..."}
-          </pre>
+          <button type="button" disabled={parsing} className="mb-2 self-start text-xs text-sky-300" onClick={() => {
+            setYamlError("");
+            setYamlDraft(yamlDraft === null ? pipelineYaml ?? "" : null);
+          }}>{yamlDraft === null ? "编辑 / 从 YAML 导入" : "返回同步预览"}</button>
+          {yamlDraft !== null ? (
+            <div className="space-y-2">
+              <textarea aria-label=".pipeline.yaml" rows={15} disabled={parsing} value={yamlDraft}
+                onChange={(event) => setYamlDraft(event.target.value)}
+                className="w-full rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-xs text-sky-300" />
+              {yamlError && <p role="alert" className="text-xs text-rose-400">{yamlError}</p>}
+              <button type="button" disabled={parsing || !yamlDraft.trim()} onClick={importYaml}
+                className="rounded-lg bg-sky-600 px-3 py-2 text-xs text-white disabled:opacity-50">
+                解析并同步到表单
+              </button>
+            </div>
+          ) : <pre className="flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-xs leading-6 text-sky-300">
+            {pipelineYaml || "# 正在生成 .pipeline.yaml..."}
+          </pre>}
         </div>
       </div>
     </div>

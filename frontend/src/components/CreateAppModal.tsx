@@ -1,5 +1,7 @@
 "use client";
 
+import BuildClusterSelect from "./BuildClusterSelect";
+
 import Modal from "@/components/ui/Modal";
 import { apiFetch } from "@/lib/api";
 
@@ -201,6 +203,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   }));
 
   // Step 4: Pipeline Preset
+  const [buildClusterId, setBuildClusterId] = useState(0);
   const [pipelinePreset, setPipelinePreset] = useState<"standard" | "fast">("standard");
   const [copiedAllHint, setCopiedAllHint] = useState("");
 
@@ -413,6 +416,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           registry_type: registryType,
           dockerfile: { ...dfConfig, port: containerPort },
           pipeline_preset: pipelinePreset,
+          build_cluster_id: buildClusterId || undefined,
           enabled_envs: enabledEnvs,
           env_configs: selectedEnvConfigs,
           dev_strategy: devCfg.strategy,
@@ -461,6 +465,7 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
       onClose={onClose}
     >
       <div className="flex min-h-0 flex-col overflow-auto">
+        <div className="px-5 pt-3"><BuildClusterSelect value={buildClusterId} onChange={setBuildClusterId} /></div>
 
         {/* 4-Step Indicator */}
         <div className="grid grid-cols-2 gap-1 border-b border-slate-800 bg-slate-900/50 px-6 py-3 text-xs sm:grid-cols-4">

@@ -1,3 +1,5 @@
+import { STATUS_BADGE } from "./statusBadgeMeta";
+
 const statuses = {
   succeeded: ["成功", "success"],
   running: ["进行中", "info"],
@@ -19,6 +21,8 @@ export function getStatus(status: string) {
 }
 
 export default function StatusBadge({ status, weight }: { status: string; weight?: number }) {
+  const memberBadge = Object.hasOwn(STATUS_BADGE, status) ? STATUS_BADGE[status] : undefined;
+  if (memberBadge) return <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${memberBadge.cls}`}>{memberBadge.label}</span>;
   const [label, tone] = getStatus(status);
   return <span className={`kd-tone-${tone} kd-tinted rounded-full px-2.5 py-0.5 text-xs font-medium`}>{label}{status === "waiting_promote" && weight !== undefined && `（${weight}%）`}</span>;
 }

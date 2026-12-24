@@ -1,7 +1,9 @@
 "use client";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 
-import { apiFetch } from "@/lib/api";
+import { useToast } from "@/components/ui/Toast";
+import type { LaneRouting } from "@/lib/types";
+import { apiFetch, rbacRequest } from "@/lib/api";
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -28,10 +30,35 @@ import {
 } from "@/lib/types";
 import { useGovernance } from "@/components/UserContext";
 
+function RoutingBadge({ routing }: { routing: LaneRouting }) {
+  const ingress = routing.routing_mode === "ingress_header";
+  return (
+    <span title={routing.routing_note} className={`inline-block rounded px-2 py-0.5 text-[11px] ${ingress ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-800 text-slate-300"}`}>
+      {ingress ? "Ingress Header 染色已生效" : routing.routing_mode === "service_only" ? "仅 Service 内网" : "路由状态未知"}
+      {routing.ingress_name && ` · ${routing.ingress_name}`}
+    </span>
+  );
+}
+
+function remainingTTL(expiresAt: string, now: number) {
+  const remaining = Date.parse(expiresAt) - now;
+  if (!Number.isFinite(remaining)) return "有效期未知";
+  if (remaining <= 0) return "已到期";
+  const minutes = Math.ceil(remaining / 60000);
+  return `剩余 ${Math.floor(minutes / 1440)} 天 ${Math.floor(minutes / 60) % 24} 小时 ${minutes % 60} 分`;
+}
+
 export default function SwimlanesPage() {
   const confirm = useConfirm();
   const { actorHeaders, runtimeStatus, refreshGovernance } = useGovernance();
 
+  const { toast, notify } = useToast();
+  const [now, setNow] = useState(() => Date.now());
+  const [extending, setExtending] = useState(false);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const [swimlanes, setSwimlanes] = useState<Swimlane[]>([]);
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [allowedEnvs, setAllowedEnvs] = useState<EnvironmentTemplate[]>([]);
@@ -53,6 +80,19 @@ export default function SwimlanesPage() {
 
   const [copiedHeader, setCopiedHeader] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  async function extendLane(code: string) {
+    setExtending(true);
+    try {
+      await rbacRequest(`swimlanes/${encodeURIComponent(code)}/extend`, "POST", { extend_days: 7 });
+      notify("泳道已续期 7 天");
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "续期失败", "error");
+    } finally {
+      setExtending(false);
+    }
+  }
 
   const loadAll = useCallback(async () => {
     try {
@@ -328,9 +368,13 @@ export default function SwimlanesPage() {
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Clock className="h-3 w-3" />
-                      TTL {lane.ttl_days}d · {lane.owner}
+                      {remainingTTL(lane.expires_at, now)} · {lane.owner}
                     </span>
                   </div>
+                  <RoutingBadge routing={lane.routing_mode ? lane : (
+                    lane.services.find((service) => service.routing_mode === "ingress_header") ??
+                    lane.services.find((service) => service.routing_mode === "service_only") ?? lane
+                  )} />
                 </button>
               );
             })
@@ -339,6 +383,11 @@ export default function SwimlanesPage() {
 
         {/* Right: Active Swimlane Detail + Visual Routing Topology */}
         <div className="space-y-5 lg:col-span-8">
+          {toast}
+          {activeLane && <button type="button" disabled={extending} onClick={() => extendLane(activeLane.code)}
+            className="rounded-lg bg-sky-600 px-3 py-2 text-xs text-white disabled:opacity-50">
+            续期 +7 天
+          </button>}
           {!activeLane ? (
             <div className="rounded-2xl border border-slate-800 bg-[#0f1629] p-12 text-center text-xs text-slate-400">
               请从左侧选择一条特性泳道查看流量染色路由。
@@ -446,7 +495,7 @@ export default function SwimlanesPage() {
                                   : "bg-slate-800 text-slate-400"
                               }`}
                             >
-                              {laneSvc ? "命中泳道" : "回落 base"}
+                              {laneSvc ? <RoutingBadge routing={laneSvc} /> : "回落 base"}
                             </span>
                           </div>
                           {laneSvc ? (

@@ -134,6 +134,7 @@ export interface YAMLPreviewResponse {
 }
 
 export interface AppSummary {
+  build_cluster_id?: number;
   id: number;
   code: string;
   name: string;
@@ -645,7 +646,13 @@ export interface EnvironmentTemplate {
   order: number;
 }
 
-export interface LaneService {
+export interface LaneRouting {
+  routing_mode?: "ingress_header" | "service_only";
+  ingress_name?: string;
+  routing_note?: string;
+}
+
+export interface LaneService extends LaneRouting {
   app_code: string;
   app_name: string;
   branch: string;
@@ -658,7 +665,7 @@ export interface LaneService {
   deployed_at: string;
 }
 
-export interface Swimlane {
+export interface Swimlane extends LaneRouting {
   id: number;
   code: string;
   name: string;
