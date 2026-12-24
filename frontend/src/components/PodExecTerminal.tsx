@@ -13,7 +13,9 @@ import {
   Unplug,
 } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
-import { apiFetch } from "@/lib/api";
+import ProductionApproval, { useToast } from "./ProductionApproval";
+import type { ProductionChangeInput } from "@/lib/types";
+import { apiFetch, requiresApproval } from "@/lib/api";
 import { API_BASE } from "@/lib/types";
 
 interface Props {
@@ -58,6 +60,17 @@ export default function PodExecTerminal({
   const [container, setContainer] = useState(initialContainer || containers[0] || "");
   const [shell, setShell] = useState<"auto" | "sh" | "bash">("auto");
   const [state, setState] = useState<ConnState>("idle");
+  const [approval, setApproval] = useState<ProductionChangeInput>();
+  const { toast, notify } = useToast();
+  const [execUntil, setExecUntil] = useState<number>();
+  const [remaining, setRemaining] = useState(0);
+  useEffect(() => {
+    if (!execUntil) return;
+    const update = () => setRemaining(Math.max(0, Math.ceil((execUntil - Date.now()) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [execUntil]);
   const [statusNote, setStatusNote] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
 
@@ -198,6 +211,13 @@ export default function PodExecTerminal({
       );
       const data = await res.json().catch(() => ({}));
       if (mySeq !== sessionSeqRef.current) return;
+      setExecUntil(data.exec_until ? Date.parse(data.exec_until) : undefined);
+      if (requiresApproval(res, data, "prod_exec")) {
+        setState("error");
+        setStatusNote(data.error || "生产终端需要审批");
+        setApproval({ kind: "prod_exec", cluster_id: Number(clusterId), namespace, resource_name: podName, container });
+        return;
+      }
       if (!res.ok || !data.ticket || !data.ws_path) {
         const errMsg = data.error || "申请容器终端票据失败";
         setState("error");
@@ -354,6 +374,14 @@ export default function PodExecTerminal({
           : "flex h-full flex-col gap-3"
       }
     >
+      {toast}
+      {execUntil && <p role="status" className="text-xs text-slate-400">
+        {remaining > 0 ? `生产终端放行剩余 ${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒` : "生产终端放行已过期"}
+      </p>}
+      {approval && <ProductionApproval input={approval} onClose={() => setApproval(undefined)} onSubmitted={(id) => {
+        setApproval(undefined);
+        notify(id);
+      }} />}
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -410,6 +438,7 @@ export default function PodExecTerminal({
             type="button"
             onClick={() => termRef.current?.clear()}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            aria-label="清空终端屏幕"
             title="清屏"
           >
             <Trash2 className="h-3 w-3" />
@@ -419,6 +448,7 @@ export default function PodExecTerminal({
             type="button"
             onClick={() => setFullscreen((v) => !v)}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            aria-label={fullscreen ? "退出终端全屏" : "全屏显示终端"}
             title={fullscreen ? "退出全屏" : "全屏终端"}
           >
             {fullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}

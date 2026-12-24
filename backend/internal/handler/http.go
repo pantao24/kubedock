@@ -365,6 +365,11 @@ func (s *Server) handleTestCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeClusterErr(w http.ResponseWriter, err error) {
+	var required *service.ApprovalRequiredError
+	if errors.As(err, &required) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"approval_required": true, "code": "approval_required", "error": required.Error(), "kind": required.Kind, "policy": required.Policy, "create_path": "/api/v1/change-requests"})
+		return
+	}
 	if service.IsPermissionDeniedErr(err) {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
@@ -1168,7 +1173,12 @@ func (s *Server) handleUpdateEnvConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	env, err := s.svc.UpdateEnvironmentConfig(code, envCode, req, principal(r).Username)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		var required *service.ApprovalRequiredError
+		if errors.As(err, &required) {
+			writeClusterErr(w, err)
+		} else {
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, env)
@@ -1517,6 +1527,10 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDecideDemoApproval(w http.ResponseWriter, r *http.Request) {
+	if !s.svc.DemoAuthEnabled() {
+		writeError(w, http.StatusForbidden, "严格模式已关闭演示审批")
+		return
+	}
 	id := "demo:" + r.PathValue("id")
 	var req struct {
 		Approved bool   `json:"approved"`

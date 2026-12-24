@@ -1,22 +1,8 @@
 "use client";
 
+import Modal from "@/components/ui/Modal";
 import { apiFetch } from "@/lib/api";
 
-import React, { useEffect, useState } from "react";
-import {
-  X,
-  ChevronRight,
-  ChevronLeft,
-  Sparkles,
-  FileCode2,
-  Rocket,
-  Check,
-  AlertCircle,
-  Copy,
-  Cpu,
-  Gauge,
-  Globe,
-} from "lucide-react";
 import {
   API_BASE,
   AppSummary,
@@ -29,6 +15,20 @@ import {
   Team,
   TeamMember,
 } from "@/lib/types";
+import {
+  AlertCircle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Cpu,
+  FileCode2,
+  Gauge,
+  Globe,
+  Rocket,
+  Sparkles
+} from "lucide-react";
+import { useEffect, useState } from "react";
 
 interface Props {
   open: boolean;
@@ -452,28 +452,15 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
   const focusedTotalMemLim = parseMiMemory(focusedEnvCfg.memory_limit) * focusedEnvCfg.replicas;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d1425] shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-white">新建 K8s 应用向导</h2>
-              <p className="text-xs text-slate-400">
-                4 步配齐归属项目、Dockerfile、CPU/内存/副本配额与 CI/CD 流水线，告别手写 YAML
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+    <Modal
+      title="新建 K8s 应用向导"
+      description="4 步配齐归属项目、Dockerfile、CPU/内存/副本配额与 CI/CD 流水线，告别手写 YAML"
+      icon={<Sparkles className="h-4 w-4 text-sky-400" />}
+      size="2xl"
+      busy={submitting}
+      onClose={onClose}
+    >
+      <div className="flex min-h-0 flex-col overflow-auto">
 
         {/* 4-Step Indicator */}
         <div className="grid grid-cols-2 gap-1 border-b border-slate-800 bg-slate-900/50 px-6 py-3 text-xs sm:grid-cols-4">
@@ -1270,6 +1257,6 @@ export default function CreateAppModal({ open, onClose, onCreated }: Props) {
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

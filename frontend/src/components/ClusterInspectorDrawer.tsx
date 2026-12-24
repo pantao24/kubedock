@@ -1,48 +1,26 @@
 "use client";
 
-import { formatCores, formatBytes, pct, formatAge } from "@/lib/format";
-
-import LogViewer from "@/components/ui/LogViewer";
-import React, { useCallback, useEffect, useState } from "react";
-import {
-  Activity,
-  AlertCircle,
-  AlertTriangle,
-  Box,
-  Check,
-  Clock,
-  Copy,
-  Edit3,
-  FileCode2,
-  Globe,
-  HardDrive,
-  History,
-  Info,
-  KeyRound,
-  Layers,
-  Lock,
-  PauseCircle,
-  PlayCircle,
-  Plus,
-  Radio,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  ScrollText,
-  Server,
-  ShieldCheck,
-  Terminal,
-  Trash2,
-  X,
-} from "lucide-react";
-import { ScaleButton } from "./DeploymentScale";
-import { getActionDecision, canApplyKind, hasGlobalPermission, systemNamespaces } from "@/lib/clusterPermissions";
-import PodExecTerminal from "@/components/PodExecTerminal";
-import { apiFetch } from "@/lib/api";
+import InspectorConfigMapPanel from "@/components/cluster/inspector/InspectorConfigMapPanel";
+import InspectorDeletePanel from "@/components/cluster/inspector/InspectorDeletePanel";
+import InspectorDeploymentPanel from "@/components/cluster/inspector/InspectorDeploymentPanel";
+import InspectorEventsPanel from "@/components/cluster/inspector/InspectorEventsPanel";
+import InspectorIngressPanel from "@/components/cluster/inspector/InspectorIngressPanel";
+import InspectorLogsPanel from "@/components/cluster/inspector/InspectorLogsPanel";
+import InspectorNodePanel from "@/components/cluster/inspector/InspectorNodePanel";
+import InspectorPersistentVolumeClaimPanel from "@/components/cluster/inspector/InspectorPersistentVolumeClaimPanel";
+import InspectorPodPanel from "@/components/cluster/inspector/InspectorPodPanel";
+import InspectorSecretPanel from "@/components/cluster/inspector/InspectorSecretPanel";
+import InspectorServicePanel from "@/components/cluster/inspector/InspectorServicePanel";
+import InspectorTerminalPanel from "@/components/cluster/inspector/InspectorTerminalPanel";
+import InspectorYamlPanel from "@/components/cluster/inspector/InspectorYamlPanel";
+import ProductionApproval, { useToast } from "./ProductionApproval";
+import { deploymentApproval } from "./cluster/inspector/deploymentApproval";
+import type { ProductionChangeInput } from "@/lib/types";
+import { apiFetch, requiresApproval } from "@/lib/api";
+import { canApplyKind, getActionDecision, hasGlobalPermission, systemNamespaces } from "@/lib/clusterPermissions";
 import {
   API_BASE,
   ClusterConfigMapInfo,
-  ClusterPermissionSummary,
   ClusterStatefulSetInfo,
   ClusterDaemonSetInfo,
   ClusterJobInfo,
@@ -52,10 +30,35 @@ import {
   ClusterIngressInfo,
   ClusterNodeInfo,
   ClusterPVCInfo,
+  ClusterPermissionSummary,
   ClusterPodInfo,
   ClusterSecretInfo,
   ClusterServiceInfo,
 } from "@/lib/types";
+import {
+  Activity,
+  AlertCircle,
+  Box,
+  FileCode2,
+  Globe,
+  HardDrive,
+  Info,
+  KeyRound,
+  Layers,
+  Lock,
+  PauseCircle,
+  Pin,
+  PlayCircle,
+  RotateCcw,
+  ScrollText,
+  Server,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  X
+} from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ScaleButton } from "./DeploymentScale";
 
 export type InspectedTarget =
   | { kind: "Node"; data: ClusterNodeInfo }
@@ -101,6 +104,9 @@ export default function ClusterInspectorDrawer({
   const [eventsLoading, setEventsLoading] = useState(false);
 
   // YAML viewer + online editor
+  const [approval, setApproval] = useState<ProductionChangeInput>();
+  const { toast, notify } = useToast();
+  const [originalYAML, setOriginalYAML] = useState("");
   const [yamlText, setYamlText] = useState("");
   const [yamlEditing, setYamlEditing] = useState(false);
   const [yamlSaving, setYamlSaving] = useState(false);
@@ -139,6 +145,8 @@ export default function ClusterInspectorDrawer({
     if (!target) return;
     setActiveTab(initialTab);
     setEvents([]);
+    setApproval(undefined);
+    setOriginalYAML("");
     setYamlText("");
     setYamlEditing(false);
     setCmEditing(false);
@@ -164,25 +172,31 @@ export default function ClusterInspectorDrawer({
     }
   }, [target, initialTab]);
 
+  const drawerRef = useRef<HTMLDialogElement>(null);
+  const [pinned, setPinned] = useState(false);
+  const [wideScreen, setWideScreen] = useState(false);
+  const pinnedOpen = pinned && wideScreen;
+  const open = target !== null;
+
   useEffect(() => {
-    if (!target) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || activeTab === "terminal") return;
-      if (document.querySelector("dialog[open]")) return;
-      if (deleteOpen) {
-        setDeleteOpen(false);
-        return;
-      }
-      if (yamlEditing || cmEditing) {
-        setDrawerErr("编辑中的草稿已保留，请使用编辑区的保存或取消按钮。");
-        return;
-      }
-      if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable], .xterm")) return;
-      onClose();
+    const media = window.matchMedia("(min-width: 80rem)");
+    const update = () => setWideScreen(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const drawer = drawerRef.current!;
+    const opener = document.activeElement;
+    if (pinnedOpen) drawer.show();
+    else drawer.showModal();
+    return () => {
+      drawer.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [target, onClose, activeTab, deleteOpen, yamlEditing, cmEditing]);
+  }, [open, pinnedOpen]);
 
   const namespace = target && target.kind !== "Node" ? target.data.namespace : "";
   const allowed = (action: string) => getActionDecision(clusterPerms, namespace, action).decision === "allow";
@@ -193,7 +207,7 @@ export default function ClusterInspectorDrawer({
   const canRead = allowed("resource:read");
   const canLogs = allowed("resource:logs");
   const runningPod = target?.kind === "Pod" && target.data.phase === "Running";
-  const canExec = runningPod && allowed("resource:exec");
+  const canExec = runningPod && getActionDecision(clusterPerms, namespace, "resource:exec").decision !== "deny";
   const supportsYAML = canRead && target !== null && target.kind !== "Node" && target.kind !== "Secret";
 
   const isProtected =
@@ -204,9 +218,14 @@ export default function ClusterInspectorDrawer({
         target.data.namespace === "default" &&
         target.data.name === "kubernetes"));
 
-  const canApply = !!target && !isProtected && canApplyKind(clusterPerms, namespace, target.kind);
+  const canApply = !!target && !isProtected && canApplyKind(clusterPerms, namespace, target.kind, true);
+  const deploymentApprovalKinds = target?.kind === "Deployment" && !isProtected
+    ? (["prod_edit_compute", "prod_edit_env"] as const).filter((kind) =>
+        getActionDecision(clusterPerms, namespace, kind === "prod_edit_compute" ? "resource:edit_compute" : "resource:edit_env").decision === "approve")
+    : [];
+  const canEditYAML = canApply || deploymentApprovalKinds.length > 0;
   const canRotate = allowed("resource:secret_rotate") && !isProtected;
-  const canEditConfig = allowed("resource:configmap_write") && !isProtected;
+  const canEditConfig = getActionDecision(clusterPerms, namespace, "resource:configmap_write").decision !== "deny" && !isProtected;
   const canDeleteResource =
     allowed("resource:delete") &&
     !isProtected &&
@@ -244,6 +263,7 @@ export default function ClusterInspectorDrawer({
         )}/${encodeURIComponent(target.data.name)}/yaml`
       );
       const data = await res.json().catch(() => ({}));
+      setOriginalYAML(res.ok ? data.yaml || "" : "");
       setYamlText(res.ok ? data.yaml || "" : `# 加载 YAML 失败：${data.error || "未知错误"}`);
     } finally {
       setYamlLoading(false);
@@ -418,6 +438,18 @@ export default function ClusterInspectorDrawer({
     setTimeout(() => setCopiedKey(null), 1600);
   };
 
+  const requestDeploymentApproval = (kind: "prod_edit_compute" | "prod_edit_env") => {
+    if (target.kind !== "Deployment") return;
+    setDrawerErr("");
+    try {
+      setApproval(deploymentApproval(originalYAML, yamlText, {
+        cluster_id: Number(clusterId), namespace: target.data.namespace, resource_name: target.data.name,
+      }, kind));
+    } catch (error) {
+      setDrawerErr(error instanceof Error ? error.message : "无法读取变更内容");
+    }
+  };
+
   const handleSaveYAML = async () => {
     if (!canApply || target.kind === "Node" || target.kind === "Pod") return;
     setYamlSaving(true);
@@ -430,6 +462,13 @@ export default function ClusterInspectorDrawer({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (target.kind === "Deployment") {
+          for (const kind of ["prod_edit_compute", "prod_edit_env"] as const) {
+            if (!requiresApproval(res, data, kind)) continue;
+            requestDeploymentApproval(kind);
+            return;
+          }
+        }
         setDrawerErr(data.error || "保存 YAML 失败");
         return;
       }
@@ -462,6 +501,10 @@ export default function ClusterInspectorDrawer({
       );
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (requiresApproval(res, body, "prod_configmap_write")) {
+          setApproval({ kind: "prod_configmap_write", cluster_id: Number(clusterId), namespace: target.data.namespace, resource_name: target.data.name, data });
+          return;
+        }
         setDrawerErr(body.error || "更新 ConfigMap 失败");
         return;
       }
@@ -523,12 +566,30 @@ export default function ClusterInspectorDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-      <div className="flex-1" onClick={onClose} />
-      <aside
-        aria-label="资源详情检查器"
-        className="flex h-full w-full max-w-2xl flex-col border-l border-slate-700 bg-[#0d1425] shadow-2xl"
-      >
+    <dialog
+      ref={drawerRef}
+      aria-label="资源详情检查器"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (activeTab === "terminal") return;
+        if (deleteOpen) setDeleteOpen(false);
+        else if (yamlEditing || cmEditing) setDrawerErr("编辑中的草稿已保留，请使用编辑区的保存或取消按钮。");
+        else onClose();
+      }}
+      onKeyDown={(event) => {
+        if (pinnedOpen && event.key === "Escape" && !event.defaultPrevented && activeTab !== "terminal") {
+          event.preventDefault();
+          if (deleteOpen) setDeleteOpen(false);
+          else if (yamlEditing || cmEditing) setDrawerErr("编辑中的草稿已保留，请使用编辑区的保存或取消按钮。");
+          else if (!(event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], .xterm"))) onClose();
+        }
+      }}
+      onClick={(event) => {
+        if (!pinnedOpen && event.target === event.currentTarget) onClose();
+      }}
+      className="fixed inset-y-0 right-0 left-auto z-50 m-0 h-dvh max-h-none w-full max-w-2xl overflow-visible border-l border-slate-700 bg-[#0d1425] text-slate-200 shadow-2xl backdrop:bg-[var(--kd-modal-backdrop)] backdrop:backdrop-blur-xs"
+    >
+      <div className="flex h-full flex-col">
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
           <div className="min-w-0">
@@ -560,14 +621,25 @@ export default function ClusterInspectorDrawer({
             </h2>
           </div>
 
-          <button
-            type="button"
-            aria-label="关闭检查器"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label={pinnedOpen ? "切换为遮罩检查器" : "固定检查器侧栏"}
+              aria-pressed={pinnedOpen}
+              onClick={() => setPinned((previous) => !previous)}
+              className="hidden rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white aria-pressed:text-sky-400 xl:inline-flex"
+            >
+              <Pin size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="关闭检查器"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {/* Drawer Tabs + Quick Actions */}
@@ -659,41 +731,15 @@ export default function ClusterInspectorDrawer({
 
         {/* Typed-Name Production Delete Confirmation Guardrail */}
         {canDeleteResource && deleteOpen && (
-          <div className="border-b border-rose-500/30 bg-rose-500/10 px-5 py-3 text-xs">
-            <div className="flex items-start gap-2 text-rose-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <div className="flex-1">
-                <div className="font-semibold">高危生产操作确认：永久删除 {target.kind}</div>
-                <p className="mt-0.5 text-[11px] opacity-90">
-                  请输入完整资源名称 <code className="kd-inline-code rounded px-1.5 py-0.5 font-mono">{target.data.name}</code> 以解锁删除按钮（该操作将写入审计日志）。
-                </p>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  <input
-                    value={deleteConfirmName}
-                    onChange={(e) => setDeleteConfirmName(e.target.value)}
-                    placeholder={`输入 ${target.data.name} 确认`}
-                    className="min-w-[200px] flex-1 rounded-lg border border-rose-500/40 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setDeleteOpen(false)}
-                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deleting || deleteConfirmName.trim() !== target.data.name}
-                    onClick={handleConfirmDelete}
-                    className="rounded-lg bg-rose-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-40"
-                  >
-                    {deleting ? "删除中..." : "确认永久删除"}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+            <InspectorDeletePanel
+              target={target}
+              deleteConfirmName={deleteConfirmName}
+              setDeleteConfirmName={setDeleteConfirmName}
+              setDeleteOpen={setDeleteOpen}
+              deleting={deleting}
+              handleConfirmDelete={handleConfirmDelete}
+            />
+          )}
 
         {/* Drawer Error Banner */}
         {drawerErr && (
@@ -707,877 +753,150 @@ export default function ClusterInspectorDrawer({
         <div className="flex-1 overflow-y-auto p-5 text-xs">
           {/* NODE OVERVIEW */}
           {activeTab === "overview" && target.kind === "Node" && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div>
-                  <div className="text-[10px] text-slate-500">状态</div>
-                  <div className="mt-1 font-medium text-emerald-400">
-                    {target.data.status} {target.data.unschedulable ? "· 已禁止调度" : "· 可调度"}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">内网 IP / 架构</div>
-                  <div className="mt-1 font-mono text-white">
-                    {target.data.internal_ip || "—"} · {target.data.architecture}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">Kubelet 版本</div>
-                  <div className="mt-1 font-mono text-slate-200">{target.data.kubelet_version}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">操作系统 / 运行时</div>
-                  <div className="mt-1 text-slate-200">
-                    {target.data.os_image || "—"} · {target.data.container_runtime}
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="font-semibold text-white">节点资源分配水位</div>
-                <div>
-                  <div className="mb-1 flex justify-between font-mono text-[11px]">
-                    <span className="text-slate-400">CPU Request</span>
-                    <span className="text-white">
-                      {formatCores(target.data.cpu_requested_millis)} / {formatCores(target.data.cpu_allocatable_millis)} ({pct(target.data.cpu_requested_millis, target.data.cpu_allocatable_millis)}%)
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-[#2563eb]"
-                      style={{ width: `${pct(target.data.cpu_requested_millis, target.data.cpu_allocatable_millis)}%` }}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div className="mb-1 flex justify-between font-mono text-[11px]">
-                    <span className="text-slate-400">Memory Request</span>
-                    <span className="text-white">
-                      {formatBytes(target.data.memory_requested_bytes)} / {formatBytes(target.data.memory_allocatable_bytes)} ({pct(target.data.memory_requested_bytes, target.data.memory_allocatable_bytes)}%)
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-[#0ea5e9]"
-                      style={{ width: `${pct(target.data.memory_requested_bytes, target.data.memory_allocatable_bytes)}%` }}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div className="mb-1 flex justify-between font-mono text-[11px]">
-                    <span className="text-slate-400">Pods 容量</span>
-                    <span className="text-white">
-                      {target.data.pod_count} / {target.data.pod_capacity || "—"}
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-emerald-500"
-                      style={{ width: `${pct(target.data.pod_count, target.data.pod_capacity || 110)}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {target.data.labels && Object.keys(target.data.labels).length > 0 && (
-                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                  <div className="mb-2 font-semibold text-white">节点 Labels</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {Object.entries(target.data.labels).map(([k, v]) => (
-                      <span
-                        key={k}
-                        className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
-                      >
-                        {k}={v || "true"}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            <InspectorNodePanel
+              target={target}
+            />
           )}
+
+          {toast}
+          {approval && <ProductionApproval input={approval} onClose={() => setApproval(undefined)} onSubmitted={(id) => {
+            if (approval.kind === "prod_configmap_write") setCmEditing(false);
+            else setYamlEditing(false);
+            setApproval(undefined);
+            notify(id);
+          }} />}
 
           {/* DEPLOYMENT OVERVIEW */}
           {activeTab === "overview" && target.kind === "Deployment" && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div>
-                  <div className="text-[10px] text-slate-500">副本健康</div>
-                  <div className="mt-1 font-mono text-sm font-semibold text-white">
-                    {target.data.ready_replicas} / {target.data.desired_replicas} Ready
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">更新策略</div>
-                  <div className="mt-1 font-mono text-slate-200">{target.data.strategy}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">托管来源</div>
-                  <div className="mt-1 text-slate-200">
-                    {target.data.managed_by_kubedock ? "KubeDock 平台纳管" : "集群原生工作负载"}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">运行时长</div>
-                  <div className="mt-1 font-mono text-slate-200">{formatAge(target.data.created_at)}</div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="mb-2 font-semibold text-white">容器镜像</div>
-                <div className="space-y-1.5">
-                  {target.data.images.map((img, i) => (
-                    <div
-                      key={i}
-                      className="break-all rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px] text-sky-300"
-                    >
-                      {img}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {target.data.labels && Object.keys(target.data.labels).length > 0 && (
-                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                  <div className="mb-2 font-semibold text-white">Labels</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {Object.entries(target.data.labels).map(([k, v]) => (
-                      <span
-                        key={k}
-                        className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
-                      >
-                        {k}={v}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            <InspectorDeploymentPanel
+              target={target}
+              onEditConfig={canEditYAML ? () => setActiveTab("yaml") : undefined}
+            />
           )}
 
           {/* POD OVERVIEW */}
           {activeTab === "overview" && target.kind === "Pod" && (
-            <div className="space-y-4">
-              {(!target.data.ready || target.data.phase !== "Running") && target.data.diagnosis && (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
-                  <div className="flex items-start gap-2 text-amber-200">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-                    <div>
-                      <div className="font-semibold">中文故障诊断：{target.data.diagnosis}</div>
-                      {target.data.suggestion && (
-                        <p className="mt-1 leading-5 text-amber-200/85">{target.data.suggestion}</p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div>
-                  <div className="text-[10px] text-slate-500">运行阶段 / 就绪</div>
-                  <div className="mt-1 font-mono font-medium text-white">
-                    {target.data.reason || target.data.phase} ({target.data.ready_count})
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">重启次数</div>
-                  <div className="mt-1 font-mono text-white">{target.data.restarts} 次</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">调度节点</div>
-                  <div className="mt-1 font-mono text-slate-200">{target.data.node_name || "未调度"}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">Pod IP / 时长</div>
-                  <div className="mt-1 font-mono text-slate-200">
-                    {target.data.pod_ip || "—"} · {formatAge(target.data.created_at)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">CPU Request / Limit</div>
-                  <div className="mt-1 font-mono text-slate-200">
-                    {formatCores(target.data.cpu_request_millis)} / {formatCores(target.data.cpu_limit_millis || 0)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">内存 Request / Limit</div>
-                  <div className="mt-1 font-mono text-slate-200">
-                    {formatBytes(target.data.memory_request_bytes)} / {formatBytes(target.data.memory_limit_bytes || 0)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="mb-2 font-semibold text-white">容器列表与快捷操作</div>
-                <div className="space-y-2">
-                  {target.data.containers.map((c, idx) => (
-                    <div
-                      key={c}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px]"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-white">{c}</div>
-                        <div className="mt-0.5 break-all text-sky-300">{target.data.images[idx] || "—"}</div>
-                      </div>
-                      {(canLogs || canExec) && (
-                        <div className="flex shrink-0 items-center gap-1.5 font-sans">
-                          {canLogs && <button
-                            type="button"
-                            onClick={() => {
-                              setContainer(c);
-                              setActiveTab("logs");
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/50 hover:text-sky-300"
-                          >
-                            <ScrollText className="h-3 w-3" />
-                            实时日志
-                          </button>}
-                          {canExec && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setContainer(c);
-                                setActiveTab("terminal");
-                              }}
-                              className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
-                            >
-                              <Terminal className="h-3 w-3" />
-                              进入终端
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <InspectorPodPanel
+              target={target}
+              canLogs={canLogs}
+              canExec={canExec}
+              setContainer={setContainer}
+              setActiveTab={setActiveTab}
+            />
           )}
 
           {/* SERVICE OVERVIEW */}
           {activeTab === "overview" && target.kind === "Service" && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div>
-                  <div className="text-[10px] text-slate-500">服务类型</div>
-                  <div className="mt-1 font-mono font-semibold text-white">{target.data.type}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">Cluster IP</div>
-                  <div className="mt-1 font-mono text-white">{target.data.cluster_ip || "None (Headless)"}</div>
-                </div>
-                <div className="col-span-2">
-                  <div className="text-[10px] text-slate-500">端口映射</div>
-                  <div className="mt-1 flex flex-wrap gap-1.5">
-                    {target.data.ports.length === 0 ? (
-                      <span className="text-slate-500">—</span>
-                    ) : (
-                      target.data.ports.map((port, idx) => (
-                        <span
-                          key={idx}
-                          className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-sky-300"
-                        >
-                          {port}
-                        </span>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="mb-2 font-semibold text-white">流量选择器 (Selector)</div>
-                {target.data.selector && Object.keys(target.data.selector).length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {Object.entries(target.data.selector).map(([k, v]) => (
-                      <span
-                        key={k}
-                        className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
-                      >
-                        {k}={v}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-slate-500">未配置 Selector（外部或手动 Endpoints）</div>
-                )}
-              </div>
-            </div>
+            <InspectorServicePanel
+              target={target}
+            />
           )}
 
           {/* INGRESS OVERVIEW */}
           {activeTab === "overview" && target.kind === "Ingress" && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div>
-                  <div className="text-[10px] text-slate-500">Ingress Class</div>
-                  <div className="mt-1 font-mono text-white">{target.data.class_name || "default"}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">HTTPS / TLS 加密</div>
-                  <div className="mt-1 font-medium text-emerald-400">
-                    {target.data.tls ? "已开启 TLS 证书" : "仅 HTTP 访问"}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="mb-2 font-semibold text-white">域名与转发规则</div>
-                <div className="space-y-2">
-                  {(target.data.paths.length ? target.data.paths : target.data.hosts).map((rule, idx) => (
-                    <div
-                      key={idx}
-                      className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px] text-sky-300"
-                    >
-                      {rule}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
+            <InspectorIngressPanel
+              target={target}
+            />
           )}
 
           {/* CONFIGMAP OVERVIEW + INLINE KEY-VALUE EDITOR */}
           {activeTab === "overview" && target.kind === "ConfigMap" && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-400">
-                  共 {cmEditing ? cmRows.length : target.data.data_keys.length} 项配置键值 · 创建于 {formatAge(target.data.created_at)} 前
-                </span>
-                {canEditConfig && (
-                  <div className="flex items-center gap-1.5">
-                    {cmEditing ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setCmRows((prev) => [...prev, { key: "", value: "" }])}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-slate-800"
-                        >
-                          <Plus className="h-3 w-3" />
-                          加一项
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCmEditing(false);
-                            setCmRows(
-                              target.data.data_keys.map((k) => ({
-                                key: k,
-                                value: target.data.data?.[k] ?? "",
-                              }))
-                            );
-                          }}
-                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          disabled={cmSaving}
-                          onClick={handleSaveConfigMap}
-                          className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-medium text-white hover:bg-sky-400 disabled:opacity-50"
-                        >
-                          <Save className="h-3 w-3" />
-                          {cmSaving ? "保存中..." : "保存更改"}
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const keys = target.data.data_keys.length
-                            ? target.data.data_keys
-                            : Object.keys(target.data.data || {});
-                          setCmRows(
-                            keys.length > 0
-                              ? keys.map((k) => ({ key: k, value: target.data.data?.[k] ?? "" }))
-                              : [{ key: "", value: "" }]
-                          );
-                          setCmEditing(true);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-500/50"
-                      >
-                        <Edit3 className="h-3 w-3" />
-                        在线编辑键值
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {canEditConfig && cmEditing ? (
-                <div className="space-y-2.5">
-                  {cmRows.map((row, idx) => {
-                    const lineCount = row.value ? row.value.split("\n").length : 1;
-                    const rows = Math.min(12, Math.max(3, lineCount + 1));
-                    return (
-                      <div key={idx} className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
-                        <div className="flex items-center gap-2">
-                          <span className="shrink-0 text-[10px] font-medium text-slate-400">Key</span>
-                          <input
-                            value={row.key}
-                            onChange={(e) =>
-                              setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
-                            }
-                            placeholder="配置项键名（例如 application.yaml）"
-                            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-sky-300"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setCmRows((prev) => prev.filter((_, i) => i !== idx))}
-                            className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                            title="删除该配置项"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                        <div className="text-[10px] font-medium text-slate-400">配置值（Value）</div>
-                        <textarea
-                          rows={rows}
-                          value={row.value}
-                          onChange={(e) =>
-                            setCmRows((prev) => prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
-                          }
-                          placeholder="输入配置内容..."
-                          spellCheck={false}
-                          className="w-full rounded-lg border border-slate-700 bg-[#070b14] p-2.5 font-mono text-[11px] leading-5 text-slate-200"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : target.data.data_keys.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-slate-500">
-                  空 ConfigMap，暂无数据项
-                </div>
-              ) : (
-                target.data.data_keys.map((k) => {
-                  const val = target.data.data?.[k] ?? "";
-                  return (
-                    <div key={k} className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
-                      <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2">
-                        <span className="font-mono font-semibold text-sky-300">{k}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(k, val)}
-                          className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
-                        >
-                          {copiedKey === k ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-400" />
-                              已复制
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              复制值
-                            </>
-                          )}
-                        </button>
-                      </div>
-                      <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all bg-[#070b14] p-3 font-mono text-[11px] leading-5 text-slate-200">
-                        {val || "(空字符串)"}
-                      </pre>
-                    </div>
-                  );
-                })
-              )}
-            </div>
+            <InspectorConfigMapPanel
+              cmEditing={cmEditing}
+              cmRows={cmRows}
+              target={target}
+              canEditConfig={canEditConfig}
+              setCmRows={setCmRows}
+              setCmEditing={setCmEditing}
+              cmSaving={cmSaving}
+              handleSaveConfigMap={handleSaveConfigMap}
+              handleCopy={handleCopy}
+              copiedKey={copiedKey}
+            />
           )}
 
           {/* SECRET OVERVIEW + SAFE INCREMENTAL KEY PATCH */}
           {activeTab === "overview" && target.kind === "Secret" && (
-            <div className="space-y-4">
-              <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-emerald-200">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-                <div>
-                  <div className="font-semibold">安全脱敏保护已生效</div>
-                  <p className="mt-0.5 text-[11px] opacity-85">
-                    KubeDock 仅显示 Secret 的键名。{canRotate && "可按键更新密钥，未修改的键保持原样。"}
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div>
-                  <div className="text-[10px] text-slate-500">Secret 类型</div>
-                  <div className="mt-1 font-mono text-white">{target.data.type}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">键数量 / 时长</div>
-                  <div className="mt-1 font-mono text-white">
-                    {target.data.key_count} Keys · {formatAge(target.data.created_at)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div className="mb-2 font-semibold text-white">现有脱敏 Key 列表</div>
-                <div className="space-y-1.5">
-                  {target.data.data_keys.length === 0 ? (
-                    <div className="text-slate-500">(无键值)</div>
-                  ) : (
-                    target.data.data_keys.map((k) => (
-                      <div
-                        key={k}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px]"
-                      >
-                        <span className="text-slate-200">{k}</span>
-                        <div className="flex items-center gap-2">
-                          <span className="text-slate-500">••••••••••••</span>
-                          {canRotate && (
-                            <button
-                              type="button"
-                              disabled={secSaving}
-                              onClick={() => {
-                                if (window.confirm(`确认从 Secret「${target.data.name}」中移除键「${k}」吗？`)) {
-                                  void handlePatchSecret({}, [k]);
-                                }
-                              }}
-                              className="rounded px-1.5 py-0.5 text-[10px] text-rose-400 hover:bg-rose-500/15"
-                            >
-                              移除
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {canRotate && (
-                <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                  <div className="font-semibold text-white">新增或轮换单个 Key（直接输入明文）</div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <input
-                      value={secNewKey}
-                      onChange={(e) => setSecNewKey(e.target.value)}
-                      placeholder="Key 名称（同名则覆盖更新）"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
-                    />
-                    <input
-                      type="password"
-                      value={secNewVal}
-                      onChange={(e) => setSecNewVal(e.target.value)}
-                      placeholder="新的 Secret 值"
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={secSaving || !secNewKey.trim() || !secNewVal}
-                    onClick={() => void handlePatchSecret({ [secNewKey.trim()]: secNewVal }, [])}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-400 disabled:opacity-50"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    {secSaving ? "写入中..." : "安全写入 / 更新该密钥"}
-                  </button>
-                </div>
-              )}
-            </div>
+            <InspectorSecretPanel
+              canRotate={canRotate}
+              target={target}
+              secSaving={secSaving}
+              handlePatchSecret={handlePatchSecret}
+              secNewKey={secNewKey}
+              setSecNewKey={setSecNewKey}
+              secNewVal={secNewVal}
+              setSecNewVal={setSecNewVal}
+            />
           )}
 
           {/* PVC OVERVIEW */}
           {activeTab === "overview" && target.kind === "PersistentVolumeClaim" && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <div>
-                  <div className="text-[10px] text-slate-500">绑定状态</div>
-                  <div className="mt-1 font-medium text-emerald-400">{target.data.status}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">存储容量</div>
-                  <div className="mt-1 font-mono text-sm font-semibold text-white">
-                    {target.data.capacity || "—"}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">StorageClass</div>
-                  <div className="mt-1 font-mono text-slate-200">{target.data.storage_class || "default"}</div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500">绑定 PV 名称</div>
-                  <div className="mt-1 truncate font-mono text-slate-200">{target.data.volume_name || "待分配"}</div>
-                </div>
-                <div className="col-span-2">
-                  <div className="text-[10px] text-slate-500">访问模式 (Access Modes)</div>
-                  <div className="mt-1 flex flex-wrap gap-1.5">
-                    {target.data.access_modes.map((m) => (
-                      <span
-                        key={m}
-                        className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[11px] text-sky-300"
-                      >
-                        {m}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <InspectorPersistentVolumeClaimPanel
+              target={target}
+            />
           )}
 
           {/* EVENTS TAB */}
           {activeTab === "events" && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">
-                  仅展示与 {target.kind}/{target.data.name} 关联的实时事件
-                </span>
-                <button
-                  type="button"
-                  onClick={loadEvents}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                >
-                  <RefreshCw className={`h-3 w-3 ${eventsLoading ? "animate-spin" : ""}`} />
-                  刷新
-                </button>
-              </div>
-              {eventsLoading ? (
-                <div className="py-10 text-center text-slate-500">正在加载关联事件...</div>
-              ) : events.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 py-10 text-center text-slate-500">
-                  该资源近期暂无 Kubernetes 事件
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {events.map((ev, i) => (
-                    <div
-                      key={`${ev.reason}-${i}`}
-                      className="rounded-xl border border-slate-800 bg-slate-900/50 p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                              ev.type === "Warning"
-                                ? "bg-amber-500/15 text-amber-300"
-                                : "bg-slate-800 text-slate-300"
-                            }`}
-                          >
-                            {ev.type}
-                          </span>
-                          <span className="font-mono font-semibold text-white">{ev.reason}</span>
-                        </div>
-                        <span className="font-mono text-[10px] text-slate-500">
-                          ×{ev.count} · {formatAge(ev.last_timestamp)} 前
-                        </span>
-                      </div>
-                      <div className="mt-1.5 font-mono text-[11px] text-slate-300">{ev.message}</div>
-                      {ev.diagnosis && (
-                        <div className="mt-1 text-[11px] text-sky-300">中文解读：{ev.diagnosis}</div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <InspectorEventsPanel
+              target={target}
+              loadEvents={loadEvents}
+              eventsLoading={eventsLoading}
+              events={events}
+            />
           )}
 
           {/* LIVE STREAMING LOGS TAB (POD ONLY) */}
           {activeTab === "logs" && canLogs && target.kind === "Pod" && (
-            <div className="flex h-full flex-col gap-3">
-              {/* Row 1: Stream controls */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  {logStreamState === "streaming" && followLogs && !previousLogs ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-                      <Radio className="h-3 w-3 animate-pulse" />
-                      实时跟踪中
-                    </span>
-                  ) : logStreamState === "error" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">
-                      日志读取失败
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300">
-                      {previousLogs ? "上一次崩溃日志" : "快照 / 流已结束"}
-                    </span>
-                  )}
-
-                  {target.data.containers.length > 1 && (
-                    <select
-                      value={container}
-                      onChange={(e) => setContainer(e.target.value)}
-                      className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-                    >
-                      {target.data.containers.map((c) => (
-                        <option key={c} value={c}>
-                          容器: {c}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
-                  <select
-                    value={tail}
-                    onChange={(e) => setTail(Number(e.target.value))}
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white"
-                  >
-                    <option value={100}>最近 100 行</option>
-                    <option value={200}>最近 200 行</option>
-                    <option value={500}>最近 500 行</option>
-                    <option value={1000}>最近 1000 行</option>
-                  </select>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviousLogs(false);
-                      setFollowLogs((v) => !v);
-                    }}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
-                      followLogs && !previousLogs
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                        : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    {followLogs && !previousLogs ? (
-                      <PauseCircle className="h-3 w-3" />
-                    ) : (
-                      <PlayCircle className="h-3 w-3" />
-                    )}
-                    {followLogs && !previousLogs ? "实时跟踪" : "已暂停"}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPreviousLogs((v) => !v)}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
-                      previousLogs
-                        ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                        : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
-                    }`}
-                    title="查看容器上一次崩溃退出前的日志"
-                  >
-                    <History className="h-3 w-3" />
-                    崩溃前
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLogReconnectKey((k) => k + 1)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                    title="重新拉取"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLogLines([])}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                    title="清空当前视图"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-
-              {logError && (
-                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                  {logError}
-                </div>
-              )}
-
-              <LogViewer key={`${target.data.namespace}/${target.data.name}/${container}`}
-                lines={logLines} filename={`${target.data.namespace}-${target.data.name}-${container || "pod"}.log`}
-                empty={logStreamState === "streaming" ? "已连接日志流，等待容器输出…" : "容器暂无日志输出"} />
-            </div>
+            <InspectorLogsPanel
+              logStreamState={logStreamState}
+              followLogs={followLogs}
+              previousLogs={previousLogs}
+              target={target}
+              container={container}
+              setContainer={setContainer}
+              tail={tail}
+              setTail={setTail}
+              setPreviousLogs={setPreviousLogs}
+              setFollowLogs={setFollowLogs}
+              setLogReconnectKey={setLogReconnectKey}
+              setLogLines={setLogLines}
+              logLines={logLines}
+              logError={logError}
+            />
           )}
 
           {/* INTERACTIVE WEB EXEC SHELL TAB (POD ONLY) */}
           {activeTab === "terminal" && target.kind === "Pod" && canExec && (
-            <PodExecTerminal
+            <InspectorTerminalPanel
               clusterId={clusterId}
-              namespace={target.data.namespace}
-              podName={target.data.name}
-              containers={target.data.containers}
-              initialContainer={container}
-              podPhase={target.data.phase}
+              target={target}
+              container={container}
             />
           )}
 
           {/* YAML VIEWER + ONLINE EDITOR TAB */}
           {activeTab === "yaml" && supportsYAML && (
-            <div className="flex h-full flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-400">
-                  {yamlEditing
-                    ? "编辑模式：修改后点击「保存并 Apply」立即生效"
-                    : "已自动剔除 managedFields 冗余元数据"}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {canApply && target.kind !== "Pod" && (
-                    yamlEditing ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setYamlEditing(false);
-                            void loadYAML();
-                          }}
-                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          disabled={yamlSaving}
-                          onClick={handleSaveYAML}
-                          className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-medium text-white hover:bg-sky-400 disabled:opacity-50"
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          {yamlSaving ? "Apply 中..." : "保存并 Apply"}
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setYamlEditing(true)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        在线编辑 YAML
-                      </button>
-                    )
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleCopy("__yaml__", yamlText)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
-                  >
-                    {copiedKey === "__yaml__" ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        已复制
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        复制 YAML
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {canApply && yamlEditing ? (
-                <textarea
-                  value={yamlText}
-                  onChange={(e) => setYamlText(e.target.value)}
-                  spellCheck={false}
-                  className="min-h-[420px] flex-1 rounded-xl border border-sky-500/40 bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-slate-200"
-                />
-              ) : (
-                <pre className="min-h-[420px] flex-1 overflow-auto rounded-xl border border-slate-800 bg-[#070b14] p-4 font-mono text-[11px] leading-5 text-slate-200">
-                  {yamlLoading ? "正在拉取实时 YAML..." : yamlText}
-                </pre>
-              )}
-            </div>
+            <InspectorYamlPanel
+              yamlEditing={yamlEditing}
+              canApply={canApply}
+              canEdit={canEditYAML}
+              approvalKinds={deploymentApprovalKinds}
+              onRequestApproval={requestDeploymentApproval}
+              target={target}
+              setYamlEditing={setYamlEditing}
+              loadYAML={loadYAML}
+              yamlSaving={yamlSaving}
+              handleSaveYAML={handleSaveYAML}
+              handleCopy={handleCopy}
+              yamlText={yamlText}
+              copiedKey={copiedKey}
+              setYamlText={setYamlText}
+              yamlLoading={yamlLoading}
+            />
           )}
         </div>
-      </aside>
-    </div>
+      </div>
+    </dialog>
   );
 }

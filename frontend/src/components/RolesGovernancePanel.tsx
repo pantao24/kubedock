@@ -57,11 +57,21 @@ export default function RolesGovernancePanel() {
   const { currentUser, roles, refreshRoles, hasPermission } = useGovernance();
   const manage = hasPermission("role:define");
   const [catalog, setCatalog] = useState<PermissionItem[]>([]);
+  const [permissionQuery, setPermissionQuery] = useState("");
   const [mode, setMode] = useState<EditMode | null>(null);
   const [draft, setDraft] = useState<RoleInput>(blank);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const query = permissionQuery.trim().toLowerCase();
+  const visibleGroups = groups.map((group) => {
+    const groupItems = catalog.filter((item) => item.group === group.id);
+    const items = groupItems.filter((item) =>
+      [item.code, item.label, item.group, item.group_label, group.name]
+        .some((value) => value.toLowerCase().includes(query)),
+    );
+    return { ...group, groupItems, items };
+  }).filter(({ items }) => items.length > 0);
   const readOnly = mode === "view" || !manage;
   const load = useCallback(async () => {
     setError("");
@@ -83,6 +93,7 @@ export default function RolesGovernancePanel() {
     setError("");
     setNotice("");
     setMode(next);
+    setPermissionQuery("");
     setDraft(
       role
         ? {
@@ -127,6 +138,19 @@ export default function RolesGovernancePanel() {
       </select>
     );
   }
+  function setGroupState(items: PermissionItem[], state: ActionState) {
+    setDraft((previous) => {
+      const rules = { ...previous.rules };
+      const prod_rules = { ...previous.prod_rules };
+      for (const item of items) {
+        if (state === "approve" && !item.supports_approve) continue;
+        rules[item.code] = state;
+        if (supportsProd(item.code)) prod_rules[item.code] = state;
+      }
+      return { ...previous, rules, prod_rules };
+    });
+  }
+
   async function save() {
     if (readOnly || !mode) return;
     if (!/^[a-z][a-z0-9_-]{1,31}$/.test(draft.code)) {
@@ -336,51 +360,74 @@ export default function RolesGovernancePanel() {
               当前仅支持生产扩缩容和生产发布审批。非生产操作设置为需审批时将被阻止。
             </p>
           </div>
-          {groups.map(({ id, name, icon: Icon, tone }) => {
-            const items = catalog.filter((item) => item.group === id);
-            const tiered = items.some((p) => supportsProd(p.code));
-            return (
-              <section key={id} className="overflow-hidden rounded-xl border border-slate-800 bg-[#0f1629]">
-                <h3 className="flex items-center gap-2 border-b border-slate-800 px-4 py-3 font-semibold text-white">
-                  <Icon size={22} className={`rounded p-1 ${tone}`} />
-                  {name}
-                  <span className="text-slate-400">{items.length}</span>
-                </h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[570px] text-left">
-                    <thead className="bg-slate-900/50 text-slate-400">
-                      <tr>
-                        <th className="px-4 py-2">操作与范围</th>
-                        <th className="w-44 px-2 py-2">非生产 / 全局</th>
-                        {tiered && <th className="w-44 px-2 py-2">生产环境</th>}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {items.map((item) => (
-                        <tr key={item.code} className="hover:bg-slate-800/30">
-                          <td className="px-4 py-2">
-                            <span className="font-semibold text-white">{item.label}</span>{" "}
-                            <code className="text-[10px] text-slate-400">{item.code}</code>
-                            <p className="mt-1 text-[11px] text-slate-400">{item.description}</p>
-                          </td>
-                          <td className="p-2">{selector(item, "rules")}</td>
-                          {tiered && (
-                            <td className="p-2">
-                              {supportsProd(item.code) ? (
-                                selector(item, "prod_rules")
-                              ) : (
-                                <span className="block text-center text-[11px] text-slate-400">全局生效</span>
-                              )}
-                            </td>
+          <input
+            type="search"
+            aria-label="搜索权限"
+            placeholder="搜索动作代码、名称或分组"
+            className={fieldClass}
+            value={permissionQuery}
+            onChange={(event) => setPermissionQuery(event.target.value)}
+          />
+          <div className="max-h-[48dvh] overflow-auto rounded-xl border border-slate-800">
+            <table className="w-full min-w-[570px] text-left">
+              <thead className="sticky top-0 z-10 bg-slate-900 text-slate-400">
+                <tr>
+                  <th scope="col" className="px-4 py-2">操作与范围</th>
+                  <th scope="col" className="w-44 px-2 py-2">非生产 / 全局</th>
+                  <th scope="col" className="w-44 px-2 py-2">生产环境</th>
+                </tr>
+              </thead>
+              {query && visibleGroups.length === 0 && (
+                <tbody>
+                  <tr><td colSpan={3} className="px-4 py-3 text-slate-400">未找到匹配的权限</td></tr>
+                </tbody>
+              )}
+              {visibleGroups.map(({ id, name, icon: Icon, tone, groupItems, items }) => (
+                <tbody key={id} className="divide-y divide-slate-800">
+                  <tr>
+                    <th colSpan={3} scope="rowgroup" className="border-y border-slate-800 bg-[#0f1629] px-4 py-3 text-white">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="flex items-center gap-2 font-semibold">
+                          <Icon size={22} aria-hidden="true" className={`rounded p-1 ${tone}`} />
+                          {name}
+                          <span className="text-slate-400">{items.length} / {groupItems.length}</span>
+                        </h3>
+                        {!readOnly && (Object.keys(states) as ActionState[]).map((state) => (
+                          <button
+                            key={state}
+                            type="button"
+                            className={secondaryClass}
+                            aria-label={`${name}整组${states[state].label}`}
+                            disabled={saving || (state === "approve" && !groupItems.some((item) => item.supports_approve))}
+                            onClick={() => setGroupState(groupItems, state)}
+                          >
+                            整组{states[state].label}
+                          </button>
+                        ))}
+                        </div>
+                      </th>
+                    </tr>
+                    {items.map((item) => (
+                      <tr key={item.code} className="hover:bg-slate-800/30">
+                        <td className="px-4 py-2">
+                          <span className="font-semibold text-white">{item.label}</span>{" "}
+                          <code className="text-[10px] text-slate-400">{item.code}</code>
+                          <p className="mt-1 text-[11px] text-slate-400">{item.description}</p>
+                        </td>
+                        <td className="p-2">{selector(item, "rules")}</td>
+                        <td className="p-2">
+                          {supportsProd(item.code) ? (
+                            selector(item, "prod_rules")
+                          ) : (
+                            <span className="block text-center text-[11px] text-slate-400">全局生效</span>
                           )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            );
-          })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+              ))}
+            </table>
+          </div>
         </RbacDialog>
       )}
     </section>

@@ -1297,8 +1297,17 @@ func (s *KubeDockService) UpdateEnvironmentConfig(appCode, envCode string, req U
 	}
 	authorized := false
 	for code, changed := range changes {
-		allowed := s.appDecisionLocked(actor, appCode, envCode, code).Decision == Allow
+		decision := s.appDecisionLocked(actor, appCode, envCode, code)
+		allowed := decision.Decision == Allow
 		if changed && !allowed {
+			if decision.Decision == Approve {
+				switch code {
+				case "resource:edit_compute":
+					return nil, &ApprovalRequiredError{Kind: "prod_edit_compute", Policy: decision}
+				case "resource:edit_env":
+					return nil, &ApprovalRequiredError{Kind: "prod_edit_env", Policy: decision}
+				}
+			}
 			return nil, fmt.Errorf("权限不足：无法修改 %s", code)
 		}
 		authorized = authorized || allowed

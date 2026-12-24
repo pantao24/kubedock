@@ -105,6 +105,10 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 		}
 		secrets := snapshotSecrets{Webhooks: map[string]string{}, Registries: map[int64]string{}, Notifications: map[int64]string{}}
 		migrate := len(snap.WebhookSecrets) > 0
+		if !s.auth.demo && len(snap.DemoApprovals) > 0 {
+			snap.DemoApprovals = nil
+			migrate = true
+		}
 		if snap.RBACVersion > 2 {
 			return errors.New("不支持更高版本的授权快照")
 		}
@@ -182,7 +186,7 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 				return err
 			}
 			if err = store.SaveState(ctx, controlPlaneStateKey, raw); err != nil {
-				return fmt.Errorf("migrate snapshot secrets: %w", err)
+				return fmt.Errorf("migrate snapshot: %w", err)
 			}
 		}
 		s.mu.Lock()
@@ -308,7 +312,9 @@ func (s *KubeDockService) AttachStore(ctx context.Context, store db.Store, maske
 			s.swimlanes = snap.Swimlanes
 		}
 		s.freeze = snap.Freeze
-		s.demoApprovals = snap.DemoApprovals
+		if s.auth.demo {
+			s.demoApprovals = snap.DemoApprovals
+		}
 		s.auditLogs = snap.AuditLogs
 		// Older snapshots prepended audits. Keep chronological order internally for cheap appends.
 		slices.SortStableFunc(s.auditLogs, func(a, b AuditLog) int { return a.CreatedAt.Compare(b.CreatedAt) })
@@ -974,6 +980,9 @@ func (s *KubeDockService) dispatchNotificationsAsync(eventType string, msg notif
 				matched = true
 				break
 			}
+		}
+		if !matched && strings.HasPrefix(eventType, "approval_") {
+			matched = slices.Contains(ch.Events, notify.EventApprovalRequired)
 		}
 		if !matched {
 			continue

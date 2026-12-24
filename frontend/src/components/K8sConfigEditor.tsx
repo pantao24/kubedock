@@ -551,7 +551,7 @@ export default function K8sConfigEditor({ app, onUpdated , onDirtyChange }: Prop
                         />
                         Secret
                       </label>
-                      <button
+                      <button aria-label="删除环境变量"
                         onClick={() => handleDeleteEnvVar(idx)}
                         className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                       >

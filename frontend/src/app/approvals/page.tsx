@@ -53,8 +53,8 @@ export default function ApprovalsCenterPage() {
   }, [loadApprovals]);
   useEffect(() => {
     const future = changes
-      .filter((c) => ["pending", "blocked_freeze"].includes(c.status))
-      .map((c) => Date.parse(c.expires_at))
+      .filter((c) => ["pending", "blocked_freeze", "failed", "succeeded"].includes(c.status))
+      .map((c) => Date.parse(c.status === "succeeded" ? c.exec_until ?? "" : c.expires_at))
       .filter((t) => t > now);
     if (!future.length) return;
     const timer = window.setTimeout(

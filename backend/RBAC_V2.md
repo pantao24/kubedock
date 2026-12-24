@@ -1,6 +1,6 @@
-# KubeDock Wave 1 授权与审批 API
+# KubeDock RBAC V2 授权与审批 API
 
-本文覆盖 Wave 1B 所需的变更。路径统一加 `/api/v1`。沿用登录会话、演示身份头与原有 CSRF 约束。时间为 RFC 3339，ID 为数字，错误体为 `{"error":"中文说明"}`。未登录返回 401，权限不足返回 403，校验失败、重复投票或非法状态迁移返回 400。POST 决策成功只表示服务器接受了决策，须再读取返回工单的 `status` 和 `message`。
+本文覆盖 Wave 1B 和 Wave 2。路径统一加 `/api/v1`。沿用登录会话、演示身份头与原有 CSRF 约束。时间为 RFC 3339，ID 为数字，错误体为 `{"error":"中文说明"}`。未登录返回 401，权限不足返回 403，校验失败、重复投票或非法状态迁移返回 400。POST 决策成功只表示服务器接受了决策，须再读取返回工单的 `status` 和 `message`。
 
 ## 路由及返回值
 
@@ -17,7 +17,7 @@
 | POST /approval-policies | PolicyInput | 201 ApprovalPolicyRule |
 | PUT /approval-policies/{id} | PolicyInput 全量替换 | 200 ApprovalPolicyRule |
 | DELETE /approval-policies/{id} | 无 | 204 |
-| POST /change-requests | ScaleInput | 201 ChangeRequest |
+| POST /change-requests | ScaleInput 或 Wave 2 变更 | 201 ChangeRequest |
 | GET /change-requests | 可选 `?status=pending` 等单一状态 | 200 `{change_requests: ChangeRequest[]}`，ID 降序 |
 | POST /change-requests/{id}/decide | VoteInput | 200 ChangeRequest |
 | POST /change-requests/{id}/retry | 空请求体 | 200 ChangeRequest |
@@ -87,7 +87,7 @@ type PolicyInput = {
   code: string
   name: string
   description: string
-  action: "resource:scale" | "release:deploy"
+  action: "resource:scale" | "release:deploy" | "resource:exec" | "resource:edit_compute" | "resource:edit_env" | "resource:configmap_write"
   env_tier: "prod" | "nonprod" | "all"
   app_tier: "P0" | "P1" | "P2" | "all"
   min_decision: "allow" | "approve"
@@ -141,7 +141,7 @@ type ChangeRequest = Required<ScaleInput> & {
 - `rules` 存全局和非生产规则。`prod_rules` 是独立的生产规则，只接受 `resource:*`、`release:deploy`、`release:rollback`、`cluster:yaml_apply`、`cluster:drift_sync`、`cluster:drift_adopt`。这些动作在生产不会继承非生产值。其余动作只写 `rules`。
 - 两张表都必须提交，空表用 `{}`。缺项不提供授权来源，全部缺失默认拒绝。显式 deny 阻止临时授权覆盖。各来源取最严格结果，deny 高于 approve，高于 allow。未改动的缺项请原样保留，不要批量写入显式 deny。
 - `permissions` 只投影 `rules` 中直接允许的代码。写请求携带旧权限列表会被拒绝。V1 快照保留已有角色、成员、授权及期限，按原有环境拆分，旧 cluster:admin 仅迁移集群范围与已有能力。存量自定义权限不会自动获得新审批权。新安装使用 V2 内置模板。
-- 只有目录中支持审批的动作可设置 approve。当前生产扩缩容走工单，生产发布走原流水线审批。非生产强审缺少执行器时阻断。生产终端、改配额、环境变量和 ConfigMap 审批留待下一波。策略通知开关本波只保存配置。
+- 只有目录中支持审批的动作可设置 approve。生产资源变更走工单，生产发布走原流水线审批。非生产强审当前阻断。
 - 默认策略为 `prod_scale_p0`、`prod_scale_default`、`prod_release_p0`、`prod_release_default`。同动作、环境、等级只能启用一条。匹配先取强制审批，再优先精确应用等级和精确环境。角色 approve 仍需审批，缺少匹配策略时拒绝。策略需至少一个来源或明确账号，超时为 1 至 8760 小时。
 - 命名空间 actions 包含 16 个资源动作及 `cluster:yaml_apply`。布尔字段用于旧页面，组合动作只有全部可直接执行才为真。新页面依据具体动作显示“执行”“申请变更”或“不可用”。管理员也受强审和系统保护限制。共享空间只展示能验证应用归属的 Deployment，其他无法确定归属的资源保守隐藏。服务端按具体对象再次检查。
 
@@ -161,6 +161,23 @@ type ChangeRequest = Required<ScaleInput> & {
 
 资源名使用线上真实名称，蓝绿发布须指定当前活动颜色。副本数为 0 到 100 的整数，必须与当前值不同。非管理员须命中应用环境绑定并通过受管标签校验。申请冻结 UID、版本、当前副本数、平台期望副本数、审批规则、候选成员 ID 和过期时间。差异展示用 `base_replicas → target_replicas`。申请理由及审批意见请勿填写敏感信息。
 
-候选人须在职且具备 `change:approve`，按成员 ID 去重。拒绝即结束，会签要求全部候选人通过。达到票数后在同一事务内进入 executing，随后同步执行。超时工单拒绝新投票和重试，页面可根据 expires_at 标记过期。blocked_freeze 可由申请人、候选人或平台管理员重试。stale 必须重新提交。发布审批仍通过 `POST /runs/{id}/steps/{stepKey}/approve`，使用 `release:approve`，仅匹配生产部署依赖链和制品版本的签署可放行。
+候选人须在职且具备 `change:approve`，按成员 ID 去重。拒绝即结束，会签要求全部候选人通过。达到票数后在同一事务内进入 executing，随后同步执行。超时工单拒绝新投票和重试，页面可根据 expires_at 标记过期。blocked_freeze 和 failed 可由申请人、候选人或平台管理员在过期前重试。stale 必须重新提交。发布审批仍通过 `POST /runs/{id}/steps/{stepKey}/approve`，使用 `release:approve`，仅匹配生产部署依赖链和制品版本的签署可放行。
 
 PostgreSQL 启动时自动应用 `000002_change_requests.up.sql`。事务行锁和唯一票约束防止重复决定。部署写入共享应用环境与实际对象锁，数据库模式另有 PostgreSQL 咨询锁。执行前复核策略、权限、封网、UID 与副本数，用当前资源版本条件更新。成功后刷新平台副本数和 LiveYAML，记录申请人、最终签署人、时间及工单 ID。启动时对 executing 工单核对集群标记，无法确认时不重放写入。集群不可访问时保留待对账状态。设置 `KUBEDOCK_DISABLE_DB=1` 使用进程内工单存储，进程退出后数据不保留。
+
+## Wave 2 生产资源工单
+
+沿用 `POST /api/v1/change-requests`。每种工单都提交 `kind`、`cluster_id`、`namespace`、`reason`，可使用 `resource_kind` 和 `resource_name`，或使用表中的资源名字段。分别为所需动作配置启用的审批策略。要使直接写入口强制审批，可将策略的 `min_decision` 设为 `approve`。
+
+| 工单类型 | 对应动作 | 目标字段 | 额外字段 |
+|---|---|---|---|
+| `prod_exec` | `resource:exec` | `pod` 或 `resource_name` | `container` |
+| `prod_edit_compute` | `resource:edit_compute` | `deployment` 或 `resource_name` | `container`、`cpu_request`、`cpu_limit`、`memory_request`、`memory_limit` |
+| `prod_edit_env` | `resource:edit_env` | `deployment` 或 `resource_name` | `container`、`env_vars`（Kubernetes EnvVar 数组，使用 `name`、`value` 或 `valueFrom`） |
+| `prod_configmap_write` | `resource:configmap_write` | `name` 或 `resource_name` | `data`（字符串到字符串的映射） |
+
+计算配额使用 Kubernetes Quantity 字符串，空值删除对应 CPU 或内存配置。工单返回 `write_base.compute` 供前后对比。环境变量数组替换目标容器的显式变量列表。工单响应仅展示变量名称，值及来源均隐藏。ConfigMap 更新替换 `data`，并保留其他字段。工单返回 `write_base.keys` 和 `config_keys` 供前后对比，响应省略配置值。部署及配置映射写入以申请时的 UID 和版本为条件，失效需重新申请。
+
+终端审批通过后返回 `exec_until`。申请人在 30 分钟内可使用同一集群、命名空间、Pod 和容器申请一次性票据，且当前授权必须仍有效。Pod 重建后需要重新申请。签发 Web Exec 票据时，如依赖审批放行，票据响应同时返回 `exec_until`。审批阻断时 HTTP 403 返回 `approval_required: true`、`error`、`code: "approval_required"`、`kind`、`policy` 和 `create_path`。
+
+开启 `notify_enabled` 后，启用且订阅审批事件的渠道可收到待审批、批准、驳回和执行结果。事件分别为 `approval_required`、`approval_approved`、`approval_rejected`、`approval_execution_succeeded`、`approval_execution_failed`。订阅 `approval_required` 的渠道接收完整生命周期。严格模式下演示审批决定路由返回 HTTP 403。

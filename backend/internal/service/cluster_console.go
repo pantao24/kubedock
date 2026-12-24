@@ -14,23 +14,6 @@ import (
 	"github.com/kubedock/kubedock/internal/engine/cd"
 )
 
-// ClusterMetricPoint records one real sampled cluster utilization point for trend charts.
-type ClusterMetricPoint struct {
-	Timestamp            time.Time `json:"timestamp"`
-	Label                string    `json:"label"`
-	CPURequestPct        float64   `json:"cpu_request_pct"`
-	CPULimitPct          float64   `json:"cpu_limit_pct"`
-	MemoryRequestPct     float64   `json:"memory_request_pct"`
-	MemoryLimitPct       float64   `json:"memory_limit_pct"`
-	PodUsagePct          float64   `json:"pod_usage_pct"`
-	PodsRunning          int       `json:"pods_running"`
-	PodsPending          int       `json:"pods_pending"`
-	PodsFailed           int       `json:"pods_failed"`
-	WarningEvents        int       `json:"warning_events"`
-	CPURequestedMillis   int64     `json:"cpu_requested_millis"`
-	MemoryRequestedBytes int64     `json:"memory_requested_bytes"`
-}
-
 // ClusterDetailResponse combines stored cluster metadata, SRE bindings, and live K8s telemetry.
 type ClusterDetailResponse struct {
 	Cluster   ClusterConfig        `json:"cluster"`
@@ -129,6 +112,7 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 	if d == nil {
 		resp.Live = false
 		resp.Error = err.Error()
+		resp.History = s.clusterMetricHistory(ctx, id, nil)
 		return resp, nil
 	}
 
@@ -138,8 +122,10 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 	if qerr != nil {
 		resp.Live = false
 		resp.Error = fmt.Sprintf("查询集群实时状态失败：%v", qerr)
+		resp.History = s.clusterMetricHistory(ctx, id, nil)
 		return resp, nil
 	}
+	d.EnrichOverviewMetrics(qctx, ov, nodes)
 	resp.Live = true
 	ov.NamespaceUsage = slices.DeleteFunc(ov.NamespaceUsage, func(v cd.NamespaceUsage) bool {
 		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
@@ -147,23 +133,7 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 	resp.Overview = ov
 	resp.Nodes = nodes
 
-	point := ClusterMetricPoint{
-		Timestamp:            ov.CheckedAt,
-		Label:                ov.CheckedAt.Format("15:04:05"),
-		CPURequestPct:        roundPct(ov.CPURequestedMillis, ov.CPUAllocatableMillis),
-		CPULimitPct:          roundPct(ov.CPULimitMillis, ov.CPUAllocatableMillis),
-		MemoryRequestPct:     roundPct(ov.MemoryRequestedBytes, ov.MemoryAllocatableBytes),
-		MemoryLimitPct:       roundPct(ov.MemoryLimitBytes, ov.MemoryAllocatableBytes),
-		PodUsagePct:          roundPct(int64(ov.PodTotal), ov.PodCapacityTotal),
-		PodsRunning:          ov.PodRunning,
-		PodsPending:          ov.PodPending,
-		PodsFailed:           ov.PodFailed,
-		WarningEvents:        ov.WarningEvents,
-		CPURequestedMillis:   ov.CPURequestedMillis,
-		MemoryRequestedBytes: ov.MemoryRequestedBytes,
-	}
-
-	// Sync freshly observed version and node count back onto cluster metadata and append telemetry sample.
+	// Sync freshly observed version and node count back onto cluster metadata.
 	s.mu.Lock()
 	for i := range s.clusters {
 		if s.clusters[i].ID == id {
@@ -177,19 +147,9 @@ func (s *KubeDockService) GetClusterOverview(ctx context.Context, id int64, acto
 			break
 		}
 	}
-	if s.clusterMetrics == nil {
-		s.clusterMetrics = make(map[int64][]ClusterMetricPoint)
-	}
-	hist := s.clusterMetrics[id]
-	if len(hist) == 0 || point.Timestamp.Sub(hist[len(hist)-1].Timestamp) >= 4*time.Second {
-		hist = append(hist, point)
-		if len(hist) > 36 {
-			hist = hist[len(hist)-36:]
-		}
-		s.clusterMetrics[id] = hist
-	}
-	resp.History = append([]ClusterMetricPoint(nil), hist...)
 	s.mu.Unlock()
+	point := overviewMetricPoint(ov)
+	resp.History = s.clusterMetricHistory(ctx, id, &point)
 	return resp, nil
 }
 
@@ -311,6 +271,9 @@ func (s *KubeDockService) ListClusterWorkloads(ctx context.Context, id int64, na
 	pods = slices.DeleteFunc(pods, func(v cd.ClusterPodInfo) bool {
 		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
 	})
+	if err == nil {
+		d.EnrichPodMetrics(qctx, namespace, pods)
+	}
 	return deps, pods, err
 }
 
@@ -350,6 +313,7 @@ func (s *KubeDockService) ListClusterWorkloadsBundle(ctx context.Context, id int
 	b.Pods = slices.DeleteFunc(b.Pods, func(v cd.ClusterPodInfo) bool {
 		return !perms.canRead(v.Namespace) || perms.Namespaces[v.Namespace].shared
 	})
+	d.EnrichPodMetrics(qctx, namespace, b.Pods)
 	return b, nil
 }
 
@@ -667,6 +631,17 @@ func (s *KubeDockService) ApplyClusterYAML(ctx context.Context, id int64, rawYAM
 		}
 		for _, c := range required {
 			if authErr = s.authorizeClusterActionLocked(id, ns, c, actor); authErr != nil {
+				decision := s.evaluateTargetLocked(id, ns, c, actor, name)
+				if decision.Decision == Approve {
+					switch c {
+					case "resource:edit_compute":
+						authErr = &ApprovalRequiredError{Kind: "prod_edit_compute", Policy: decision}
+					case "resource:edit_env":
+						authErr = &ApprovalRequiredError{Kind: "prod_edit_env", Policy: decision}
+					case "resource:configmap_write":
+						authErr = &ApprovalRequiredError{Kind: "prod_configmap_write", Policy: decision}
+					}
+				}
 				break
 			}
 		}
@@ -712,6 +687,9 @@ func (s *KubeDockService) UpsertClusterConfigMap(ctx context.Context, id int64, 
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
 	authErr := s.authorizeClusterActionLocked(id, namespace, "resource:configmap_write", actor)
+	if decision := s.evaluateTargetLocked(id, namespace, "resource:configmap_write", actor, ""); decision.Decision == Approve {
+		authErr = &ApprovalRequiredError{Kind: "prod_configmap_write", Policy: decision}
+	}
 	if authErr == nil {
 		var release func()
 		release, authErr = s.claimConsoleLocked(cfg.Name, namespace, "configmap", name)
@@ -865,6 +843,8 @@ const execTicketTTL = 30 * time.Second
 
 // ClusterExecTicket represents a short-lived, single-use credential authorizing one Pod WebSocket exec session.
 type ClusterExecTicket struct {
+	ApprovalUntil time.Time
+
 	Ticket        string
 	ClusterID     int64
 	ClusterName   string
@@ -881,9 +861,10 @@ type ClusterExecTicket struct {
 
 // ClusterExecTicketResponse is returned to the frontend so it can open an authenticated WebSocket stream.
 type ClusterExecTicketResponse struct {
-	Ticket           string `json:"ticket"`
-	ExpiresInSeconds int    `json:"expires_in_seconds"`
-	WSPath           string `json:"ws_path"`
+	ExecUntil        *time.Time `json:"exec_until,omitempty"`
+	Ticket           string     `json:"ticket"`
+	ExpiresInSeconds int        `json:"expires_in_seconds"`
+	WSPath           string     `json:"ws_path"`
 }
 
 func isSystemNamespace(ns string) bool {
@@ -939,7 +920,16 @@ func (s *KubeDockService) IssueClusterPodExecTicket(id int64, namespace, podName
 
 	actorName, actorRole := s.resolveActorLocked(actor)
 	cfg, d, err := s.clusterByIDLocked(id)
-	authErr := s.authorizeClusterActionLocked(id, ns, "exec", actor)
+	decision := s.execDecisionLocked(id, ns, actor)
+	member, _ := s.activeMemberLocked(actor)
+	authErr := decision.direct()
+	var approvalUntil time.Time
+	if decision.Decision == Approve && err == nil && d != nil {
+		approvalUntil, authErr = s.execApprovalLocked(ClusterExecTicket{ActorUsername: member.Username, MemberID: member.ID, ClusterID: id, ClusterName: cfg.Name, Namespace: ns, PodName: pod, Container: ctr}, decision, d)
+		if authErr == nil && approvalUntil.IsZero() {
+			authErr = &ApprovalRequiredError{Kind: "prod_exec", Policy: decision}
+		}
+	}
 	if authErr != nil {
 		s.recordAuditLocked(actorName, actorRole, "cluster_pod_exec", fmt.Sprintf("cluster/%d/%s/%s", id, ns, pod), "blocked", authErr.Error())
 		return nil, authErr
@@ -975,9 +965,8 @@ func (s *KubeDockService) IssueClusterPodExecTicket(id int64, namespace, podName
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 
-	member, _ := s.activeMemberLocked(actor)
 	s.execTickets[token] = ClusterExecTicket{
-		ActorUsername: member.Username, MemberID: member.ID,
+		ActorUsername: member.Username, MemberID: member.ID, ApprovalUntil: approvalUntil,
 		Ticket:      token,
 		ClusterID:   id,
 		ClusterName: cfg.Name,
@@ -991,7 +980,12 @@ func (s *KubeDockService) IssueClusterPodExecTicket(id int64, namespace, podName
 	}
 	s.recordAuditLocked(actorName, actorRole, "cluster_pod_exec_ticket", fmt.Sprintf("cluster/%s/%s/%s", cfg.Name, ns, pod), "allowed", fmt.Sprintf("签发 30s 一次性容器终端票据（container=%s, shell=%s）", ctr, sh))
 
+	var execUntil *time.Time
+	if !approvalUntil.IsZero() {
+		execUntil = &approvalUntil
+	}
 	return &ClusterExecTicketResponse{
+		ExecUntil:        execUntil,
 		Ticket:           token,
 		ExpiresInSeconds: int(execTicketTTL.Seconds()),
 		WSPath:           fmt.Sprintf("/api/v1/clusters/%d/pods/%s/%s/exec/ws", id, ns, pod),
@@ -1052,7 +1046,22 @@ func (s *KubeDockService) RecordClusterPodExecAudit(t ClusterExecTicket, started
 
 func (s *KubeDockService) execAuthorizedLocked(t ClusterExecTicket) bool {
 	m, ok := s.activeMemberLocked(t.ActorUsername)
-	return ok && m.ID == t.MemberID && s.authorizeClusterActionLocked(t.ClusterID, t.Namespace, "exec", m.Username) == nil
+	if !ok || m.ID != t.MemberID {
+		return false
+	}
+	decision := s.execDecisionLocked(t.ClusterID, t.Namespace, m.Username)
+	if decision.Decision == Allow {
+		return true
+	}
+	if decision.Decision != Approve || !time.Now().Before(t.ApprovalUntil) {
+		return false
+	}
+	cfg, d, err := s.clusterByIDLocked(t.ClusterID)
+	if err != nil || cfg.Name != t.ClusterName || d == nil {
+		return false
+	}
+	until, err := s.execApprovalLocked(t, decision, d)
+	return err == nil && time.Now().Before(until)
 }
 
 func (s *KubeDockService) ClusterExecAuthorized(t ClusterExecTicket) bool {

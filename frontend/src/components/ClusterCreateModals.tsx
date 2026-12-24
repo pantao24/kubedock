@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import Modal from "@/components/ui/Modal";
+import { apiFetch } from "@/lib/api";
+import { API_BASE, ClusterNamespaceInfo, ClusterPermissionSummary } from "@/lib/types";
 import {
   AlertCircle,
   Eye,
@@ -11,13 +13,11 @@ import {
   KeyRound,
   Lock,
   Plus,
-  Trash2,
-  X,
+  Trash2
 } from "lucide-react";
-import { apiFetch } from "@/lib/api";
-import { API_BASE, ClusterNamespaceInfo, ClusterPermissionSummary } from "@/lib/types";
+import React, { useEffect, useState } from "react";
 
-import { systemNamespaces, canApplyKind } from "@/lib/clusterPermissions";
+import { canApplyKind, systemNamespaces } from "@/lib/clusterPermissions";
 
 function editableNamespaces(list: ClusterNamespaceInfo[], allowed?: string[]): string[] {
   const names = (allowed ?? list.map(n => n.name)).filter(ns => !systemNamespaces.has(ns));
@@ -207,22 +207,15 @@ export function ApplyYAMLModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0d1425] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <FileCode2 className="h-4 w-4 text-sky-400" />
-            <div>
-              <h3 className="text-sm font-semibold text-white">通过 YAML 创建 / 更新 K8s 资源</h3>
-              <p className="text-[11px] text-slate-400">
-                仅显示当前空间可用模板。提交时将按清单中的实际资源和命名空间再次校验权限。
-              </p>
-            </div>
-          </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+    <Modal
+      title="通过 YAML 创建 / 更新 K8s 资源"
+      icon={<FileCode2 className="h-4 w-4 text-sky-400" />}
+      size="2xl"
+      description="仅显示当前空间可用模板。提交时将按清单中的实际资源和命名空间再次校验权限。"
+      busy={saving}
+      onClose={onClose}
+    >
+      <div className="flex min-h-0 flex-col overflow-auto">
 
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 px-5 py-2.5">
           <select aria-label="默认命名空间" value={defaultNs} className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
@@ -295,7 +288,7 @@ export function ApplyYAMLModal({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -371,20 +364,11 @@ export function ConfigMapFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <Modal title="新建 ConfigMap 配置字典" icon={<FileCode2 className="h-4 w-4 text-sky-400" />} size="xl" busy={saving} onClose={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0d1425] shadow-2xl"
+        className="flex min-h-0 flex-col overflow-auto"
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <FileCode2 className="h-4 w-4 text-sky-400" />
-            新建 ConfigMap 配置字典
-          </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
           {err && (
@@ -450,7 +434,7 @@ export function ConfigMapFormModal({
                   className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-white sm:col-span-7"
                 />
                 <div className="flex items-start justify-end sm:col-span-1">
-                  <button
+                  <button aria-label="删除配置项"
                     type="button"
                     onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
                     className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
@@ -476,7 +460,7 @@ export function ConfigMapFormModal({
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 
@@ -552,20 +536,17 @@ export function SecretFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <Modal
+      title="新建 Secret 加密凭据（自动编码，无需手写 Base64）"
+      icon={<KeyRound className="h-4 w-4 text-sky-400" />}
+      size="xl"
+      busy={saving}
+      onClose={onClose}
+    >
       <form
         onSubmit={handleSubmit}
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0d1425] shadow-2xl"
+        className="flex min-h-0 flex-col overflow-auto"
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <KeyRound className="h-4 w-4 text-emerald-400" />
-            新建 Secret 加密凭据（自动编码，无需手写 Base64）
-          </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
           <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-200">
@@ -657,7 +638,7 @@ export function SecretFormModal({
                   className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs text-white sm:col-span-7"
                 />
                 <div className="flex items-center justify-end sm:col-span-1">
-                  <button
+                  <button aria-label="删除密钥项"
                     type="button"
                     onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
                     className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
@@ -683,7 +664,7 @@ export function SecretFormModal({
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 
@@ -756,20 +737,11 @@ export function PVCFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <Modal title="申请持久化存储卷（PVC）" icon={<HardDrive className="h-4 w-4 text-sky-400" />} size="md" busy={saving} onClose={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-700 bg-[#0d1425] shadow-2xl"
+        className="flex min-h-0 flex-col overflow-auto"
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <HardDrive className="h-4 w-4 text-sky-400" />
-            申请持久化存储卷（PVC）
-          </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
 
         <div className="space-y-4 p-5 text-xs">
           {err && (
@@ -870,7 +842,7 @@ export function PVCFormModal({
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 
@@ -951,20 +923,11 @@ export function NamespaceFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <Modal title="新建命名空间 (Namespace)" icon={<FolderOpen className="h-4 w-4 text-sky-400" />} size="md" busy={saving} onClose={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-2xl border border-slate-700 bg-[#0d1425] shadow-2xl"
+        className="flex min-h-0 flex-col overflow-auto"
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <FolderOpen className="h-4 w-4 text-sky-400" />
-            新建命名空间 (Namespace)
-          </div>
-          <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
           {error && (
@@ -1057,7 +1020,7 @@ export function NamespaceFormModal({
                     placeholder="Value（例如 trade-core）"
                     className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-white"
                   />
-                  <button
+                  <button aria-label="删除命名空间标签"
                     type="button"
                     onClick={() => setLabelRows((prev) => prev.filter((_, i) => i !== idx))}
                     className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
@@ -1083,6 +1046,6 @@ export function NamespaceFormModal({
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }

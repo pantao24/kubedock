@@ -1,4 +1,4 @@
-import { API_BASE, ReleaseRecord } from "./types";
+import { API_BASE, ReleaseRecord, type ChangeRequest, type ProductionChangeInput } from "./types";
 
 // Support both the same-origin proxy and explicitly configured API origins.
 export async function apiFetch(url: string, options: RequestInit = {}) {
@@ -79,4 +79,14 @@ export function promoteCanary(id: number, body: CanaryPromotion, headers: Record
 
 export function abortCanary(id: number, reason: string, headers: Record<string, string>) {
   return updateCanary(id, "abort", { reason }, headers);
+}
+
+export function requiresApproval(response: Response, body: { approval_required?: boolean; code?: string; kind?: string }, kind: ProductionChangeInput["kind"]) {
+  return response.status === 403 && (body.approval_required === true || body.code === "approval_required") && (!body.kind || body.kind === kind);
+}
+
+export async function createProductionChange(input: ProductionChangeInput & { reason: string }) {
+  const result = await rbacRequest<ChangeRequest>("change-requests", "POST", input);
+  if (!result?.id) throw new Error("无法确认工单已创建，请在审批台核对。");
+  return result;
 }

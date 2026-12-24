@@ -1592,7 +1592,7 @@ export default function GovernanceSectionPage() {
                         </>
                       )}
 
-                      <button
+                      <button aria-label="移除权限"
                         onClick={() => handleDeleteMember(m.id, m.display_name)}
                         className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
                         title="移除权限"
