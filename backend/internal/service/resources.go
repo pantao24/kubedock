@@ -24,6 +24,7 @@ type ClusterConfig struct {
 }
 
 type RegistryConfig struct {
+	Insecure      bool      `json:"insecure,omitempty"`
 	ID            int64     `json:"id"`
 	Name          string    `json:"name"`
 	Vendor        string    `json:"vendor"` // ghcr / harbor / dockerhub / aliyun_acr / tencent_tcr / generic
@@ -183,11 +184,12 @@ func (s *KubeDockService) ListRegistries() []RegistryConfig {
 	return append([]RegistryConfig(nil), s.registries...)
 }
 
-func (s *KubeDockService) AddRegistry(name, vendor, endpoint, namespace, username, password string) (*RegistryConfig, error) {
+func (s *KubeDockService) AddRegistry(name, vendor, endpoint, namespace, username, password string, insecure ...bool) (*RegistryConfig, error) {
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(endpoint) == "" {
 		return nil, errors.New("仓库名称和地址不能为空")
 	}
-	if err := registry.ValidateEndpoint(registry.Config{Endpoint: endpoint, Vendor: vendor}); err != nil {
+	allowInsecure := len(insecure) > 0 && insecure[0]
+	if err := registry.ValidateEndpoint(registry.Config{Endpoint: endpoint, Vendor: vendor, Insecure: allowInsecure}); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(vendor) == "" {
@@ -197,6 +199,7 @@ func (s *KubeDockService) AddRegistry(name, vendor, endpoint, namespace, usernam
 	defer s.mu.Unlock()
 	item := RegistryConfig{
 		ID:            s.nextRegistryID,
+		Insecure:      allowInsecure,
 		Name:          strings.TrimSpace(name),
 		Vendor:        vendor,
 		Endpoint:      strings.TrimSpace(endpoint),
@@ -439,4 +442,20 @@ func (s *KubeDockService) GetRelease(id int64) (*ReleaseDetail, error) {
 		}
 	}
 	return nil, fmt.Errorf("release %d not found", id)
+}
+
+func (s *KubeDockService) RotateRegistryCredentials(id int64, username, password string) (*RegistryConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.registries {
+		if s.registries[i].ID == id {
+			s.registries[i].Username = strings.TrimSpace(username)
+			s.registries[i].PasswordMask = maskSecret(password)
+			s.registrySecrets[id] = password
+			s.persistAsyncLocked()
+			item := s.registries[i]
+			return &item, nil
+		}
+	}
+	return nil, fmt.Errorf("registry %d not found", id)
 }

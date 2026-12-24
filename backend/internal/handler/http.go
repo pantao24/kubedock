@@ -87,6 +87,7 @@ func (s *Server) routes() {
 	s.route("GET /api/v1/apps/{code}", s.handleGetApp)
 	s.route("PUT /api/v1/apps/{code}/strategy", s.handleUpdateStrategy)
 	s.route("PUT /api/v1/apps/{code}/dockerfile", s.handleUpdateAppDockerfile)
+	s.route("PUT /api/v1/apps/{code}/registry", s.handleUpdateAppRegistry)
 	s.route("PUT /api/v1/apps/{code}/pipeline", s.handleUpdateAppPipeline)
 	s.route("PUT /api/v1/apps/{code}/ownership", s.handleUpdateAppOwnership)
 	s.route("POST /api/v1/apps/{code}/environments", s.handleCreateEnv)
@@ -147,6 +148,7 @@ func (s *Server) routes() {
 
 	s.route("GET /api/v1/registries", s.handleListRegistries)
 	s.route("POST /api/v1/registries", s.handleAddRegistry)
+	s.route("PUT /api/v1/registries/{id}/credentials", s.handleRotateRegistryCredentials)
 	s.route("DELETE /api/v1/registries/{id}", s.handleDeleteRegistry)
 	s.route("POST /api/v1/registries/{id}/test", s.handleTestRegistry)
 	s.route("GET /api/v1/registries/{id}/repositories", s.handleBrowseRegistryRepos)
@@ -713,6 +715,7 @@ func (s *Server) handleListRegistries(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddRegistry(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Insecure  bool   `json:"insecure"`
 		Name      string `json:"name"`
 		Vendor    string `json:"vendor"`
 		Endpoint  string `json:"endpoint"`
@@ -724,7 +727,7 @@ func (s *Server) handleAddRegistry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	item, err := s.svc.AddRegistry(req.Name, req.Vendor, req.Endpoint, req.Namespace, req.Username, req.Password)
+	item, err := s.svc.AddRegistry(req.Name, req.Vendor, req.Endpoint, req.Namespace, req.Username, req.Password, req.Insecure)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1202,6 +1205,7 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTriggerRun(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	var req struct {
+		GitCommit   string      `json:"git_commit"`
 		Branch      string      `json:"branch"`
 		Strategy    cd.Strategy `json:"strategy"`
 		Mode        string      `json:"mode"`         // "mock" or "k8s_live"
@@ -1209,7 +1213,7 @@ func (s *Server) handleTriggerRun(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	actor := principal(r).Username
-	run, err := s.svc.TriggerRunWithOptions(code, req.Branch, req.Strategy, req.Mode, req.TargetImage, actor)
+	run, err := s.svc.TriggerRunWithOptions(code, req.Branch, req.Strategy, req.Mode, req.TargetImage, actor, req.GitCommit)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
@@ -1659,4 +1663,43 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func (s *Server) handleRotateRegistryCredentials(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid registry id")
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid credentials request")
+		return
+	}
+	item, err := s.svc.RotateRegistryCredentials(id, req.Username, req.Password)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleUpdateAppRegistry(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RegistryID  int64 `json:"registry_id"`
+		KanikoCache bool  `json:"kaniko_cache"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid registry binding")
+		return
+	}
+	app, err := s.svc.UpdateAppRegistry(r.PathValue("code"), req.RegistryID, req.KanikoCache, principal(r).Username)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, app)
 }

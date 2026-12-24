@@ -26,6 +26,12 @@ func RenderPipelineYAML(appCode string, steps []dag.StepDef) string {
 				fmt.Fprintf(&b, "      - %s\n", dep)
 			}
 		}
+		if len(s.Commands) > 0 {
+			b.WriteString("    commands:\n")
+			for _, command := range s.Commands {
+				fmt.Fprintf(&b, "      - %q\n", command)
+			}
+		}
 		if len(s.Config) > 0 {
 			b.WriteString("    config:\n")
 			keys := make([]string, 0, len(s.Config))

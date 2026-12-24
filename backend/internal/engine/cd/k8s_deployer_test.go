@@ -874,3 +874,59 @@ func TestFailedCanaryCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestK8sDeployerRegistryPullSecretRotation(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewSimpleClientset()
+	deployer := NewK8sDeployerFromClient(client, time.Second, true)
+	spec := DeploySpec{AppCode: "api", Namespace: "target", Image: "ghcr.io/org/api:v1", Strategy: StrategyRolling, Replicas: 1,
+		RegistryPullSecret: &RegistryPullSecret{Name: "kubedock-regcred-42", DockerConfig: []byte(`{"auths":{"ghcr.io":{"auth":"old"}}}`)},
+	}
+	if _, err := deployer.Deploy(ctx, spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	deployments := client.AppsV1().Deployments(spec.Namespace)
+	workload, err := deployments.Get(ctx, "api", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workload.Spec.Template.Spec.ImagePullSecrets = append(workload.Spec.Template.Spec.ImagePullSecrets, corev1.LocalObjectReference{Name: "custom"})
+	if _, err = deployments.Update(ctx, workload, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	spec.RegistryPullSecret.DockerConfig = []byte(`{"auths":{"ghcr.io":{"auth":"rotated"}}}`)
+	spec.IsRollback = true
+	result, err := deployer.Deploy(ctx, spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.RenderedYAML, "imagePullSecrets:\n        - name: kubedock-regcred-42") {
+		t.Fatal("missing registry Secret in rendered YAML")
+	}
+	secrets := client.CoreV1().Secrets(spec.Namespace)
+	secret, err := secrets.Get(ctx, spec.RegistryPullSecret.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret.Type != corev1.SecretTypeDockerConfigJson || secret.Labels[labelManagedBy] != labelManagedByValue ||
+		string(secret.Data[corev1.DockerConfigJsonKey]) != string(spec.RegistryPullSecret.DockerConfig) {
+		t.Fatal("registry Secret did not rotate")
+	}
+	client.ClearActions()
+	if _, err = deployer.Deploy(ctx, spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range client.Actions() {
+		if action.Matches("update", "secrets") || action.Matches("create", "secrets") {
+			t.Fatal("unchanged registry credentials should not be rewritten")
+		}
+	}
+	workload, err = deployments.Get(ctx, "api", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := workload.Spec.Template.Spec.ImagePullSecrets
+	if len(pull) != 2 || pull[0].Name != spec.RegistryPullSecret.Name || pull[1].Name != "custom" {
+		t.Fatalf("unexpected pull secrets: %v", pull)
+	}
+}

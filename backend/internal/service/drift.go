@@ -89,12 +89,21 @@ func (s *KubeDockService) SyncEnvToDesired(ctx context.Context, appCode, envCode
 		s.mu.Unlock()
 		return nil, fmt.Errorf("禁止将 Mock 演练镜像同步到真实集群")
 	}
+	var pullSecret *cd.RegistryPullSecret
+	if d != nil {
+		pullSecret, err = s.registryPullSecretLocked(app, env.CurrentImage, "k8s_live")
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+
 	unlockWrite := s.claimLocked(s.envKeysLocked(key))
 	if unlockWrite == nil {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("目标正在变更或无法取得写锁")
 	}
-	spec := cd.DeploySpec{AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, PreviousImage: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
+	spec := cd.DeploySpec{RegistryPullSecret: pullSecret, AppCode: app.Code, Environment: env.Code, Namespace: env.Namespace, WorkloadName: app.Code, Image: env.CurrentImage, PreviousImage: env.CurrentImage, Strategy: env.Strategy, ActiveColor: env.ActiveColor, Replicas: env.Replicas, Manifest: env.Manifest}
 	deployer := s.cdDeployer
 	live := d != nil
 	if live {

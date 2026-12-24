@@ -222,13 +222,19 @@ func BuildKanikoArgs(spec StepSpec) []string {
 	}
 	if target != "" {
 		args = append(args, "--destination="+target)
-		if isLocalRegistry(target) {
-			args = append(args, "--insecure", "--skip-tls-verify")
+		if spec.RegistryPlainHTTP || (!spec.UseRealKaniko && isLocalRegistry(target)) {
+			args = append(args, "--insecure")
+		}
+		if spec.RegistrySkipTLSVerify {
+			args = append(args, "--skip-tls-verify")
 		}
 	} else {
 		args = append(args, "--no-push")
 	}
 
+	if spec.KanikoCache {
+		args = append(args, "--cache=true")
+	}
 	return args
 }
 
@@ -270,6 +276,9 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 	}
 
 	image := strings.TrimSpace(spec.Image)
+	if image == "" && spec.StepType == "kaniko_build" {
+		image = "gcr.io/kaniko-project/executor:v1.23.2"
+	}
 	if image == "" {
 		image = defaultRunnerImage
 	}
@@ -281,7 +290,7 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 		Env:             buildStepEnvVars(spec),
 	}
 
-	if spec.StepType == "kaniko_build" && strings.Contains(strings.ToLower(image), "kaniko") {
+	if spec.StepType == "kaniko_build" {
 		container.Args = BuildKanikoArgs(spec)
 		if spec.UseRealKaniko {
 			container.VolumeMounts = []corev1.VolumeMount{{Name: "workspace", MountPath: "/workspace"}}
@@ -289,6 +298,8 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 	} else {
 		container.Command = []string{"sh", "-c"}
 		container.Args = []string{buildStepShellScript(spec)}
+		container.WorkingDir = "/workspace"
+		container.VolumeMounts = []corev1.VolumeMount{{Name: "workspace", MountPath: "/workspace"}}
 	}
 
 	backoffLimit := defaultJobBackoffLimit
@@ -296,8 +307,14 @@ func (r *K8sJobRunner) BuildJobSpec(spec StepSpec) *batchv1.Job {
 
 	var initContainers []corev1.Container
 	var volumes []corev1.Volume
-	if spec.UseRealKaniko {
+	if spec.UseRealKaniko || spec.StepType != "kaniko_build" {
 		initContainers, volumes = prepareContext(spec, jobName)
+	}
+	if spec.StepType == "kaniko_build" && len(spec.RegistryDockerConfig) > 0 {
+		volumes = append(volumes, corev1.Volume{Name: "registry-auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: jobName + "-registry", Items: []corev1.KeyToPath{{Key: corev1.DockerConfigJsonKey, Path: "config.json"}},
+		}}})
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "registry-auth", MountPath: "/kaniko/.docker", ReadOnly: true})
 	}
 	container.Resources = stepResources()
 	deadline := jobDeadlineSeconds()
@@ -348,38 +365,8 @@ func buildStepEnvVars(spec StepSpec) []corev1.EnvVar {
 }
 
 func buildStepShellScript(spec StepSpec) string {
-	var b strings.Builder
-	b.WriteString("set -eu\n")
-	b.WriteString("echo \"[pod] Hostname: $(hostname)\"\n")
-	b.WriteString("echo \"[pod] Kernel: $(uname -a)\"\n")
-	b.WriteString("echo \"[pod] Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)\"\n")
-	b.WriteString("mkdir -p /workspace && cd /workspace\n")
-	b.WriteString("echo \"[workspace] Verified working directory: $(pwd)\"\n")
-	b.WriteString("echo \"[step] Executing step=${KUBEDOCK_STEP_KEY} name=${KUBEDOCK_STEP_NAME:-$KUBEDOCK_STEP_KEY} type=${KUBEDOCK_STEP_TYPE:-container} run_id=${KUBEDOCK_RUN_ID}\"\n")
-
-	switch {
-	case spec.StepKey == "clone":
-		b.WriteString("echo \"[clone] Repository: ${KUBEDOCK_REPOSITORY:-n/a} branch=${KUBEDOCK_BRANCH:-main} commit=${KUBEDOCK_COMMIT:-HEAD}\"\n")
-		b.WriteString("printf 'run=%s\\nbranch=%s\\ncommit=%s\\n' \"$KUBEDOCK_RUN_ID\" \"${KUBEDOCK_BRANCH:-main}\" \"${KUBEDOCK_COMMIT:-HEAD}\" > /workspace/.kubedock-checkout\n")
-		b.WriteString("ls -la /workspace\n")
-		b.WriteString("echo \"[clone] Workspace checkout metadata verified.\"\n")
-	case spec.StepKey == "unit-test":
-		b.WriteString("echo \"[unit-test] Running isolated pod verification checks...\"\n")
-		b.WriteString("echo \"[unit-test] Branch=${KUBEDOCK_BRANCH:-main} Commit=${KUBEDOCK_COMMIT:-HEAD}\"\n")
-		b.WriteString("echo \"[unit-test] Pod verification only. Repository tests were not executed.\"\n")
-	case spec.StepKey == "lint":
-		b.WriteString("echo \"[lint] Checking the isolated pod environment...\"\n")
-		b.WriteString("echo \"[lint] No repository linter configured.\"\n")
-	case spec.StepType == "kaniko_build" || spec.StepKey == "kaniko-build":
-		b.WriteString("echo \"[kaniko] Dockerfile=${KUBEDOCK_DOCKERFILE:-Dockerfile} Target=${KUBEDOCK_TARGET_TAG:-n/a}\"\n")
-		b.WriteString("echo \"[kaniko] Prepared executor flags: ${KUBEDOCK_KANIKO_ARGS:-}\"\n")
-		b.WriteString("echo \"[kaniko] Existing image selected. No build or push performed.\"\n")
-	default:
-		b.WriteString("echo \"[step] Running custom step workload in K8s Job pod...\"\n")
-	}
-
-	b.WriteString("echo \"[step] Step ${KUBEDOCK_STEP_KEY} completed successfully (exit 0).\"\n")
-	return b.String()
+	// Escape Kubernetes argument expansion so sh receives the original script.
+	return "set -eu\n" + strings.ReplaceAll(strings.Join(spec.Commands, "\n"), "$", "$$")
 }
 
 func buildJobName(runID int64, sanitizedStepKey string) string {
@@ -446,15 +433,25 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 	if emitLog == nil {
 		emitLog = func(LogEntry) {}
 	}
-	if !spec.GitAuth.Empty() {
-		emit := emitLog
-		emitLog = func(entry LogEntry) { entry.Message = spec.GitAuth.Redact(entry.Message); emit(entry) }
-		defer func() {
-			if runErr != nil && spec.GitAuth.Redact(runErr.Error()) != runErr.Error() {
-				runErr = errors.New(spec.GitAuth.Redact(runErr.Error()))
+	redact := func(message string) string {
+		for _, secret := range spec.RegistryRedactions {
+			if secret != "" {
+				message = strings.ReplaceAll(message, secret, "[REDACTED]")
 			}
-		}()
+		}
+		return spec.GitAuth.Redact(message)
 	}
+	emit := emitLog
+	emitLog = func(entry LogEntry) { entry.Message = redact(entry.Message); emit(entry) }
+	defer func() {
+		if runErr != nil {
+			message := redact(runErr.Error())
+			if message != runErr.Error() {
+				runErr = errors.New(message)
+			}
+		}
+	}()
+
 	if r.client == nil {
 		return fmt.Errorf("kubernetes client is not initialized")
 	}
@@ -462,11 +459,11 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 		return err
 	}
 
-	if spec.UseRealKaniko {
+	if spec.StepType != "kaniko_build" || spec.UseRealKaniko {
 		if err := validateContext(spec); err != nil {
 			return err
 		}
-		if spec.GitAuth.Empty() && IsDemoRepository(spec.Repository) {
+		if usesDemoContext(spec) {
 			emitLog(LogEntry{Level: "info", Message: "[demo-context] 示例仓库使用内置 nginx Dockerfile，不检出 Git 源码"})
 		} else {
 			emitLog(LogEntry{Level: "info", Message: fmt.Sprintf("[git-context] %s branch=%s commit=%s", SanitizeRepository(spec.Repository), spec.Branch, spec.Commit)})
@@ -484,7 +481,7 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 		return fmt.Errorf("create job %s/%s: %w", r.namespace, jobSpec.Name, err)
 	}
 
-	if spec.UseRealKaniko && !spec.GitAuth.Empty() {
+	if !spec.GitAuth.Empty() {
 		secret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: createdJob.Name + "-git", Namespace: r.namespace,
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: createdJob.Name, UID: createdJob.UID}}},
@@ -493,6 +490,18 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 		if _, err := r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
 			r.deleteJobOnCancel(createdJob.Name, emitLog)
 			return fmt.Errorf("创建 Git 检出 Secret 失败: %w", err)
+		}
+	}
+	if spec.StepType == "kaniko_build" && len(spec.RegistryDockerConfig) > 0 {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: createdJob.Name + "-registry", Namespace: r.namespace,
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: createdJob.Name, UID: createdJob.UID}}},
+			Type: corev1.SecretTypeDockerConfigJson,
+			Data: map[string][]byte{corev1.DockerConfigJsonKey: spec.RegistryDockerConfig},
+		}
+		if _, err := r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
+			r.deleteJobOnCancel(createdJob.Name, emitLog)
+			return errors.New("create Kaniko registry Secret failed")
 		}
 	}
 	contextName := jobSpec.Name + "-context"
@@ -574,6 +583,10 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 
 		if curJob.Status.Succeeded > 0 {
 			drainLogs(ctx, logs, emitLog)
+			if ctx.Err() != nil {
+				r.deleteJobOnCancel(jobName, emitLog)
+				return ctx.Err()
+			}
 			emitLog(LogEntry{
 				Level:   "info",
 				Message: fmt.Sprintf("[k8s-job] Job %s/%s succeeded", r.namespace, jobName),
@@ -583,6 +596,10 @@ func (r *K8sJobRunner) RunStep(ctx context.Context, spec StepSpec, emitLog func(
 
 		if isJobFailed(curJob) {
 			drainLogs(ctx, logs, emitLog)
+			if ctx.Err() != nil {
+				r.deleteJobOnCancel(jobName, emitLog)
+				return ctx.Err()
+			}
 			failErr := r.describeJobFailure(ctx, jobName, curJob)
 			emitLog(LogEntry{
 				Level:   "error",

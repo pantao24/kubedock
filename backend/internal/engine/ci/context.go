@@ -20,8 +20,14 @@ func IsDemoRepository(raw string) bool {
 
 var commitSHA = regexp.MustCompile(`^([[:xdigit:]]{40}|[[:xdigit:]]{64})$`)
 
+func usesDemoContext(spec StepSpec) bool {
+	return spec.UseRealKaniko && spec.GitAuth.Empty() && IsDemoRepository(spec.Repository)
+}
+
+func ValidCommitSHA(commit string) bool { return commitSHA.MatchString(commit) }
+
 func validateContext(spec StepSpec) error {
-	if spec.GitAuth.Empty() && IsDemoRepository(spec.Repository) {
+	if usesDemoContext(spec) {
 		if spec.DockerfileContent == "" {
 			return fmt.Errorf("missing demo Dockerfile")
 		}
@@ -43,7 +49,7 @@ func validateContext(spec StepSpec) error {
 	case !httpRepository:
 		return fmt.Errorf("Git context requires an HTTP(S) repository or SSH credentials")
 	}
-	if spec.Commit != "" && !commitSHA.MatchString(spec.Commit) {
+	if spec.Commit != "" && !ValidCommitSHA(spec.Commit) {
 		return fmt.Errorf("Git checkout requires a full commit SHA")
 	}
 	if spec.Commit == "" && spec.Branch == "" {
@@ -73,8 +79,12 @@ func stepResources() corev1.ResourceRequirements {
 // All user input goes through quoted environment variables, never shell source.
 const checkoutScript = `cd /workspace
 export GIT_TERMINAL_PROMPT=0
-git init -q
-ref="$KUBEDOCK_COMMIT"
+ref="$(printf '%s' "$KUBEDOCK_COMMIT" | tr A-F a-f)"
+if [ "${#ref}" -eq 64 ]; then
+  git init -q --object-format=sha256
+else
+  git init -q
+fi
 if [ -z "$ref" ]; then
   git check-ref-format "refs/heads/$KUBEDOCK_BRANCH"
   ref="refs/heads/$KUBEDOCK_BRANCH"
@@ -82,7 +92,7 @@ fi
 git -c http.followRedirects=false fetch --no-tags --depth=1 "$KUBEDOCK_REPOSITORY" "$ref"
 git checkout -q --detach FETCH_HEAD
 if [ -n "$KUBEDOCK_COMMIT" ]; then
-  test "$(git rev-parse HEAD)" = "$KUBEDOCK_COMMIT"
+  test "$(git rev-parse HEAD)" = "$ref"
 fi
 git rev-parse HEAD
 rm -rf .git`
@@ -91,7 +101,7 @@ func prepareContext(spec StepSpec, jobName string) ([]corev1.Container, []corev1
 	workspace := corev1.VolumeMount{Name: "workspace", MountPath: "/workspace"}
 	volumes := []corev1.Volume{{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	var init []corev1.Container
-	demo := spec.GitAuth.Empty() && IsDemoRepository(spec.Repository)
+	demo := usesDemoContext(spec)
 	if !demo {
 		init = append(init, corev1.Container{Name: "git-checkout", Image: "alpine/git:2.47.2", Command: []string{"sh", "-ec", checkoutScript}, Env: buildStepEnvVars(spec), Resources: stepResources(), VolumeMounts: []corev1.VolumeMount{workspace}})
 	}

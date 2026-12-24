@@ -581,6 +581,7 @@ func (s *KubeDockService) buildRegistryProviderConfigLocked(id int64) (registry.
 
 			return registry.Config{
 				Vendor:    r.Vendor,
+				Insecure:  r.Insecure,
 				Endpoint:  r.Endpoint,
 				Namespace: r.Namespace,
 				Username:  r.Username,
@@ -721,6 +722,13 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 		s.mu.Unlock()
 		return nil, errors.New("不能发布 Mock 演练镜像")
 	}
+	pullSecret, err := s.registryPullSecretLocked(app, targetImage, "k8s_live")
+	if err != nil {
+		unlockWrite()
+		s.mu.Unlock()
+		return nil, err
+	}
+
 	strat := strategyOverride
 	if strat == "" {
 		strat = env.Strategy
@@ -734,18 +742,19 @@ func (s *KubeDockService) DeployLiveToK8s(ctx context.Context, appCode, envCode,
 	relID := s.nextRelID
 	s.nextRelID++
 	spec := cd.DeploySpec{
-		ReleaseID:     relID,
-		AppCode:       app.Code,
-		Environment:   env.Code,
-		ClusterName:   env.Cluster,
-		Namespace:     env.Namespace,
-		WorkloadName:  app.Code,
-		Image:         targetImage,
-		PreviousImage: env.CurrentImage,
-		Strategy:      strat,
-		ActiveColor:   env.ActiveColor,
-		Replicas:      env.Replicas,
-		Manifest:      env.Manifest,
+		ReleaseID:          relID,
+		AppCode:            app.Code,
+		Environment:        env.Code,
+		ClusterName:        env.Cluster,
+		Namespace:          env.Namespace,
+		WorkloadName:       app.Code,
+		Image:              targetImage,
+		RegistryPullSecret: pullSecret,
+		PreviousImage:      env.CurrentImage,
+		Strategy:           strat,
+		ActiveColor:        env.ActiveColor,
+		Replicas:           env.Replicas,
+		Manifest:           env.Manifest,
 	}
 	s.mu.Unlock()
 

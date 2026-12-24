@@ -208,7 +208,9 @@ func parseEndpoint(cfg Config) (parsedEndpoint, error) {
 
 func isLocalHost(host string) bool {
 	h := strings.ToLower(host)
-	return h == "localhost" ||
+	return h == "host.internal" || strings.HasPrefix(h, "host.internal:") ||
+		h == "host.docker.internal" || strings.HasPrefix(h, "host.docker.internal:") ||
+		h == "localhost" ||
 		strings.HasPrefix(h, "localhost:") ||
 		h == "127.0.0.1" ||
 		strings.HasPrefix(h, "127.0.0.1:") ||
@@ -304,9 +306,8 @@ func sanitizeError(err error, cfg Config) error {
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
-	if cfg.Password != "" && strings.Contains(msg, cfg.Password) {
-		msg = strings.ReplaceAll(msg, cfg.Password, "[REDACTED]")
+	msg := RedactCredentials(err.Error(), cfg)
+	if msg != err.Error() {
 		return errors.New(msg)
 	}
 	return err
@@ -954,4 +955,32 @@ func (p *OCIProvider) DockerConfigJSON(cfg Config) ([]byte, error) {
 		return nil, fmt.Errorf("marshal dockerconfigjson: %w", err)
 	}
 	return data, nil
+}
+
+// ImageTransport validates the target host before returning its transport policy.
+func ImageTransport(cfg Config, image string) (plainHTTP, skipTLS, matches bool, err error) {
+	ep, err := parseEndpoint(cfg)
+	if err != nil {
+		return false, false, false, err
+	}
+	ref, err := name.ParseReference(image)
+	if err != nil {
+		return false, false, false, errors.New("invalid registry image reference")
+	}
+	return ep.plainHTTP, ep.insecureTLS, ep.host == ref.Context().RegistryStr(), nil
+}
+
+func CredentialRedactions(cfg Config) []string {
+	if cfg.Password == "" {
+		return nil
+	}
+	escaped, _ := json.Marshal(cfg.Password)
+	return []string{base64.StdEncoding.EncodeToString([]byte(cfg.Username + ":" + cfg.Password)), url.QueryEscape(cfg.Password), string(escaped[1 : len(escaped)-1]), cfg.Password}
+}
+
+func RedactCredentials(message string, cfg Config) string {
+	for _, secret := range CredentialRedactions(cfg) {
+		message = strings.ReplaceAll(message, secret, "[REDACTED]")
+	}
+	return message
 }

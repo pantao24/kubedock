@@ -9,10 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubedock/kubedock/internal/engine/dag"
+	"github.com/kubedock/kubedock/internal/provider/registry"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 var dns1123LabelRegex = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -84,8 +88,8 @@ func TestBuildJobSpec(t *testing.T) {
 		if len(c.Command) != 2 || c.Command[0] != "sh" || c.Command[1] != "-c" {
 			t.Errorf("expected sh -c command, got %v", c.Command)
 		}
-		if len(c.Args) != 1 || !strings.Contains(c.Args[0], "uname -a") || !strings.Contains(c.Args[0], "hostname") {
-			t.Errorf("expected shell script with hostname and uname -a, got %v", c.Args)
+		if len(c.Args) != 1 || c.Args[0] != "set -eu\n" || c.WorkingDir != "/workspace" {
+			t.Fatalf("invalid script container: %v", c)
 		}
 	})
 
@@ -95,6 +99,7 @@ func TestBuildJobSpec(t *testing.T) {
 			StepKey:  "unit-test",
 			StepType: "container",
 			Image:    "golang:1.24-alpine",
+			Commands: []string{"go test ./...", "exit 7"},
 		}
 		job := runner.BuildJobSpec(spec)
 		c := job.Spec.Template.Spec.Containers[0]
@@ -104,6 +109,10 @@ func TestBuildJobSpec(t *testing.T) {
 		if len(c.Command) != 2 || c.Command[0] != "sh" {
 			t.Errorf("expected sh -c for custom non-kaniko image, got %v", c.Command)
 		}
+		if c.Args[0] != "set -eu\ngo test ./...\nexit 7" || job.Spec.Template.Spec.InitContainers[0].Name != "git-checkout" {
+			t.Fatalf("missing real commands or checkout: %+v", job.Spec.Template.Spec)
+		}
+
 	})
 
 	t.Run("custom kaniko image uses Kaniko args directly", func(t *testing.T) {
@@ -131,7 +140,6 @@ func TestBuildJobSpec(t *testing.T) {
 			"--context=git://github.com/acme/order-api.git#refs/heads/release/v2",
 			"--destination=localhost:5000/acme/order-api:v2.0.0",
 			"--insecure",
-			"--skip-tls-verify",
 		} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("expected kaniko args %q to contain %q", joined, want)
@@ -174,7 +182,6 @@ func TestBuildKanikoArgs(t *testing.T) {
 				"--context=git://gitea.local/acme/api.git",
 				"--destination=host.internal:5000/acme/api:dev",
 				"--insecure",
-				"--skip-tls-verify",
 			},
 		},
 		{
@@ -187,7 +194,6 @@ func TestBuildKanikoArgs(t *testing.T) {
 				"--context=dir:///workspace",
 				"--destination=127.0.0.1:5000/demo/app:latest",
 				"--insecure",
-				"--skip-tls-verify",
 			},
 		},
 		{
@@ -258,7 +264,7 @@ func TestRunStepSuccess(t *testing.T) {
 		StepName:   "Unit Tests",
 		StepType:   "container",
 		Branch:     "main",
-		Commit:     "deadbee",
+		Commit:     strings.Repeat("a", 40),
 		Repository: "https://github.com/acme/order-api.git",
 	}, emit)
 	if err != nil {
@@ -342,8 +348,9 @@ func TestRunStepSuccessWithPodLogStream(t *testing.T) {
 	var mu sync.Mutex
 	var logs []LogEntry
 	err := runner.RunStep(ctx, StepSpec{
-		RunID:   102,
-		StepKey: "clone",
+		RunID:      102,
+		StepKey:    "clone",
+		Repository: "https://git.example.org/project", Branch: "main",
 	}, func(e LogEntry) {
 		mu.Lock()
 		logs = append(logs, e)
@@ -426,14 +433,37 @@ func TestRunStepFailure(t *testing.T) {
 
 	var mu sync.Mutex
 	var logs []LogEntry
-	err := runner.RunStep(ctx, StepSpec{
-		RunID:   202,
-		StepKey: "lint",
-	}, func(e LogEntry) {
-		mu.Lock()
-		logs = append(logs, e)
-		mu.Unlock()
-	})
+	var stepErr error
+	engine, err := dag.NewEngine([]dag.StepDef{
+		{Key: "lint", Type: dag.StepTypeContainer},
+		{Key: "build", Type: dag.StepTypeKanikoBuild, DependsOn: []string{"lint"}},
+	}, 1, func(ctx context.Context, step dag.StepDef) error {
+		if step.Key != "lint" {
+			t.Error("downstream build executed")
+			return nil
+		}
+		stepErr = runner.RunStep(ctx, StepSpec{
+			RunID: 202, StepKey: step.Key, StepType: string(step.Type), Commands: []string{"exit 2"},
+			Repository: "https://git.example.org/project", Commit: strings.Repeat("a", 40),
+		}, func(e LogEntry) { mu.Lock(); logs = append(logs, e); mu.Unlock() })
+		return stepErr
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Run(ctx); err == nil {
+		t.Fatal("expected DAG failure")
+	}
+	for _, state := range engine.Snapshot() {
+		if state.Key == "build" && state.Status != dag.StatusSkipped {
+			t.Fatalf("build status = %s", state.Status)
+		}
+		if state.Key == "lint" && state.Status != dag.StatusFailed {
+			t.Fatalf("lint status = %s", state.Status)
+		}
+	}
+	err = stepErr
+
 	if err == nil {
 		t.Fatalf("expected RunStep to fail when Job fails, got nil")
 	}
@@ -478,8 +508,9 @@ func TestRunStepCancellation(t *testing.T) {
 	var mu sync.Mutex
 	var logs []LogEntry
 	err := runner.RunStep(ctx, StepSpec{
-		RunID:   303,
-		StepKey: "kaniko-build",
+		RunID:      303,
+		StepKey:    "kaniko-build",
+		Repository: "https://git.example.org/project", Branch: "main",
 	}, func(e LogEntry) {
 		mu.Lock()
 		logs = append(logs, e)
@@ -505,6 +536,15 @@ func TestRunStepCancellation(t *testing.T) {
 		t.Errorf("expected active Job to be deleted on cancel, still found %d job(s)", len(jobs.Items))
 	}
 
+	for _, action := range client.Actions() {
+		if action.Matches("delete", "jobs") {
+			policy := action.(k8stesting.DeleteAction).GetDeleteOptions().PropagationPolicy
+			if policy == nil || *policy != metav1.DeletePropagationBackground {
+				t.Fatal("expected background cascading cleanup")
+			}
+		}
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
 	var sawCancelWarn bool
@@ -515,5 +555,71 @@ func TestRunStepCancellation(t *testing.T) {
 	}
 	if !sawCancelWarn {
 		t.Errorf("expected warn log about cancellation, got: %+v", logs)
+	}
+}
+
+func TestKanikoRegistrySecret(t *testing.T) {
+	for _, tc := range []struct{ endpoint, target, expectedFlag string }{
+		{"https://ghcr.io", "ghcr.io/org/app:v1", ""},
+		{"http://localhost:5001", "localhost:5001/org/app:v1", "--insecure"},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			ctx := t.Context()
+			client := fake.NewSimpleClientset()
+			runner := NewK8sJobRunnerFromClient(client, "ci", time.Millisecond, true)
+			cfg := registry.Config{Endpoint: tc.endpoint, Username: "robot", Password: "private-token"}
+			data, err := registry.NewOCIProvider().DockerConfigJSON(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			http, tls, matches, err := registry.ImageTransport(cfg, tc.target)
+			if err != nil || !matches {
+				t.Fatalf("transport: %v, matches=%v", err, matches)
+			}
+			client.PrependReactor("create", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				job := a.(k8stesting.CreateAction).GetObject().(*batchv1.Job)
+				job.UID = "kaniko-uid"
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Message: cfg.Password}}
+				return false, nil, nil
+			})
+			err = runner.RunStep(ctx, StepSpec{StepKey: "build", StepType: "kaniko_build", UseRealKaniko: true,
+				Repository: "https://github.com/acme/demo", DockerfileContent: "FROM scratch",
+				TargetTag: tc.target, RegistryDockerConfig: data, RegistryPlainHTTP: http, RegistrySkipTLSVerify: tls,
+				RegistryRedactions: registry.CredentialRedactions(cfg), KanikoCache: true,
+			}, func(entry LogEntry) {
+				if strings.Contains(entry.Message, cfg.Password) {
+					t.Error("credential leaked in log")
+				}
+			})
+			if err == nil || strings.Contains(err.Error(), cfg.Password) {
+				t.Fatal("expected redacted Job failure")
+			}
+			jobs, err := client.BatchV1().Jobs("ci").List(ctx, metav1.ListOptions{})
+			if err != nil || len(jobs.Items) != 1 {
+				t.Fatalf("missing build Job: %v", err)
+			}
+			job := jobs.Items[0]
+			secret, err := client.CoreV1().Secrets("ci").Get(ctx, job.Name+"-registry", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if secret.Type != corev1.SecretTypeDockerConfigJson || string(secret.Data[corev1.DockerConfigJsonKey]) != string(data) ||
+				len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].UID != job.UID || secret.OwnerReferences[0].Name != job.Name {
+				t.Fatal("invalid registry Secret")
+			}
+			pod := job.Spec.Template.Spec
+			step := pod.Containers[0]
+			args := strings.Join(step.Args, " ")
+			if strings.Contains(args, "--insecure") != (tc.expectedFlag != "") || strings.Contains(args, "--skip-tls-verify") ||
+				!strings.Contains(args, "--cache=true") || strings.Contains(args, cfg.Password) {
+				t.Fatalf("unexpected Kaniko args: %s", args)
+			}
+			mount := step.VolumeMounts[len(step.VolumeMounts)-1]
+			volume := pod.Volumes[len(pod.Volumes)-1]
+			if mount.MountPath != "/kaniko/.docker" || !mount.ReadOnly || mount.Name != volume.Name ||
+				volume.Secret.SecretName != secret.Name || volume.Secret.Items[0].Path != "config.json" {
+				t.Fatal("invalid Docker config mount")
+			}
+		})
 	}
 }

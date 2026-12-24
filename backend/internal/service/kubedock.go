@@ -42,6 +42,8 @@ type AppSummary struct {
 	Tier            string                    `json:"tier"` // P0 / P1 / P2
 	Owners          []string                  `json:"owners"`
 	ApprovalPolicy  ApprovalPolicy            `json:"approval_policy"`
+	RegistryID      int64                     `json:"registry_id,omitempty"`
+	KanikoCache     bool                      `json:"kaniko_cache,omitempty"`
 	GitCredentialID int64                     `json:"git_credential_id,omitempty"`
 	RepoURL         string                    `json:"repo_url"`
 	DefaultBranch   string                    `json:"default_branch"`
@@ -89,6 +91,8 @@ type CreateAppRequest struct {
 	BackupOwner     string                     `json:"backup_owner"`
 	Tier            string                     `json:"tier"`
 	Owners          []string                   `json:"owners"`
+	RegistryID      int64                      `json:"registry_id,omitempty"`
+	KanikoCache     bool                       `json:"kaniko_cache,omitempty"`
 	GitCredentialID int64                      `json:"git_credential_id,omitempty"`
 	RepoURL         string                     `json:"repo_url"`
 	DefaultBranch   string                     `json:"default_branch"`
@@ -141,6 +145,7 @@ type YAMLPreviewResponse struct {
 }
 
 type ValidatedStep struct {
+	Commands  []string          `json:"commands,omitempty"`
 	Key       string            `json:"key"`
 	Name      string            `json:"name"`
 	Type      dag.StepType      `json:"type"`
@@ -941,6 +946,13 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 	if !ok || !canCreate {
 		return nil, errors.New("权限不足，不能在该项目创建应用")
 	}
+	if req.RegistryID != 0 && !s.hasPermissionLocked(actor, "registry:manage") {
+		return nil, errors.New("权限不足，不能绑定镜像仓库")
+	}
+	if err := s.validateRegistryBindingLocked(req.RegistryID, imageRepo); err != nil {
+		return nil, err
+	}
+
 	projectName := projectCode
 	for _, p := range s.projects {
 		if p.Code == projectCode {
@@ -1142,6 +1154,8 @@ func (s *KubeDockService) CreateApp(req CreateAppRequest, actor string) (*AppSum
 		},
 		RepoURL:         repoURL,
 		GitCredentialID: req.GitCredentialID,
+		RegistryID:      req.RegistryID,
+		KanikoCache:     req.KanikoCache,
 		DefaultBranch:   branch,
 		ImageRepository: imageRepo,
 		RegistryType:    registryType,
@@ -1464,7 +1478,7 @@ func (s *KubeDockService) DeleteEnvironment(appCode, envCode, actor string) erro
 func validateStepTypes(steps []dag.StepDef) error {
 	for _, step := range steps {
 		switch step.Type {
-		case dag.StepTypeContainer, dag.StepTypeKanikoBuild, dag.StepTypeApproval, dag.StepTypeK8sDeploy:
+		case dag.StepTypeContainer, dag.StepTypeTest, dag.StepTypeLint, dag.StepTypeScript, dag.StepTypeKanikoBuild, dag.StepTypeApproval, dag.StepTypeK8sDeploy:
 		default:
 			return fmt.Errorf("step %q: unsupported step type %q", step.Key, step.Type)
 		}
@@ -1493,6 +1507,7 @@ func (s *KubeDockService) ValidatePipeline(appCode string, steps []dag.StepDef) 
 			Type:      st.Type,
 			DependsOn: append([]string(nil), st.DependsOn...),
 			Config:    cloneMap(st.Config),
+			Commands:  append([]string(nil), st.Commands...),
 			Layer:     layers[st.Key],
 		})
 	}
@@ -1611,8 +1626,12 @@ func (s *KubeDockService) TriggerRun(appCode, branch string, prodStrategy cd.Str
 	return s.TriggerRunWithOptions(appCode, branch, prodStrategy, "mock", "", actorRaw)
 }
 
-func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string) (*PipelineRun, error) {
-	return s.triggerRun(appCode, branch, prodStrategy, executionMode, targetImage, actorRaw, false, "")
+func (s *KubeDockService) TriggerRunWithOptions(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string, commit ...string) (*PipelineRun, error) {
+	sha := ""
+	if len(commit) > 0 {
+		sha = commit[0]
+	}
+	return s.triggerRun(appCode, branch, prodStrategy, executionMode, targetImage, actorRaw, false, sha)
 }
 
 func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Strategy, executionMode, targetImage, actorRaw string, verifiedWebhook bool, pushedCommit string) (*PipelineRun, error) {
@@ -1661,6 +1680,10 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 	var gitAuth ci.GitAuth
 	buildContext := "mock"
 	var localHost, pushHost, generated string
+	var registryConfig registry.Config
+	var dockerConfig []byte
+	var plainHTTP, skipTLS bool
+	kanikoCache := app.KanikoCache
 	if mode != "mock" {
 		if mode != "k8s_live" && mode != "k8s_kaniko" {
 			s.mu.Unlock()
@@ -1672,7 +1695,8 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			if step.Type == dag.StepTypeKanikoBuild {
 				hasBuild = true
 			}
-			if (step.Type == dag.StepTypeContainer || step.Type == dag.StepTypeKanikoBuild) && activeCIRunner == nil {
+			if step.Type != dag.StepTypeK8sDeploy && step.Type != dag.StepTypeApproval &&
+				(step.Type != dag.StepTypeKanikoBuild || mode == "k8s_kaniko") && activeCIRunner == nil {
 				s.mu.Unlock()
 				return nil, errors.New("未连接真实 K8s CI 执行器")
 			}
@@ -1692,6 +1716,14 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				}
 			}
 		}
+		if app.GitCredentialID != 0 {
+			var err error
+			gitAuth, err = s.gitAuthLocked(app.GitCredentialID, repository)
+			if err != nil {
+				s.mu.Unlock()
+				return nil, err
+			}
+		}
 		buildContext = "existing-image"
 		if mode == "k8s_kaniko" {
 			if !hasBuild {
@@ -1699,20 +1731,29 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				return nil, errors.New("流水线缺少 Kaniko 构建步骤")
 			}
 			var err error
-			localHost, pushHost, err = registryHosts()
+			if app.RegistryID == 0 {
+				localHost, pushHost, err = registryHosts()
+				registryConfig = registry.Config{Endpoint: localHost, Insecure: true}
+				plainHTTP = true
+			} else {
+				registryConfig, _, err = s.buildRegistryProviderConfigLocked(app.RegistryID)
+				if err == nil {
+					var matches bool
+					plainHTTP, skipTLS, matches, err = registry.ImageTransport(registryConfig, app.ImageRepository)
+					if err == nil && !matches {
+						err = errors.New("应用镜像与绑定仓库地址不匹配")
+					}
+				}
+				if err == nil && (registryConfig.Username != "" || registryConfig.Password != "") {
+					dockerConfig, err = s.regProvider.DockerConfigJSON(registryConfig)
+				}
+			}
 			if err != nil {
 				s.mu.Unlock()
 				return nil, err
 			}
 			buildContext = "git"
-			if app.GitCredentialID != 0 {
-				var err error
-				gitAuth, err = s.gitAuthLocked(app.GitCredentialID, repository)
-				if err != nil {
-					s.mu.Unlock()
-					return nil, err
-				}
-			}
+
 			if gitAuth.Empty() && ci.IsDemoRepository(repository) {
 				buildContext = "demo-context"
 			} else if app.Dockerfile.Mode == "template" {
@@ -1722,6 +1763,18 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					return nil, err
 				}
 				generated = rendered.Content
+			}
+		}
+		for _, step := range app.PipelineSteps {
+			needsCheckout := step.Type != dag.StepTypeApproval && step.Type != dag.StepTypeK8sDeploy &&
+				(step.Type != dag.StepTypeKanikoBuild || (mode == "k8s_kaniko" && buildContext != "demo-context"))
+			if needsCheckout && !ci.ValidCommitSHA(pushedCommit) {
+				s.mu.Unlock()
+				return nil, errors.New("真实 Git 检出需要完整的 git_commit SHA")
+			}
+			if needsCheckout && step.Type != dag.StepTypeKanikoBuild && step.Key != "clone" && strings.TrimSpace(strings.Join(step.Commands, "")) == "" {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("步骤 %q 需要配置 commands", step.Key)
 			}
 		}
 	}
@@ -1750,7 +1803,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 		if idx := strings.LastIndex(fullImage, ":"); idx > 0 {
 			tag = fullImage[idx+1:]
 		}
-	} else if mode == "k8s_kaniko" {
+	} else if mode == "k8s_kaniko" && localHost != "" {
 		fullImage = fmt.Sprintf("%s/%s:%s", localHost, app.Code, tag)
 	}
 
@@ -1779,7 +1832,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 		rec := LogRecord{
 			Seq:       seq,
 			Level:     level,
-			Message:   gitAuth.Redact(msg),
+			Message:   registry.RedactCredentials(gitAuth.Redact(msg), registryConfig),
 			Timestamp: time.Now(),
 		}
 		if store := runtimeStore(s.store); store != nil {
@@ -1803,24 +1856,34 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 
 	eng, err := dag.NewEngine(stepsSnapshot, 4, func(ctx context.Context, step dag.StepDef) error {
 		switch step.Type {
-		case dag.StepTypeContainer, dag.StepTypeKanikoBuild:
+		case dag.StepTypeContainer, dag.StepTypeTest, dag.StepTypeLint, dag.StepTypeScript, dag.StepTypeKanikoBuild:
+			if mode == "k8s_live" && step.Type == dag.StepTypeKanikoBuild {
+				appendLog(step.Key, "info", "[kaniko] 当前运行部署已有镜像，跳过镜像构建")
+				return nil
+			}
 			stepImage := step.Config["image"]
 			if mode == "k8s_kaniko" && step.Type == dag.StepTypeKanikoBuild {
 				stepImage = "gcr.io/kaniko-project/executor:v1.23.2"
 			}
 			err := activeCIRunner.RunStep(ctx, ci.StepSpec{
-				RunID:         runID,
-				StepKey:       step.Key,
-				StepName:      step.Name,
-				StepType:      string(step.Type),
-				Image:         stepImage,
-				Branch:        branch,
-				Commit:        commit,
-				Repository:    repository,
-				GitAuth:       gitAuth,
-				Dockerfile:    dockerfileDesc,
-				TargetTag:     fullImage,
-				UseRealKaniko: mode == "k8s_kaniko" && step.Type == dag.StepTypeKanikoBuild,
+				RunID:                 runID,
+				StepKey:               step.Key,
+				StepName:              step.Name,
+				StepType:              string(step.Type),
+				Commands:              step.Commands,
+				KanikoCache:           kanikoCache || step.Config["cache"] == "true",
+				RegistryPlainHTTP:     plainHTTP,
+				RegistrySkipTLSVerify: skipTLS,
+				RegistryDockerConfig:  dockerConfig,
+				RegistryRedactions:    registry.CredentialRedactions(registryConfig),
+				Image:                 stepImage,
+				Branch:                branch,
+				Commit:                commit,
+				Repository:            repository,
+				GitAuth:               gitAuth,
+				Dockerfile:            dockerfileDesc,
+				TargetTag:             fullImage,
+				UseRealKaniko:         mode == "k8s_kaniko" && step.Type == dag.StepTypeKanikoBuild,
 				DockerfileContent: func() string {
 					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
 						return ""
@@ -1851,6 +1914,9 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					if mode != "k8s_kaniko" || step.Type != dag.StepTypeKanikoBuild {
 						return ""
 					}
+					if pushHost == "" {
+						return fullImage
+					}
 					return pushHost + strings.TrimPrefix(fullImage, localHost)
 				}(),
 			}, func(entry ci.LogEntry) {
@@ -1868,17 +1934,15 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					digest = fmt.Sprintf("sha256:9f84c2a7e1d0b4431a8f0c7d9e3b2f%02d", runNum)
 				}
 				if mode == "k8s_kaniko" {
-					info, e := s.regProvider.InspectImage(ctx, registry.Config{
-						Endpoint: localHost,
-					}, fullImage)
+					info, e := s.regProvider.InspectImage(ctx, registryConfig, fullImage)
 					if e != nil {
 						return fmt.Errorf("inspect pushed image: %w", e)
 					}
-					if info == nil || info.Digest == "" {
+					if info == nil || !strings.HasPrefix(info.Digest, "sha256:") || len(info.Digest) != 71 {
 						return errors.New("inspect pushed image returned no digest")
 					}
 					digest = info.Digest
-					appendLog(step.Key, "info", fmt.Sprintf("[oci-v2] Verified pushed image in local registry: %s (%s)", fullImage, digest))
+					appendLog(step.Key, "info", fmt.Sprintf("[oci-v2] Verified pushed image in registry: %s (%s)", fullImage, digest))
 				}
 				s.mu.Lock()
 				art := Artifact{ExecutionMode: mode, BuildContext: buildContext,
@@ -1952,6 +2016,15 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 					return errors.New("Kaniko 制品尚未验证，不能部署")
 				}
 			}
+			image := fullImage
+			if mode == "k8s_kaniko" {
+				image = strings.TrimSuffix(fullImage, ":"+tag) + "@" + run.Artifact.Digest
+			}
+			pullSecret, err := s.registryPullSecretLocked(s.apps[appCode], image, mode)
+			if err != nil {
+				s.mu.Unlock()
+				return err
+			}
 			unlockWrite := s.claimLocked(s.envKeysLocked(lockKey))
 			if unlockWrite == nil {
 				s.mu.Unlock()
@@ -1960,18 +2033,19 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			relID := s.nextRelID
 			s.nextRelID++
 			spec := cd.DeploySpec{
-				ReleaseID:     relID,
-				AppCode:       app.Code,
-				Environment:   envCode,
-				ClusterName:   env.Cluster,
-				Namespace:     env.Namespace,
-				WorkloadName:  app.Code,
-				Image:         fullImage,
-				PreviousImage: env.CurrentImage,
-				Strategy:      strategy,
-				ActiveColor:   env.ActiveColor,
-				Replicas:      env.Replicas,
-				Manifest:      env.Manifest,
+				ReleaseID:          relID,
+				AppCode:            app.Code,
+				Environment:        envCode,
+				ClusterName:        env.Cluster,
+				Namespace:          env.Namespace,
+				WorkloadName:       app.Code,
+				Image:              image,
+				RegistryPullSecret: pullSecret,
+				PreviousImage:      env.CurrentImage,
+				Strategy:           strategy,
+				ActiveColor:        env.ActiveColor,
+				Replicas:           env.Replicas,
+				Manifest:           env.Manifest,
 			}
 			s.mu.Unlock()
 			defer func() {
@@ -1998,7 +2072,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 			}
 			if mode != "mock" {
 				env.Strategy = spec.Strategy
-				env.CurrentImage = fullImage
+				env.CurrentImage = spec.Image
 				env.ActiveColor = res.NewActiveColor
 				env.LiveYAML = res.RenderedYAML
 			}
@@ -2010,7 +2084,7 @@ func (s *KubeDockService) triggerRun(appCode, branch string, prodStrategy cd.Str
 				Environment:   envCode,
 				Strategy:      spec.Strategy,
 				Action:        "deploy",
-				Image:         fullImage,
+				Image:         spec.Image,
 				PreviousImage: spec.PreviousImage,
 				ActiveColor:   res.NewActiveColor,
 				Status:        "succeeded",
@@ -2238,6 +2312,11 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 			mode = "mock"
 		}
 	}
+	pullSecret, err := s.registryPullSecretLocked(app, target.Image, mode)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	unlockWrite := s.claimLocked(s.envKeysLocked(lockKey))
 	if unlockWrite == nil {
 		s.mu.Unlock()
@@ -2248,19 +2327,20 @@ func (s *KubeDockService) RollbackRelease(releaseID int64, actor string) (*Relea
 	s.nextRelID++
 	prevImage := env.CurrentImage
 	spec := cd.DeploySpec{
-		ReleaseID:     newRelID,
-		AppCode:       app.Code,
-		Environment:   env.Code,
-		ClusterName:   env.Cluster,
-		Namespace:     env.Namespace,
-		WorkloadName:  app.Code,
-		Image:         target.Image,
-		PreviousImage: prevImage,
-		Strategy:      env.Strategy,
-		ActiveColor:   env.ActiveColor,
-		Replicas:      env.Replicas,
-		Manifest:      env.Manifest,
-		IsRollback:    true,
+		ReleaseID:          newRelID,
+		AppCode:            app.Code,
+		Environment:        env.Code,
+		ClusterName:        env.Cluster,
+		Namespace:          env.Namespace,
+		WorkloadName:       app.Code,
+		Image:              target.Image,
+		RegistryPullSecret: pullSecret,
+		PreviousImage:      prevImage,
+		Strategy:           env.Strategy,
+		ActiveColor:        env.ActiveColor,
+		Replicas:           env.Replicas,
+		Manifest:           env.Manifest,
+		IsRollback:         true,
 	}
 	s.mu.Unlock()
 
@@ -2336,6 +2416,7 @@ func cloneSteps(steps []dag.StepDef) []dag.StepDef {
 			Type:      st.Type,
 			DependsOn: append([]string(nil), st.DependsOn...),
 			Config:    cloneMap(st.Config),
+			Commands:  append([]string(nil), st.Commands...),
 		}
 	}
 	return out

@@ -9,21 +9,27 @@ import (
 )
 
 type StepSpec struct {
-	GitAuth            GitAuth `json:"-"`
-	RunID              int64
-	StepKey            string
-	StepName           string
-	StepType           string
-	Image              string
-	Branch             string
-	Commit             string
-	Repository         string
-	Dockerfile         string
-	TargetTag          string
-	DockerfileContent  string
-	UseRealKaniko      bool
-	RegistryPushTarget string
-	ContextFiles       map[string]string
+	Commands              []string
+	RegistryDockerConfig  []byte   `json:"-"`
+	RegistryRedactions    []string `json:"-"`
+	RegistryPlainHTTP     bool
+	RegistrySkipTLSVerify bool
+	KanikoCache           bool
+	GitAuth               GitAuth `json:"-"`
+	RunID                 int64
+	StepKey               string
+	StepName              string
+	StepType              string
+	Image                 string
+	Branch                string
+	Commit                string
+	Repository            string
+	Dockerfile            string
+	TargetTag             string
+	DockerfileContent     string
+	UseRealKaniko         bool
+	RegistryPushTarget    string
+	ContextFiles          map[string]string
 }
 
 type LogEntry struct {

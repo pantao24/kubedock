@@ -575,19 +575,30 @@ func (s *KubeDockService) DeployToSwimlane(ctx context.Context, laneCode, appCod
 		}
 		k8s = client
 	}
+	var pullSecret *cd.RegistryPullSecret
+	if k8s != nil {
+		var err error
+		pullSecret, err = s.registryPullSecretLocked(s.apps[appCode], image, "k8s_live")
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+
 	s.mu.Unlock()
 
 	deployedReal := false
 	if liveK8s && k8s != nil {
 		spec := cd.DeploySpec{
-			AppCode:      workloadName,
-			Environment:  lane.BaseEnv,
-			Namespace:    ns,
-			WorkloadName: workloadName,
-			Image:        image,
-			Strategy:     cd.StrategyRolling,
-			Replicas:     1,
-			Manifest:     manifest,
+			AppCode:            workloadName,
+			RegistryPullSecret: pullSecret,
+			Environment:        lane.BaseEnv,
+			Namespace:          ns,
+			WorkloadName:       workloadName,
+			Image:              image,
+			Strategy:           cd.StrategyRolling,
+			Replicas:           1,
+			Manifest:           manifest,
 		}
 		if _, err := k8s.Deploy(ctx, spec, func(cd.LogEntry) {}); err != nil {
 			return nil, fmt.Errorf("真实 K8s 泳道部署失败: %w", err)

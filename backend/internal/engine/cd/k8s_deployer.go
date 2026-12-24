@@ -348,6 +348,11 @@ func (d *K8sDeployer) Deploy(ctx context.Context, spec DeploySpec, emitLog func(
 		emitLog(LogEntry{Level: "error", Message: fmt.Sprintf("[k8s-cd] 命名空间 %s 准备失败: %v", namespace, err)})
 		return nil, err
 	}
+	if spec.RegistryPullSecret != nil {
+		if err := d.syncRegistrySecret(ctx, namespace, spec.RegistryPullSecret); err != nil {
+			return nil, err
+		}
+	}
 
 	plainEnvs, secretEnvs := splitEnvVars(manifest.EnvVars)
 	if len(plainEnvs) > 0 {
@@ -778,6 +783,10 @@ func buildDeploymentObject(
 
 	releaseIDStr := strconv.FormatInt(spec.ReleaseID, 10)
 
+	var pullSecrets []corev1.LocalObjectReference
+	if spec.RegistryPullSecret != nil {
+		pullSecrets = []corev1.LocalObjectReference{{Name: spec.RegistryPullSecret.Name}}
+	}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      deployName,
@@ -808,6 +817,7 @@ func buildDeploymentObject(
 					},
 				},
 				Spec: corev1.PodSpec{
+					ImagePullSecrets: pullSecrets,
 					Containers: []corev1.Container{
 						{
 							Name:  appLabel,
@@ -894,6 +904,7 @@ func (d *K8sDeployer) applyDeployment(ctx context.Context, desired *appsv1.Deplo
 	updated.Spec.Replicas = desired.Spec.Replicas
 	updated.Spec.Strategy = desired.Spec.Strategy
 	updated.Spec.Template = desired.Spec.Template
+	updated.Spec.Template.Spec.ImagePullSecrets = mergePullSecrets(existing.Spec.Template.Spec.ImagePullSecrets, desired.Spec.Template.Spec.ImagePullSecrets)
 	if updated.Spec.Selector == nil {
 		updated.Spec.Selector = desired.Spec.Selector
 	}

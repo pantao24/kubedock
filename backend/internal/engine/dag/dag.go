@@ -12,6 +12,9 @@ type StepType string
 
 const (
 	StepTypeContainer   StepType = "container"
+	StepTypeTest        StepType = "test"
+	StepTypeLint        StepType = "lint"
+	StepTypeScript      StepType = "script"
 	StepTypeKanikoBuild StepType = "kaniko_build"
 	StepTypeApproval    StepType = "approval"
 	StepTypeK8sDeploy   StepType = "k8s_deploy"
@@ -35,6 +38,7 @@ type StepDef struct {
 	Name      string            `json:"name"`
 	Type      StepType          `json:"type"`
 	DependsOn []string          `json:"depends_on"`
+	Commands  []string          `json:"commands,omitempty"`
 	Config    map[string]string `json:"config,omitempty"`
 }
 

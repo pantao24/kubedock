@@ -49,19 +49,20 @@ func DefaultManifestConfig() ManifestConfig {
 }
 
 type DeploySpec struct {
-	ReleaseID     int64
-	AppCode       string
-	Environment   string
-	ClusterName   string
-	Namespace     string
-	WorkloadName  string
-	Image         string
-	PreviousImage string
-	Strategy      Strategy
-	ActiveColor   string // for blue_green: blue or green
-	Replicas      int32
-	IsRollback    bool
-	Manifest      ManifestConfig
+	RegistryPullSecret *RegistryPullSecret `json:"-"`
+	ReleaseID          int64
+	AppCode            string
+	Environment        string
+	ClusterName        string
+	Namespace          string
+	WorkloadName       string
+	Image              string
+	PreviousImage      string
+	Strategy           Strategy
+	ActiveColor        string // for blue_green: blue or green
+	Replicas           int32
+	IsRollback         bool
+	Manifest           ManifestConfig
 }
 
 type LogEntry struct {
@@ -193,6 +194,10 @@ spec:
 `)
 	}
 
+	pullSecrets := ""
+	if spec.RegistryPullSecret != nil {
+		pullSecrets = fmt.Sprintf("      imagePullSecrets:\n        - name: %s\n", spec.RegistryPullSecret.Name)
+	}
 	fmt.Fprintf(&b, `  selector:
     matchLabels:
       app: %s
@@ -203,12 +208,12 @@ spec:
         app: %s
         %s
     spec:
-      containers:
+%s      containers:
         - name: %s
           image: %s
           ports:
             - containerPort: %d
-`, spec.AppCode, routingLabel, spec.AppCode, routingLabel, spec.AppCode, spec.Image, m.Port)
+`, spec.AppCode, routingLabel, spec.AppCode, routingLabel, pullSecrets, spec.AppCode, spec.Image, m.Port)
 
 	if len(plainEnvs) > 0 || len(secretEnvs) > 0 {
 		b.WriteString("          env:\n")
