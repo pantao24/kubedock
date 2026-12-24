@@ -1,5 +1,6 @@
 "use client";
 
+import ChangePasswordModal from "./ChangePasswordModal";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -130,6 +131,7 @@ function resolveBreadcrumbs(pathname: string): { section: string; page: string; 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/apps";
   const router = useRouter();
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -141,6 +143,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     currentUser,
     demoAuthEnabled,
     logout,
+    requirePasswordLogin,
     setCurrentUsername,
     freeze,
     runtimeStatus,
@@ -331,6 +334,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Compact Footer: Auth Switcher + Segmented Theme */}
       <div className="space-y-2 border-t border-slate-800/80 p-3">
+        {passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} onSaved={() => {
+          setPasswordOpen(false);
+          requirePasswordLogin();
+        }} />}
         {currentUser && (
           <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2">
             <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium text-slate-400">
@@ -357,6 +364,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="truncate">
                   {currentUser.display_name}（{getRoleMeta(currentUser.role, roles).label}）
                 </span>
+                <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={() => setPasswordOpen(true)}>修改密码</button>
                 <button type="button" className="shrink-0 text-sky-300 hover:underline" onClick={logout}>
                   退出
                 </button>

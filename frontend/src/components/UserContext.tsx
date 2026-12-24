@@ -13,6 +13,7 @@ interface GovernanceContextValue {
   demoAuthEnabled: boolean;
   setCurrentUsername: (username: string) => void;
   logout: () => void;
+  requirePasswordLogin: () => void;
   freeze: FreezeWindowState | null;
   runtimeStatus: RuntimeStatus | null;
   pendingApprovalCount: number;
@@ -46,12 +47,14 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
   const [user, setUser] = useState<TeamMember | null>(null);
   const [demo, setDemo] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(true);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [freeze, setFreeze] = useState<FreezeWindowState | null>(null);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
 
   const login = useCallback(async (username: string, password?: string) => {
+    setNotice("");
     setBusy(true);
     setError("");
     try {
@@ -179,6 +182,7 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
             <p className="text-[11px] text-slate-400">Kubernetes 原生一站式 CI/CD 与集群运维平台</p>
           </div>
         </div>
+        {notice && <p role="status" className="text-xs text-emerald-300">{notice}</p>}
         {error && <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{error}</p>}
         {demo === null ? <button type="button" className="w-full rounded-lg border border-slate-700 py-2 text-xs text-slate-200 hover:bg-slate-800" onClick={() => location.reload()}>重新连接</button> : <>
           <label className="block text-xs font-medium text-slate-300">用户名
@@ -202,7 +206,13 @@ export function GovernanceProvider({ children }: { children: React.ReactNode }) 
     <GovernanceContext.Provider key={user.id} value={{
       members, roles, refreshRoles, hasPermission, currentUser, demoAuthEnabled: !!demo,
       setCurrentUsername: (name) => { if (demo) void login(name); },
-      logout, freeze, runtimeStatus, pendingApprovalCount, refreshGovernance, actorHeaders,
+      logout,
+      requirePasswordLogin: () => {
+        setNotice("密码已修改，请重新登录。");
+        setError("");
+        setUser(null);
+      },
+      freeze, runtimeStatus, pendingApprovalCount, refreshGovernance, actorHeaders,
     }}>
       {error && <p className="bg-rose-500/10 p-3 text-sm text-rose-300" role="alert">{error}</p>}
       {children}
